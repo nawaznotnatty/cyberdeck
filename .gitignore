@@ -1,0 +1,39 @@
+# Binaries and build output
+/cyberdeck
+/cyberdeck.exe
+/bin/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Go workspace / vendor
+vendor/
+go.work
+go.work.sum
+
+# Web build artifacts
+web/node_modules/
+web/dist/
+*.local
+.turbo/
+
+# Editor and OS cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local secrets and generated credentials
+*.pem
+*.key
+pairing.json
+state/
