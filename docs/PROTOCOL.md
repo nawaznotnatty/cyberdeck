@@ -46,6 +46,19 @@ Cyberdeck operates two distinct network listeners with mutually exclusive roles.
   - Never transmitted over the public listener or logged in plain text.
 - **LOCKED -> ARMED interlock**: Pairing must complete and device must be verified before any privilege escalation; operators cannot bypass this flow.
 
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/pairing/start` | Begin a pairing session; returns the pairing PIN and its expiry. |
+| `GET` | `/api/v1/pairing/status` | Poll whether the pending pairing has completed. |
+| `GET` | `/api/v1/devices` | List paired devices. |
+| `POST` | `/api/v1/devices/scope` | Update the granted capability scopes of a device. |
+| `POST` | `/api/v1/devices/revoke` | Revoke a paired device. |
+| `POST` | `/api/v1/backup/export` | Export a backup archive of the runtime state. |
+| `GET` | `/api/v1/backup/list` | List available backups. |
+| `POST` | `/api/v1/backup/restore` | Restore the runtime state from a backup. |
+| `POST` | `/api/v1/backup/import` | Import a backup archive into the runtime state. |
+| `GET` | `/api/v1/recovery-key/status` | Report recovery-key configuration status (`not_configured` until escrowed). |
+
 ---
 
 ## 2. Capability Manifest
