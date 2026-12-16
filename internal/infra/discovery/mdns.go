@@ -232,6 +232,9 @@ func selectInterface(cfg MDNSConfig) (*net.Interface, error) {
 		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagMulticast == 0 {
 			continue
 		}
+		if isVirtualInterface(ifc.Name) {
+			continue
+		}
 		if cfg.LANOnly && ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
@@ -241,6 +244,42 @@ func selectInterface(cfg MDNSConfig) (*net.Interface, error) {
 		return ifc, nil
 	}
 	return nil, nil
+}
+
+// isVirtualInterface reports whether the interface name looks like a virtual
+// container/VPN/tunnel adapter that should never be used for LAN advertising.
+func isVirtualInterface(name string) bool {
+	lower := strings.ToLower(name)
+	for _, token := range []string{
+		"docker", "br-", "veth", "virbr", "cni", "flannel", "kube",
+		"tailscale", "utun", "wg", "tun", "tap", "wsl", "vethernet",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+// EligibleLANIPs returns non-loopback global unicast IPs collected strictly
+// from non-virtual, up, multicast-capable interfaces.
+func EligibleLANIPs() []net.IP {
+	var ips []net.IP
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || isVirtualInterface(iface.Name) {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		ips = append(ips, usableAddresses(addrs)...)
+	}
+	return ips
 }
 
 // interfaceAddresses returns the globally routable addresses of an interface,

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,8 +128,17 @@ func TestPairingRequestedScopesFiltered(t *testing.T) {
 		t.Fatalf("Exchange: %v", err)
 	}
 
-	if len(dev.GrantedScopes) != 1 || dev.GrantedScopes[0] != domain.ScopeOpsAdmin {
-		t.Fatalf("granted scopes = %v, want [%s]", dev.GrantedScopes, domain.ScopeOpsAdmin)
+	// Requested scopes are ignored: newly paired devices always start with
+	// the default non-owner scope set. Elevated scopes are granted only via
+	// the Loopback Admin scope endpoint after pairing, never at Exchange time.
+	want := append([]domain.Scope(nil), domain.DefaultNonOwnerScopes...)
+	if !slices.Equal(dev.GrantedScopes, want) {
+		t.Fatalf("granted scopes = %v, want %v", dev.GrantedScopes, want)
+	}
+	for _, s := range dev.GrantedScopes {
+		if s == domain.ScopeOpsAdmin {
+			t.Errorf("granted scopes contain self-requested %s", domain.ScopeOpsAdmin)
+		}
 	}
 }
 

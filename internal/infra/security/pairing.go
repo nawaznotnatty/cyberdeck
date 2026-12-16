@@ -150,15 +150,10 @@ func (pm *PairingManager) Exchange(req PairingRequest) (domain.Device, error) {
 		return existing, nil
 	}
 
-	granted := make([]domain.Scope, 0, len(req.RequestedScopes))
-	for _, s := range req.RequestedScopes {
-		if _, ok := domain.ValidScopes[s]; ok {
-			granted = append(granted, s)
-		}
-	}
-	if len(granted) == 0 {
-		granted = append([]domain.Scope(nil), domain.DefaultNonOwnerScopes...)
-	}
+	// Newly paired devices ALWAYS start with the default non-owner scope set.
+	// Elevated scopes are granted only later via the Loopback Admin
+	// POST /api/v1/devices/scope endpoint — never self-requested during pairing.
+	granted := append([]domain.Scope(nil), domain.DefaultNonOwnerScopes...)
 
 	now := pm.now()
 	device := domain.Device{

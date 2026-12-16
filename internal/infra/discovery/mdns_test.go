@@ -169,3 +169,54 @@ func TestStartMDNSLifecycle(t *testing.T) {
 		t.Fatalf("second Shutdown returned error: %v", err)
 	}
 }
+
+func TestIsVirtualInterfaceFiltering(t *testing.T) {
+	cases := []struct {
+		name  string
+		iface string
+		want  bool
+	}{
+		{"docker bridge", "docker0", true},
+		{"custom bridge", "br-1a2b", true},
+		{"veth pair", "veth0a1b2c", true},
+		{"libvirt bridge", "virbr0", true},
+		{"cni bridge", "cni0", true},
+		{"flannel overlay", "flannel.1", true},
+		{"kube ipvs", "kube-ipvs0", true},
+		{"tailscale", "tailscale0", true},
+		{"macos utun", "utun3", true},
+		{"wireguard", "wg0", true},
+		{"tunnel", "tun0", true},
+		{"tap", "tap0", true},
+		{"wsl upper", "WSL", true},
+		{"windows vethernet", "vEthernet (Default Switch)", true},
+		{"macos ethernet", "en0", false},
+		{"linux ethernet", "eth0", false},
+		{"wireless", "wlan0", false},
+		{"predictable ethernet", "enp3s0", false},
+		{"wifi mixed case", "Wi-Fi", false},
+		{"windows ethernet", "Ethernet", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.iface, func(t *testing.T) {
+			if got := isVirtualInterface(tc.iface); got != tc.want {
+				t.Fatalf("isVirtualInterface(%q) = %v, want %v", tc.iface, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEligibleLANIPsNoVirtualLoopback(t *testing.T) {
+	ips := EligibleLANIPs()
+	for _, ip := range ips {
+		if ip == nil {
+			t.Fatal("EligibleLANIPs returned a nil IP")
+		}
+		if ip.IsLoopback() {
+			t.Fatalf("EligibleLANIPs returned loopback address %s", ip)
+		}
+		if ip.IsLinkLocalUnicast() {
+			t.Fatalf("EligibleLANIPs returned link-local unicast address %s", ip)
+		}
+	}
+}

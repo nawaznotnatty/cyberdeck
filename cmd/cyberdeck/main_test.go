@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -147,51 +148,102 @@ func TestLoadConfigFileMissing(t *testing.T) {
 func TestRunDoctorChecks(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "test")
 
-	dir := t.TempDir()
-	// The real state directory is created 0700 by store.Open; t.TempDir() is
-	// not, so mirror the production mode here.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatalf("chmod state dir: %v", err)
+	newCfg := func() store.Config {
+		cfg := store.DefaultConfig()
+		cfg.PublicBind = "127.0.0.1:0"
+		cfg.AdminBind = "127.0.0.1:0"
+		return cfg
 	}
-	cfg := store.DefaultConfig()
-	cfg.PublicBind = "127.0.0.1:0"
-	cfg.AdminBind = "127.0.0.1:0"
-
-	// Fresh dir: the two secret-file permission checks fail (files missing),
-	// because they run before the identity self-creation check.
-	fresh := runDoctorChecks(dir, cfg)
-	ls, ok := findCheck(fresh, "Secret File Permissions (launch.secret)")
-	if !ok || ls.OK {
-		t.Fatalf("fresh launch.secret check = %+v (present=%v), want FAIL (missing)", ls, ok)
-	}
-	hk, ok := findCheck(fresh, "Secret File Permissions (host.key)")
-	if !ok || hk.OK {
-		t.Fatalf("fresh host.key check = %+v (present=%v), want FAIL (missing)", hk, ok)
+	newStateDir := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		// The real state directory is created 0700 by store.Open; t.TempDir()
+		// is not, so mirror the production mode here.
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatalf("chmod state dir: %v", err)
+		}
+		return dir
 	}
 
-	// Create the files via the real security helpers, then re-run.
-	if _, _, err := security.SaveLaunchSecret(dir); err != nil {
-		t.Fatalf("SaveLaunchSecret: %v", err)
-	}
-	if _, err := security.LoadOrCreateIdentity(dir); err != nil {
-		t.Fatalf("LoadOrCreateIdentity: %v", err)
-	}
+	t.Run("fresh dir reports launch secret as not yet created", func(t *testing.T) {
+		dir := newStateDir(t)
+		checks := runDoctorChecks(dir, newCfg())
 
-	after := runDoctorChecks(dir, cfg)
-	for _, name := range []string{
-		"Secret File Permissions (launch.secret)",
-		"Secret File Permissions (host.key)",
-		"State Directory Permissions",
-		"Host Identity",
-	} {
-		c, ok := findCheck(after, name)
+		ls, ok := findCheck(checks, "Secret File Permissions (launch.secret)")
 		if !ok {
-			t.Fatalf("check %q not present in results: %+v", name, after)
+			t.Fatalf("check %q not present in results: %+v", "Secret File Permissions (launch.secret)", checks)
 		}
-		if !c.OK {
-			t.Errorf("after file creation, %q = FAIL (%s), want OK", name, c.Detail)
+		if !ls.OK {
+			t.Fatalf("fresh launch.secret check = %+v, want OK (absence is expected before first daemon start)", ls)
 		}
-	}
+		if !strings.Contains(ls.Detail, "not yet created") {
+			t.Errorf("fresh launch.secret detail = %q, want it to mention \"not yet created\"", ls.Detail)
+		}
+
+		// Identity self-creation runs before the secret-file checks, so the
+		// host key exists by the time its permission check runs.
+		for _, name := range []string{
+			"Host Identity",
+			"Secret File Permissions (host.key)",
+			"State Directory Permissions",
+		} {
+			c, ok := findCheck(checks, name)
+			if !ok {
+				t.Fatalf("check %q not present in results: %+v", name, checks)
+			}
+			if !c.OK {
+				t.Errorf("fresh dir %q = FAIL (%s), want OK", name, c.Detail)
+			}
+		}
+	})
+
+	t.Run("created secret and identity pass all checks", func(t *testing.T) {
+		dir := newStateDir(t)
+		if _, _, err := security.SaveLaunchSecret(dir); err != nil {
+			t.Fatalf("SaveLaunchSecret: %v", err)
+		}
+		if _, err := security.LoadOrCreateIdentity(dir); err != nil {
+			t.Fatalf("LoadOrCreateIdentity: %v", err)
+		}
+
+		checks := runDoctorChecks(dir, newCfg())
+		for _, name := range []string{
+			"Secret File Permissions (launch.secret)",
+			"Secret File Permissions (host.key)",
+			"State Directory Permissions",
+			"Host Identity",
+		} {
+			c, ok := findCheck(checks, name)
+			if !ok {
+				t.Fatalf("check %q not present in results: %+v", name, checks)
+			}
+			if !c.OK {
+				t.Errorf("after file creation, %q = FAIL (%s), want OK", name, c.Detail)
+			}
+		}
+	})
+
+	t.Run("world-readable launch secret fails", func(t *testing.T) {
+		dir := newStateDir(t)
+		path := filepath.Join(dir, security.LaunchSecretFileName)
+		if err := os.WriteFile(path, []byte("dummy"), 0o600); err != nil {
+			t.Fatalf("write launch.secret: %v", err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatalf("chmod launch.secret: %v", err)
+		}
+
+		checks := runDoctorChecks(dir, newCfg())
+		if runtime.GOOS != "windows" {
+			ls, ok := findCheck(checks, "Secret File Permissions (launch.secret)")
+			if !ok {
+				t.Fatalf("check %q not present in results: %+v", "Secret File Permissions (launch.secret)", checks)
+			}
+			if ls.OK {
+				t.Fatalf("0644 launch.secret check = %+v, want FAIL", ls)
+			}
+		}
+	})
 }
 
 func TestLoadPlugins(t *testing.T) {

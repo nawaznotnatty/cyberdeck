@@ -56,18 +56,8 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
 	}
 	cleanup = false
 
-	dirFile, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("open directory for sync: %w", err)
-	}
-	if err = dirFile.Sync(); err != nil {
-		if closeErr := dirFile.Close(); closeErr != nil {
-			err = errors.Join(err, fmt.Errorf("close directory: %w", closeErr))
-		}
-		return fmt.Errorf("sync directory: %w", err)
-	}
-	if err = dirFile.Close(); err != nil {
-		return fmt.Errorf("close directory: %w", err)
+	if err := syncDir(dir); err != nil {
+		return err
 	}
 
 	return nil

@@ -24,7 +24,6 @@ Cyberdeck operates two distinct network listeners with mutually exclusive roles.
              | - State Snapshots   |     |        | - State Mutation   |
              | - Heartbeat/Pings   |     |        | - Plugin IPC       |
              | - Read Manifest     |     |        | - ADB Isolation    |
-             | (All writes -> 403) |     |        | - Telemetry Export |
              +---------------------+     |        +--------------------+
 ```
 
@@ -57,7 +56,7 @@ Cyberdeck operates two distinct network listeners with mutually exclusive roles.
 | `GET` | `/api/v1/backup/list` | List available backups. |
 | `POST` | `/api/v1/backup/restore` | Restore the runtime state from a backup. |
 | `POST` | `/api/v1/backup/import` | Import a backup archive into the runtime state. |
-| `GET` | `/api/v1/recovery-key/status` | Report recovery-key configuration status (`not_configured` until escrowed). |
+| `GET` | `/api/v1/recovery-key/status` | Report recovery-key escrow status (`escrowed` plus `key_size`). |
 
 ---
 

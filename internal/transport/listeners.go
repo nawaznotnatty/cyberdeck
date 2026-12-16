@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -192,7 +194,12 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 
 	// 10. /api/v1/recovery-key/status (GET)
 	adminMux.HandleFunc("GET /api/v1/recovery-key/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "not_configured"})
+		wrapped := filepath.Join(cfg.Store.Dir(), "recovery.key.wrapped")
+		if _, err := os.Stat(wrapped); err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"escrowed": true, "key_size": 32})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"escrowed": false, "key_size": 0})
 	})
 
 	// Wrap adminMux with launch secret requirement middleware
@@ -237,6 +244,7 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		cfg.Sessions.SetSessionCookie(w, token, sess.ExpiresAt)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"token":   token,
 			"session": sess,
@@ -245,7 +253,7 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 	})
 
 	// Paired route 1: /api/v1/manifest (GET)
-	publicMux.HandleFunc("GET /api/v1/manifest", func(w http.ResponseWriter, r *http.Request) {
+	publicMux.Handle("GET /api/v1/manifest", security.RequireScope(cfg.Sessions, domain.ScopeHUDView)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token := cfg.Sessions.TokenFromRequest(r)
 		if token == "" {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
@@ -272,12 +280,12 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			}
 		}
 		writeJSON(w, http.StatusOK, manifest)
-	})
+	})))
 
 	// Paired routes: streams
-	publicMux.Handle("GET /api/v1/ws", &WSHandler{Hub: hub, Sessions: cfg.Sessions, Logger: logger})
-	publicMux.Handle("GET /api/v1/events", &SSEHandler{Hub: hub, Sessions: cfg.Sessions, Logger: logger})
-	publicMux.Handle("GET /api/v1/poll", &PollHandler{Hub: hub, Sessions: cfg.Sessions, Logger: logger})
+	publicMux.Handle("GET /api/v1/ws", security.RequireScope(cfg.Sessions, domain.ScopeHUDView)(&WSHandler{Hub: hub, Sessions: cfg.Sessions, Logger: logger}))
+	publicMux.Handle("GET /api/v1/events", security.RequireScope(cfg.Sessions, domain.ScopeHUDView)(&SSEHandler{Hub: hub, Sessions: cfg.Sessions, Logger: logger}))
+	publicMux.Handle("GET /api/v1/poll", security.RequireScope(cfg.Sessions, domain.ScopeHUDView)(&PollHandler{Hub: hub, Sessions: cfg.Sessions, Logger: logger}))
 
 	// Paired route: /api/v1/actions (POST)
 	publicMux.HandleFunc("POST /api/v1/actions", func(w http.ResponseWriter, r *http.Request) {
@@ -319,9 +327,9 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			requiredScope = domain.ScopeMacrosExec
 		case "audio":
 			requiredScope = domain.ScopeAudioWrite
-		case "pointer":
+		case "pointer", "mouse":
 			requiredScope = domain.ScopeInputPointer
-		case "keyboard":
+		case "keyboard", "key":
 			requiredScope = domain.ScopeInputKeyboard
 		case "hud":
 			requiredScope = domain.ScopeHUDView
@@ -330,11 +338,16 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 		case "mirror":
 			requiredScope = domain.ScopeMirrorView
 		default:
-			if s := domain.Scope(req.Type); domain.ValidScopes[s] != struct{}{} {
-				requiredScope = s
-			} else if s := domain.Scope(req.Action); domain.ValidScopes[s] != struct{}{} {
-				requiredScope = s
+			if _, ok := domain.ValidScopes[domain.Scope(req.Type)]; ok {
+				requiredScope = domain.Scope(req.Type)
+			} else if _, ok := domain.ValidScopes[domain.Scope(req.Action)]; ok {
+				requiredScope = domain.Scope(req.Action)
 			}
+		}
+
+		if requiredScope == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown_action_type"})
+			return
 		}
 
 		if requiredScope != "" {
@@ -370,7 +383,7 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			return
 		}
 
-		if actType == "pty" || actType == "terminal" || actType == "ops" || actType == "system" {
+		if requiredScope == domain.ScopeTerminalPTY || requiredScope == domain.ScopeOpsAdmin {
 			if !req.Armed {
 				writeJSON(w, http.StatusForbidden, map[string]string{
 					"error":  "armed_interlock",

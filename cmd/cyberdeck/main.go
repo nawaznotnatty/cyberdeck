@@ -32,8 +32,8 @@ import (
 // Version and BuildDate are overridable at link time with
 // -ldflags "-X main.Version=... -X main.BuildDate=...".
 var (
-	Version   = "0.1.0"
-	BuildDate = "unknown"
+	Version   = "0.1.0-dev"
+	BuildDate = "dev"
 )
 
 var (
@@ -115,6 +115,9 @@ func run() error {
 		cfg.SafeMode = true
 	}
 
+	pubBind, adminBind := resolveBinds(*bindPublicFlag, *bindAdminFlag, cfg)
+	cfg.PublicBind, cfg.AdminBind = pubBind, adminBind
+
 	if *doctorFlag {
 		checks := runDoctorChecks(dir, cfg)
 		failed := 0
@@ -157,15 +160,9 @@ func run() error {
 		return fmt.Errorf("load or create identity: %w", err)
 	}
 
-	secretPath := filepath.Join(dir, security.LaunchSecretFileName)
-	launchSecret, err := security.LoadLaunchSecret(secretPath)
+	launchSecret, secretPath, err := security.SaveLaunchSecret(dir)
 	if err != nil {
-		newSecret, path, err := security.SaveLaunchSecret(dir)
-		if err != nil {
-			return fmt.Errorf("create launch secret: %w", err)
-		}
-		launchSecret = newSecret
-		fmt.Fprintf(os.Stderr, "Launch secret created: %s (saved to %s)\n", launchSecret, path)
+		return fmt.Errorf("generate launch secret: %w", err)
 	}
 
 	redactor := security.NewRedactor()
@@ -176,9 +173,9 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("initialize session manager: %w", err)
 	}
+	sessions.AllowCookieAuth = *allowLegacyHTTPFlag
 	pairing := security.NewPairingManager(st)
 
-	pubBind, adminBind := resolveBinds(*bindPublicFlag, *bindAdminFlag, cfg)
 	if err := requireLoopbackAdminBind(adminBind); err != nil {
 		return err
 	}
@@ -237,13 +234,12 @@ func run() error {
 				Port:        publicPort,
 				Fingerprint: identity.Fingerprint(),
 				Version:     Version,
-				// modern/legacy are the tiers this host serves today; eink
-				// (PROTOCOL.md §2) is a future Tier-3 client, not advertised yet.
-				Tiers: "modern,legacy",
+				Tiers:       discovery.DefaultTiers,
 			},
 			Instance: cfg.DeckName,
 			HostName: sanitizeHostName(cfg.DeckName),
-			IPs:      allNonLoopbackIPs(),
+			IPs:      discovery.EligibleLANIPs(),
+			LANOnly:  true,
 		}
 		mdnsSvc, err = discovery.StartMDNS(mCfg)
 		if err != nil {
@@ -426,36 +422,6 @@ func sanitizeHostName(name string) string {
 	return cleaned
 }
 
-func allNonLoopbackIPs() []net.IP {
-	var ips []net.IP
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ips
-	}
-	for i := range ifaces {
-		if ifaces[i].Flags&net.FlagUp == 0 || ifaces[i].Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := ifaces[i].Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if ip != nil && !ip.IsLoopback() {
-				ips = append(ips, ip)
-			}
-		}
-	}
-	return ips
-}
-
 func detectEndpoint(pubBind string) (net.IP, int, error) {
 	_, portStr, err := net.SplitHostPort(pubBind)
 	if err != nil {
@@ -624,7 +590,7 @@ func runDoctorChecks(dir string, cfg store.Config) []doctorCheck {
 		})
 	}
 
-	// (d) state dir mode == 0700 and launch.secret + host.key mode == 0600
+	// (d) state dir mode == 0700
 	dirInfo, statErr := os.Stat(dir)
 	if statErr != nil {
 		checks = append(checks, doctorCheck{
@@ -649,34 +615,84 @@ func runDoctorChecks(dir string, cfg store.Config) []doctorCheck {
 		}
 	}
 
-	for _, fname := range []string{security.LaunchSecretFileName, "host.key"} {
-		fpath := filepath.Join(dir, fname)
-		finfo, err := os.Stat(fpath)
-		if err != nil {
+	// (e) identity loadable via LoadOrCreateIdentity(dir); runs before the
+	// secret-file checks so a fresh directory self-creates host.key first.
+	id, idErr := security.LoadOrCreateIdentity(dir)
+	if idErr != nil {
+		checks = append(checks, doctorCheck{
+			Name:   "Host Identity",
+			OK:     false,
+			Detail: fmt.Sprintf("failed to load host identity: %v", idErr),
+		})
+	} else {
+		checks = append(checks, doctorCheck{
+			Name:   "Host Identity",
+			OK:     true,
+			Detail: fmt.Sprintf("loaded identity %s (fingerprint: %s...)", id.HostID(), id.Fingerprint()[:16]),
+		})
+	}
+
+	// (f) launch secret: absence is expected on a fresh install (it is
+	// regenerated on every daemon start); a present file must be owner-only.
+	launchSecretPath := filepath.Join(dir, security.LaunchSecretFileName)
+	lsInfo, lsErr := os.Stat(launchSecretPath)
+	switch {
+	case lsErr != nil && errors.Is(lsErr, fs.ErrNotExist):
+		checks = append(checks, doctorCheck{
+			Name:   fmt.Sprintf("Secret File Permissions (%s)", security.LaunchSecretFileName),
+			OK:     true,
+			Detail: "not yet created (generated on daemon start)",
+		})
+	case lsErr != nil:
+		checks = append(checks, doctorCheck{
+			Name:   fmt.Sprintf("Secret File Permissions (%s)", security.LaunchSecretFileName),
+			OK:     false,
+			Detail: fmt.Sprintf("missing or unreadable %s: %v", security.LaunchSecretFileName, lsErr),
+		})
+	default:
+		perm := lsInfo.Mode().Perm()
+		if perm&0o077 != 0 && runtime.GOOS != "windows" {
 			checks = append(checks, doctorCheck{
-				Name:   fmt.Sprintf("Secret File Permissions (%s)", fname),
+				Name:   fmt.Sprintf("Secret File Permissions (%s)", security.LaunchSecretFileName),
 				OK:     false,
-				Detail: fmt.Sprintf("missing or unreadable %s: %v", fname, err),
+				Detail: fmt.Sprintf("%s has permissions %04o, expected owner-only 0600", security.LaunchSecretFileName, perm),
 			})
 		} else {
-			perm := finfo.Mode().Perm()
-			if perm != 0o600 && runtime.GOOS != "windows" {
-				checks = append(checks, doctorCheck{
-					Name:   fmt.Sprintf("Secret File Permissions (%s)", fname),
-					OK:     false,
-					Detail: fmt.Sprintf("%s has permissions %04o, expected 0600", fname, perm),
-				})
-			} else {
-				checks = append(checks, doctorCheck{
-					Name:   fmt.Sprintf("Secret File Permissions (%s)", fname),
-					OK:     true,
-					Detail: fmt.Sprintf("%s permissions verified (%04o)", fname, perm),
-				})
-			}
+			checks = append(checks, doctorCheck{
+				Name:   fmt.Sprintf("Secret File Permissions (%s)", security.LaunchSecretFileName),
+				OK:     true,
+				Detail: fmt.Sprintf("%s permissions verified (%04o)", security.LaunchSecretFileName, perm),
+			})
 		}
 	}
 
-	// (e) OS display: WAYLAND_DISPLAY or DISPLAY env non-empty (OK) else fail on linux
+	// (g) host key must exist and be owner-only.
+	hostKeyPath := filepath.Join(dir, "host.key")
+	hkInfo, hkErr := os.Stat(hostKeyPath)
+	if hkErr != nil {
+		checks = append(checks, doctorCheck{
+			Name:   "Secret File Permissions (host.key)",
+			OK:     false,
+			Detail: fmt.Sprintf("missing or unreadable host.key: %v", hkErr),
+		})
+	} else {
+		perm := hkInfo.Mode().Perm()
+		if perm != 0o600 && runtime.GOOS != "windows" {
+			checks = append(checks, doctorCheck{
+				Name:   "Secret File Permissions (host.key)",
+				OK:     false,
+				Detail: fmt.Sprintf("host.key has permissions %04o, expected 0600", perm),
+			})
+		} else {
+			checks = append(checks, doctorCheck{
+				Name:   "Secret File Permissions (host.key)",
+				OK:     true,
+				Detail: fmt.Sprintf("host.key permissions verified (%04o)", perm),
+			})
+		}
+	}
+
+	// (h) OS display: WAYLAND_DISPLAY or DISPLAY env non-empty (OK) else fail on linux
 	if runtime.GOOS == "linux" {
 		wayland := os.Getenv("WAYLAND_DISPLAY")
 		x11 := os.Getenv("DISPLAY")
@@ -704,22 +720,6 @@ func runDoctorChecks(dir string, cfg store.Config) []doctorCheck {
 			Name:   "Display Server",
 			OK:     true,
 			Detail: fmt.Sprintf("native window management supported on %s", runtime.GOOS),
-		})
-	}
-
-	// (f) identity loadable via LoadOrCreateIdentity(dir)
-	id, idErr := security.LoadOrCreateIdentity(dir)
-	if idErr != nil {
-		checks = append(checks, doctorCheck{
-			Name:   "Host Identity",
-			OK:     false,
-			Detail: fmt.Sprintf("failed to load host identity: %v", idErr),
-		})
-	} else {
-		checks = append(checks, doctorCheck{
-			Name:   "Host Identity",
-			OK:     true,
-			Detail: fmt.Sprintf("loaded identity %s (fingerprint: %s...)", id.HostID(), id.Fingerprint()[:16]),
 		})
 	}
 

@@ -235,7 +235,9 @@ func (sm *SessionManager) SetSessionCookie(w http.ResponseWriter, token string, 
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   true,
+		// Secure under TLS; plaintext LAN clients (--allow-legacy-http) need
+		// the cookie sendable over http.
+		Secure:   !sm.AllowCookieAuth,
 		SameSite: http.SameSiteStrictMode,
 		Expires:  exp,
 	})

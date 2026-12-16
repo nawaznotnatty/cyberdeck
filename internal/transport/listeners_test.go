@@ -358,3 +358,137 @@ func TestSafeModeDeniesArmedActions(t *testing.T) {
 		t.Fatalf("expected 200 OK without safe mode, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestActionsUnknownActionType(t *testing.T) {
+	ss, _, st, sm := setupTestServerSet(t)
+
+	deviceID := "test-device-unknown-action"
+	scopes := []domain.Scope{domain.ScopeHUDView}
+	if err := st.UpsertDevice(domain.Device{
+		DeviceID:      deviceID,
+		GrantedScopes: scopes,
+	}); err != nil {
+		t.Fatalf("UpsertDevice failed: %v", err)
+	}
+
+	token, _, err := sm.Issue(deviceID, scopes, time.Hour)
+	if err != nil {
+		t.Fatalf("SessionManager.Issue failed: %v", err)
+	}
+
+	body, _ := json.Marshal(map[string]any{"type": "warp:core"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/actions", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	ss.PublicHandler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for unknown action type, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to parse error response: %v", err)
+	}
+	if resp["error"] != "unknown_action_type" {
+		t.Fatalf("expected error='unknown_action_type', got %q", resp["error"])
+	}
+}
+
+func TestArmedInterlockExplicitScopeType(t *testing.T) {
+	ss, _, st, sm := setupTestServerSet(t)
+
+	deviceID := "test-device-pty-explicit-scope"
+	scopes := []domain.Scope{domain.ScopeTerminalPTY}
+	if err := st.UpsertDevice(domain.Device{
+		DeviceID:      deviceID,
+		GrantedScopes: scopes,
+	}); err != nil {
+		t.Fatalf("UpsertDevice failed: %v", err)
+	}
+
+	token, _, err := sm.Issue(deviceID, scopes, time.Hour)
+	if err != nil {
+		t.Fatalf("SessionManager.Issue failed: %v", err)
+	}
+
+	// 1. Explicit scope-string type with armed=false -> 403 armed_interlock
+	bodyUnarmed, _ := json.Marshal(map[string]any{
+		"type":  "terminal:pty",
+		"armed": false,
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/actions", bytes.NewReader(bodyUnarmed))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	ss.PublicHandler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for unarmed explicit-scope action, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to parse error response: %v", err)
+	}
+	if resp["error"] != "armed_interlock" {
+		t.Fatalf("expected error='armed_interlock', got %q", resp["error"])
+	}
+
+	// 2. Same action with armed=true -> not 403, not 400
+	bodyArmed, _ := json.Marshal(map[string]any{
+		"type":  "terminal:pty",
+		"armed": true,
+	})
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/actions", bytes.NewReader(bodyArmed))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	ss.PublicHandler.ServeHTTP(rec, req)
+
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("expected non-403 for armed explicit-scope action, got 403: %s", rec.Body.String())
+	}
+	if rec.Code == http.StatusBadRequest {
+		t.Fatalf("expected non-400 for armed explicit-scope action, got 400: %s", rec.Body.String())
+	}
+}
+
+func TestManifestRequiresHUDScope(t *testing.T) {
+	ss, _, st, sm := setupTestServerSet(t)
+
+	deviceID := "test-device-no-hud-scope"
+	scopes := []domain.Scope{domain.ScopeTelemetryRead}
+	if err := st.UpsertDevice(domain.Device{
+		DeviceID:      deviceID,
+		GrantedScopes: scopes,
+	}); err != nil {
+		t.Fatalf("UpsertDevice failed: %v", err)
+	}
+
+	token, _, err := sm.Issue(deviceID, scopes, time.Hour)
+	if err != nil {
+		t.Fatalf("SessionManager.Issue failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/manifest", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	ss.PublicHandler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for manifest without hud:view scope, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("failed to parse error response: %v", err)
+	}
+	if resp["error"] != "scope_denied" {
+		t.Fatalf("expected error='scope_denied', got %q", resp["error"])
+	}
+	if resp["required_scope"] != string(domain.ScopeHUDView) {
+		t.Fatalf("expected required_scope=%q, got %q", domain.ScopeHUDView, resp["required_scope"])
+	}
+}
