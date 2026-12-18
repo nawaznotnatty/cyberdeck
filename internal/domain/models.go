@@ -67,9 +67,12 @@ type Feedback struct {
 
 // Trigger represents an action executed upon an interaction event.
 type Trigger struct {
-	Event  string                 `json:"event"` // e.g. "on_press", "on_release", "on_hold"
-	Action string                 `json:"action"`
-	Params map[string]interface{} `json:"params,omitempty"`
+	ID           string                 `json:"id"`    // Optional identifier for the trigger
+	Event        string                 `json:"event"` // e.g. "on_press", "on_release", "on_hold"
+	Action       string                 `json:"action"`
+	Params       map[string]interface{} `json:"params,omitempty"`
+	Enabled      bool                   `json:"enabled"`
+	CollectionID string                 `json:"collection_id,omitempty"`
 }
 
 // WidgetAction represents an action attached to widget events.
@@ -108,6 +111,7 @@ type Collection struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
+	Enabled     bool     `json:"enabled"`
 	PageIDs     []string `json:"page_ids"`
 }
 
@@ -184,4 +188,17 @@ type ExpressionVar struct {
 	Name          string `json:"name"`
 	Expr          string `json:"expr"`
 	MaxEvalPerSec int    `json:"max_eval_per_sec"`
+}
+
+// TelemetrySnapshot represents a set of metrics collected from the host OS.
+type TelemetrySnapshot struct {
+	Timestamp   time.Time              `json:"timestamp"`
+	CPUPercent  float64                `json:"cpu_percent"`
+	CPUCores    []float64              `json:"cpu_cores,omitempty"`
+	MemoryUsed  uint64                 `json:"memory_used_bytes"`
+	MemoryTotal uint64                 `json:"memory_total_bytes"`
+	NetworkRx   uint64                 `json:"network_rx_bytes_per_sec"`
+	NetworkTx   uint64                 `json:"network_tx_bytes_per_sec"`
+	DiskUsage   float64                `json:"disk_usage_percent"`
+	Custom      map[string]interface{} `json:"custom,omitempty"`
 }

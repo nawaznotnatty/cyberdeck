@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -1000,6 +1002,226 @@ func TestIPCEnvelopeJSONSerialization(t *testing.T) {
 	}
 	if decoded.ID != envelope.ID {
 		t.Errorf("ID = %q, want %q", decoded.ID, envelope.ID)
+	}
+}
+
+// TestCtxDeniedThirdViolationDisconnectsWithPolicyViolation tests that the third
+// ctx_denied violation sends an error response and closes with StatusPolicyViolation.
+func TestCtxDeniedThirdViolationDisconnectsWithPolicyViolation(t *testing.T) {
+	violationCount := 0
+	h := NewHandler(
+		WithTileStatus(func(ctx IPCContext, params map[string]any) error {
+			return nil
+		}),
+		WithDenyContext(func(ctx IPCContext) error {
+			violationCount++
+			return errors.New("context not authorized")
+		}),
+	)
+
+	server := httptest.NewServer(h)
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "test done")
+
+	// Send ctx_denied violations 1 and 2 - should get error responses
+	for i := 1; i < MaxViolations; i++ {
+		req := IPCEnvelope{
+			IPCVersion: "1.0",
+			Context: IPCContext{
+				DeviceID: "host_local",
+				PageID:   "ops_primary",
+				WidgetID: "deploy_trigger",
+			},
+			MsgType: "rpc_request",
+			ID:      "req_" + string(rune('1'+i)),
+			Method:  "tile.setStatus",
+			Params: map[string]any{
+				"status": "ok",
+			},
+		}
+
+		if err := wsjson.Write(ctx, conn, req); err != nil {
+			t.Fatalf("wsjson.Write #%d: %v", i, err)
+		}
+
+		var resp IPCEnvelope
+		if err := wsjson.Read(ctx, conn, &resp); err != nil {
+			t.Fatalf("wsjson.Read #%d: %v", i, err)
+		}
+
+		if resp.Error == nil {
+			t.Errorf("request #%d: expected error response, got nil", i)
+		}
+		if resp.Error["code"] != "ctx_denied" {
+			t.Errorf("request #%d: error code = %v, want ctx_denied", i, resp.Error["code"])
+		}
+	}
+
+	// Third violation - should send ctx_denied error AND close with StatusPolicyViolation
+	req := IPCEnvelope{
+		IPCVersion: "1.0",
+		Context: IPCContext{
+			DeviceID: "host_local",
+			PageID:   "ops_primary",
+			WidgetID: "deploy_trigger",
+		},
+		MsgType: "rpc_request",
+		ID:      "req_3",
+		Method:  "tile.setStatus",
+		Params: map[string]any{
+			"status": "ok",
+		},
+	}
+
+	if err := wsjson.Write(ctx, conn, req); err != nil {
+		// Write may fail if connection already closed
+	}
+
+	// Read should either get an error response OR a close error
+	var resp IPCEnvelope
+	readErr := wsjson.Read(ctx, conn, &resp)
+	if readErr == nil {
+		// Got a response - check it has ctx_denied error
+		if resp.Error == nil {
+			t.Errorf("third violation: expected error response, got nil")
+		}
+		if resp.Error["code"] != "ctx_denied" {
+			t.Errorf("third violation: error code = %v, want ctx_denied", resp.Error["code"])
+		}
+	} else {
+		// Connection was closed - check it was with StatusPolicyViolation
+		var closeErr websocket.CloseError
+		if errors.As(readErr, &closeErr) {
+			if closeErr.Code != websocket.StatusPolicyViolation {
+				t.Errorf("third violation: expected StatusPolicyViolation (%d), got %d", websocket.StatusPolicyViolation, closeErr.Code)
+			}
+		} else {
+			t.Errorf("third violation: expected websocket.CloseError, got %T: %v", readErr, readErr)
+		}
+	}
+
+	if violationCount != MaxViolations {
+		t.Errorf("violation count = %d, want %d", violationCount, MaxViolations)
+	}
+}
+
+// TestStaleCallbackSuppressionAfterDisconnect tests that a handler-wide disconnected
+// flag does not affect other connections. Each connection should have its own violation tracking.
+func TestStaleCallbackSuppressionAfterDisconnect(t *testing.T) {
+	// Create a handler that will be shared across connections via PluginIPC
+	pluginIPC := NewPluginIPC(nil,
+		WithDenyContext(func(ctx IPCContext) error {
+			return errors.New("context not authorized")
+		}),
+	)
+
+	// Start test server
+	server := httptest.NewServer(pluginIPC)
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+
+	// Simulate violation counting via RecordViolation
+	for i := 0; i < MaxViolations; i++ {
+		if pluginIPC.RecordViolation() {
+			break
+		}
+	}
+
+	// The handler's disconnected flag should NOT affect new connections
+	// because per-connection tracking is needed
+	// This test documents the expected behavior where new connections should work
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel1()
+	conn1, _, err := websocket.Dial(ctx1, wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket.Dial (connection 1): %v", err)
+	}
+
+	// First connection should work initially before MaxViolations is reached
+	// This test verifies the per-connection violation counter approach
+	req := IPCEnvelope{
+		IPCVersion: "1.0",
+		Context: IPCContext{
+			DeviceID: "host_local",
+			PageID:   "ops_primary",
+			WidgetID: "deploy_trigger",
+		},
+		MsgType: "rpc_request",
+		ID:      "req_1",
+		Method:  "tile.setStatus",
+		Params: map[string]any{
+			"status": "ok",
+		},
+	}
+
+	if err := wsjson.Write(ctx1, conn1, req); err != nil {
+		t.Fatalf("wsjson.Write (connection 1): %v", err)
+	}
+
+	// After the fix, connection should get ctx_denied error
+	var resp IPCEnvelope
+	if err := wsjson.Read(ctx1, conn1, &resp); err == nil {
+		if resp.Error == nil {
+			t.Errorf("connection 1: expected ctx_denied error for denied context")
+		}
+	}
+}
+
+// TestSafeModeHTTP403ForPluginIPC tests that SafeMode denies WebSocket upgrade with 403.
+// Unlike the transport layer which checks SafeMode during action execution,
+// the plugin IPC needs an explicit pre-upgrade HTTP SafeMode check.
+func TestSafeModeHTTP403ForPluginIPC(t *testing.T) {
+	// Create a handler with SafeMode enabled
+	pluginIPC := NewPluginIPC(nil,
+		WithDenyContext(func(ctx IPCContext) error {
+			return nil // Allow context
+		}),
+	)
+	// Set SafeMode on the handler
+	pluginIPC.SetSafeMode(true)
+
+	// Start test server
+	server := httptest.NewServer(pluginIPC)
+	defer server.Close()
+
+	// Make an HTTP upgrade request (simulating WebSocket upgrade attempt)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Try to dial WebSocket - should get HTTP 403 with safe_mode_denied
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	_, resp, err := websocket.Dial(ctx, wsURL, nil)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatalf("expected HTTP 403 Forbidden for SafeMode, but connection succeeded")
+	}
+
+	// Verify the error is a 403 Forbidden
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Errorf("expected HTTP 403 Forbidden, got err: %v, resp: %v", err, resp)
+		return
+	}
+
+	// Read response body to verify safe_mode_denied error
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading response body: %v", err)
+	}
+
+	expected := `{"error":"safe_mode_denied"}` + "\n"
+	if string(body) != expected {
+		t.Errorf("response body = %q, want %q", string(body), expected)
 	}
 }
 

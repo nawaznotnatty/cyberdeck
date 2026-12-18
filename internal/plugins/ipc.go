@@ -3,6 +3,7 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,7 +33,11 @@ func (v *ViolationTracker) Record() bool {
 		return true
 	}
 	v.violations++
-	return v.violations >= MaxViolations
+	if v.violations >= MaxViolations {
+		v.disconnected = true
+		return true
+	}
+	return false
 }
 
 // Count returns the current violation count.
@@ -40,6 +45,13 @@ func (v *ViolationTracker) Count() int {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.violations
+}
+
+// IsDisconnected returns whether the connection has been terminated.
+func (v *ViolationTracker) IsDisconnected() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.disconnected
 }
 
 // Valid methods from PROTOCOL.md §6.2 closed surface.
@@ -152,6 +164,13 @@ func defaultDenyContext(ctx IPCContext) error {
 	return errors.New("context denied")
 }
 
+// writeJSON writes a JSON response with the given status code.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
 // ServeHTTP handles WebSocket connections for plugin IPC.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, nil)
@@ -160,8 +179,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "close")
 
-	// Track violations for connection-level penalty.
-	violations := 0
+	// Create per-connection violation tracker for isolation
+	tracker := &ViolationTracker{}
 
 	// Read loop
 	for {
@@ -176,12 +195,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// Validate IPC version
 		if envelope.IPCVersion != "1.0" {
-			violations++
-			if violations >= MaxViolations {
+			if tracker.Record() {
 				sendError(conn, envelope.ID, IPCError{
 					Code:    "version_mismatch",
 					Message: "ipc_version must be 1.0",
 				})
+				conn.Close(websocket.StatusPolicyViolation, "protocol violation")
 				return
 			}
 			sendError(conn, envelope.ID, IPCError{
@@ -198,8 +217,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		// Validate method against closed surface
 		if _, ok := validMethods[envelope.Method]; !ok {
-			violations++
-			if violations >= MaxViolations {
+			if tracker.Record() {
 				sendError(conn, envelope.ID, IPCError{
 					Code:    "unknown_method",
 					Message: fmt.Sprintf("method %q not in closed surface", envelope.Method),
@@ -217,6 +235,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Check context authorization
 		if h.denyContext != nil {
 			if err := h.denyContext(envelope.Context); err != nil {
+				if tracker.Record() {
+					sendError(conn, envelope.ID, IPCError{
+						Code:    "ctx_denied",
+						Message: "context not authorized for this plugin",
+						Context: fmt.Sprintf("%s/%s/%s", envelope.Context.DeviceID, envelope.Context.PageID, envelope.Context.WidgetID),
+					})
+					conn.Close(websocket.StatusPolicyViolation, "protocol violation")
+					return
+				}
 				sendError(conn, envelope.ID, IPCError{
 					Code:    "ctx_denied",
 					Message: "context not authorized for this plugin",
@@ -226,29 +253,43 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Route to method handler
-		h.routeMethod(conn, envelope)
+		// Route to method handler (check for per-connection disconnected state)
+		if tracker.IsDisconnected() {
+			sendError(conn, envelope.ID, IPCError{
+				Code:    "ctx_denied",
+				Message: "handler connection disconnected",
+			})
+			continue
+		}
+		h.routeMethod(conn, envelope, tracker)
 	}
 }
 
-func (h *Handler) routeMethod(conn *websocket.Conn, env IPCEnvelope) {
+func (h *Handler) routeMethod(conn *websocket.Conn, env IPCEnvelope, tracker *ViolationTracker) {
 	ctx := context.Background()
 
 	switch env.Method {
 	case "telemetry.query":
-		h.handleTelemetryQuery(ctx, conn, env)
+		h.handleTelemetryQuery(ctx, conn, env, tracker)
 	case "tile.setStatus":
-		h.handleTileStatus(ctx, conn, env)
+		h.handleTileStatus(ctx, conn, env, tracker)
 	case "request.approval":
-		h.handleRequestApproval(ctx, conn, env)
+		h.handleRequestApproval(ctx, conn, env, tracker)
 	case "action.trigger":
-		h.handleActionTrigger(ctx, conn, env)
+		h.handleActionTrigger(ctx, conn, env, tracker)
 	case "state.snapshot":
-		h.handleStateSnapshot(ctx, conn, env)
+		h.handleStateSnapshot(ctx, conn, env, tracker)
 	}
 }
 
-func (h *Handler) handleTelemetryQuery(ctx context.Context, conn *websocket.Conn, env IPCEnvelope) {
+func (h *Handler) handleTelemetryQuery(ctx context.Context, conn *websocket.Conn, env IPCEnvelope, tracker *ViolationTracker) {
+	if tracker.IsDisconnected() {
+		sendError(conn, env.ID, IPCError{
+			Code:    "ctx_denied",
+			Message: "handler connection disconnected",
+		})
+		return
+	}
 	params := env.Params
 	if params == nil {
 		sendError(conn, env.ID, IPCError{
@@ -294,7 +335,14 @@ func (h *Handler) handleTelemetryQuery(ctx context.Context, conn *websocket.Conn
 	sendResult(conn, env.ID, result)
 }
 
-func (h *Handler) handleTileStatus(ctx context.Context, conn *websocket.Conn, env IPCEnvelope) {
+func (h *Handler) handleTileStatus(ctx context.Context, conn *websocket.Conn, env IPCEnvelope, tracker *ViolationTracker) {
+	if tracker.IsDisconnected() {
+		sendError(conn, env.ID, IPCError{
+			Code:    "ctx_denied",
+			Message: "handler connection disconnected",
+		})
+		return
+	}
 	if h.onTileStatus == nil {
 		sendError(conn, env.ID, IPCError{
 			Code:    "not_implemented",
@@ -316,7 +364,14 @@ func (h *Handler) handleTileStatus(ctx context.Context, conn *websocket.Conn, en
 	sendResult(conn, env.ID, result)
 }
 
-func (h *Handler) handleRequestApproval(ctx context.Context, conn *websocket.Conn, env IPCEnvelope) {
+func (h *Handler) handleRequestApproval(ctx context.Context, conn *websocket.Conn, env IPCEnvelope, tracker *ViolationTracker) {
+	if tracker.IsDisconnected() {
+		sendError(conn, env.ID, IPCError{
+			Code:    "ctx_denied",
+			Message: "handler connection disconnected",
+		})
+		return
+	}
 	params := env.Params
 	if params == nil {
 		sendError(conn, env.ID, IPCError{
@@ -356,7 +411,14 @@ func (h *Handler) handleRequestApproval(ctx context.Context, conn *websocket.Con
 	sendResult(conn, env.ID, result)
 }
 
-func (h *Handler) handleActionTrigger(ctx context.Context, conn *websocket.Conn, env IPCEnvelope) {
+func (h *Handler) handleActionTrigger(ctx context.Context, conn *websocket.Conn, env IPCEnvelope, tracker *ViolationTracker) {
+	if tracker.IsDisconnected() {
+		sendError(conn, env.ID, IPCError{
+			Code:    "ctx_denied",
+			Message: "handler connection disconnected",
+		})
+		return
+	}
 	if h.onActionTrigger == nil {
 		sendError(conn, env.ID, IPCError{
 			Code:    "not_implemented",
@@ -377,7 +439,14 @@ func (h *Handler) handleActionTrigger(ctx context.Context, conn *websocket.Conn,
 	sendResult(conn, env.ID, result)
 }
 
-func (h *Handler) handleStateSnapshot(ctx context.Context, conn *websocket.Conn, env IPCEnvelope) {
+func (h *Handler) handleStateSnapshot(ctx context.Context, conn *websocket.Conn, env IPCEnvelope, tracker *ViolationTracker) {
+	if tracker.IsDisconnected() {
+		sendError(conn, env.ID, IPCError{
+			Code:    "ctx_denied",
+			Message: "handler connection disconnected",
+		})
+		return
+	}
 	if h.onStateSnapshot == nil {
 		sendError(conn, env.ID, IPCError{
 			Code:    "not_implemented",
@@ -436,6 +505,7 @@ type PluginIPC struct {
 	handler    *Handler
 	mu         sync.Mutex
 	violations map[string]int // pluginName -> violation count
+	safeMode   bool
 }
 
 // NewPluginIPC creates a new PluginIPC.
@@ -446,6 +516,15 @@ func NewPluginIPC(plugin *Plugin, opts ...HandlerOption) *PluginIPC {
 	}
 }
 
+// SetSafeMode enables or disables SafeMode.
+// When enabled, ServeHTTP returns HTTP 403 with safe_mode_denied error
+// before any WebSocket upgrade attempt.
+func (p *PluginIPC) SetSafeMode(enabled bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.safeMode = enabled
+}
+
 // Handler returns the underlying HTTP handler.
 func (p *PluginIPC) Handler() http.Handler {
 	return p
@@ -453,6 +532,13 @@ func (p *PluginIPC) Handler() http.Handler {
 
 // ServeHTTP implements http.Handler.
 func (p *PluginIPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	if p.safeMode {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "safe_mode_denied"})
+		return
+	}
+	p.mu.Unlock()
 	p.handler.ServeHTTP(w, r)
 }
 

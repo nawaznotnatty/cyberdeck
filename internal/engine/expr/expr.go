@@ -25,6 +25,7 @@ const (
 	KindNumber ValueKind = iota
 	KindBool
 	KindString
+	KindInvalid
 )
 
 // String returns the full name representation of the ValueKind.
@@ -216,7 +217,7 @@ func (n *BinaryOpNode) eval(vars map[string]Value) (Value, error) {
 		}
 		result := left.Float - right.Float
 		if math.IsNaN(result) || math.IsInf(result, 0) {
-			return Value{}, fmt.Errorf("expr: invalid result %v", result)
+			return Value{}, &EvalError{Msg: fmt.Sprintf("invalid result: %v", result)}
 		}
 		return Value{Kind: KindNumber, Float: result}, nil
 	case "*":
@@ -225,7 +226,7 @@ func (n *BinaryOpNode) eval(vars map[string]Value) (Value, error) {
 		}
 		result := left.Float * right.Float
 		if math.IsNaN(result) || math.IsInf(result, 0) {
-			return Value{}, fmt.Errorf("expr: invalid result %v", result)
+			return Value{}, &EvalError{Msg: fmt.Sprintf("invalid result: %v", result)}
 		}
 		return Value{Kind: KindNumber, Float: result}, nil
 	case "/":
@@ -233,19 +234,19 @@ func (n *BinaryOpNode) eval(vars map[string]Value) (Value, error) {
 			return Value{}, &EvalError{Msg: "type mismatch in /: operands must be numbers"}
 		}
 		if right.Float == 0 {
-			return Value{}, fmt.Errorf("expr: divide by zero")
+			return Value{}, &EvalError{Msg: "divide by zero"}
 		}
 		result := left.Float / right.Float
 		if math.IsNaN(result) || math.IsInf(result, 0) {
-			return Value{}, fmt.Errorf("expr: invalid result %v", result)
+			return Value{}, &EvalError{Msg: fmt.Sprintf("invalid result: %v", result)}
 		}
 		return Value{Kind: KindNumber, Float: result}, nil
 	case "%":
 		if left.Kind != KindNumber || right.Kind != KindNumber {
-			return Value{}, &EvalError{Msg: "type mismatch in %%: operands must be numbers"}
+			return Value{}, &EvalError{Msg: "type mismatch in %: operands must be numbers"}
 		}
 		if right.Float == 0 {
-			return Value{}, fmt.Errorf("expr: divide by zero")
+			return Value{}, &EvalError{Msg: "divide by zero"}
 		}
 		return Value{Kind: KindNumber, Float: math.Mod(left.Float, right.Float)}, nil
 	case "==":
@@ -299,7 +300,7 @@ func (n *UnaryOpNode) eval(vars map[string]Value) (Value, error) {
 		}
 		result := -arg.Float
 		if math.IsNaN(result) || math.IsInf(result, 0) {
-			return Value{}, fmt.Errorf("expr: invalid result %v", result)
+			return Value{}, &EvalError{Msg: fmt.Sprintf("invalid result: %v", result)}
 		}
 		return Value{Kind: KindNumber, Float: result}, nil
 	case "!":
@@ -356,31 +357,31 @@ func (n *FuncCallNode) eval(vars map[string]Value) (Value, error) {
 	switch n.Name {
 	case "min":
 		if len(evalArgs) != 2 {
-			return Value{}, fmt.Errorf("expr: min requires exactly 2 arguments")
+			return Value{}, &EvalError{Msg: "min requires exactly 2 arguments"}
 		}
 		for _, a := range evalArgs {
 			if a.Kind != KindNumber {
-				return Value{}, fmt.Errorf("expr: min requires numeric arguments")
+				return Value{}, &EvalError{Msg: "min requires numeric arguments"}
 			}
 		}
 		return Value{Kind: KindNumber, Float: math.Min(evalArgs[0].Float, evalArgs[1].Float)}, nil
 	case "max":
 		if len(evalArgs) != 2 {
-			return Value{}, fmt.Errorf("expr: max requires exactly 2 arguments")
+			return Value{}, &EvalError{Msg: "max requires exactly 2 arguments"}
 		}
 		for _, a := range evalArgs {
 			if a.Kind != KindNumber {
-				return Value{}, fmt.Errorf("expr: max requires numeric arguments")
+				return Value{}, &EvalError{Msg: "max requires numeric arguments"}
 			}
 		}
 		return Value{Kind: KindNumber, Float: math.Max(evalArgs[0].Float, evalArgs[1].Float)}, nil
 	case "clamp":
 		if len(evalArgs) != 3 {
-			return Value{}, fmt.Errorf("expr: clamp requires exactly 3 arguments")
+			return Value{}, &EvalError{Msg: "clamp requires exactly 3 arguments"}
 		}
 		for _, a := range evalArgs {
 			if a.Kind != KindNumber {
-				return Value{}, fmt.Errorf("expr: clamp requires numeric arguments")
+				return Value{}, &EvalError{Msg: "clamp requires numeric arguments"}
 			}
 		}
 		// clamp(value, min, max) = min(max(value, min), max)
@@ -388,37 +389,37 @@ func (n *FuncCallNode) eval(vars map[string]Value) (Value, error) {
 		return Value{Kind: KindNumber, Float: result}, nil
 	case "round":
 		if len(evalArgs) != 1 {
-			return Value{}, fmt.Errorf("expr: round requires exactly 1 argument")
+			return Value{}, &EvalError{Msg: "round requires exactly 1 argument"}
 		}
 		if evalArgs[0].Kind != KindNumber {
-			return Value{}, fmt.Errorf("expr: round requires numeric argument")
+			return Value{}, &EvalError{Msg: "round requires numeric argument"}
 		}
 		return Value{Kind: KindNumber, Float: math.Round(evalArgs[0].Float)}, nil
 	case "now":
 		if len(evalArgs) != 0 {
-			return Value{}, fmt.Errorf("expr: now requires exactly 0 arguments")
+			return Value{}, &EvalError{Msg: "now requires exactly 0 arguments"}
 		}
 		now := float64(time.Now().UnixMilli())
 		return Value{Kind: KindNumber, Float: now}, nil
 	case "age":
 		if len(evalArgs) != 1 {
-			return Value{}, fmt.Errorf("expr: age requires exactly 1 argument (timestamp in ms)")
+			return Value{}, &EvalError{Msg: "age requires exactly 1 argument (timestamp in ms)"}
 		}
 		if evalArgs[0].Kind != KindNumber {
-			return Value{}, fmt.Errorf("expr: age requires numeric argument")
+			return Value{}, &EvalError{Msg: "age requires numeric argument"}
 		}
 		ageMs := float64(time.Now().UnixMilli()) - evalArgs[0].Float
 		return Value{Kind: KindNumber, Float: ageMs / 1000}, nil
 	case "contains":
 		if len(evalArgs) != 2 {
-			return Value{}, fmt.Errorf("expr: contains requires exactly 2 arguments")
+			return Value{}, &EvalError{Msg: "contains requires exactly 2 arguments"}
 		}
 		if evalArgs[0].Kind != KindString || evalArgs[1].Kind != KindString {
-			return Value{}, fmt.Errorf("expr: contains requires string arguments")
+			return Value{}, &EvalError{Msg: "contains requires string arguments"}
 		}
 		return Value{Kind: KindBool, Bool: strings.Contains(evalArgs[0].String, evalArgs[1].String)}, nil
 	default:
-		return Value{}, fmt.Errorf("expr: unknown function %q", n.Name)
+		return Value{}, &EvalError{Msg: fmt.Sprintf("unknown function %q", n.Name)}
 	}
 }
 
@@ -511,7 +512,7 @@ type parser struct {
 	depth  int
 }
 
-// precedence returns the precedence level for an operator.
+// precedence returns the precedence level for a binary operator.
 func precedence(op string) int {
 	switch op {
 	case "||":
@@ -531,6 +532,9 @@ func precedence(op string) int {
 	}
 	return -1
 }
+
+// unaryPrecedence returns the precedence for unary operators (! and -).
+const unaryPrecedence = 7
 
 // isBinaryOp returns true if the token is a binary operator.
 func isBinaryOp(tok string) bool {
@@ -630,7 +634,7 @@ func (p *parser) parsePrimary() (node, error) {
 	if r == '-' || r == '!' {
 		op := string(r)
 		p.pos += size
-		arg, err := p.parseExpression(precedence(op) + 1)
+		arg, err := p.parseExpression(unaryPrecedence + 1)
 		if err != nil {
 			return nil, err
 		}
@@ -710,17 +714,32 @@ func (p *parser) parseStringLiteral() (node, error) {
 func (p *parser) parseNumber() (node, error) {
 	start := p.pos
 
-	// Handle negative sign if present
+	// Handle negative sign if present at the start (unary minus for negative numbers)
 	if p.pos < len(p.src) && p.src[p.pos] == '-' {
 		p.pos++
 	}
 
+	lastWasExponent := false
 	for p.pos < len(p.src) {
 		r, _ := utf8.DecodeRuneInString(p.src[p.pos:])
-		if !unicode.IsDigit(r) && r != '.' && r != 'e' && r != 'E' && r != '+' && r != '-' {
-			break
+		if unicode.IsDigit(r) || r == '.' {
+			lastWasExponent = false
+			p.pos++
+			continue
 		}
-		p.pos++
+		// Handle exponent notation: e or E starts exponent mode
+		if r == 'e' || r == 'E' {
+			lastWasExponent = true
+			p.pos++
+			continue
+		}
+		// Handle + or - only immediately after e or E (exponent sign)
+		if lastWasExponent && (r == '+' || r == '-') {
+			lastWasExponent = false
+			p.pos++
+			continue
+		}
+		break
 	}
 
 	numStr := p.src[start:p.pos]
@@ -738,7 +757,7 @@ func (p *parser) parseIdentifierOrFunc() (node, error) {
 
 	for p.pos < len(p.src) {
 		r, size := utf8.DecodeRuneInString(p.src[p.pos:])
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '.' {
 			break
 		}
 		p.pos += size
@@ -777,7 +796,9 @@ func (p *parser) parseIdentifierOrFunc() (node, error) {
 			}
 		}
 
-		p.expect(')')
+		if err := p.expect(')'); err != nil {
+			return nil, err
+		}
 
 		return &FuncCallNode{Name: name, Args: args}, nil
 	}

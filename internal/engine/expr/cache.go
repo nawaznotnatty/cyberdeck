@@ -93,16 +93,21 @@ func (c *Cache) Invalidate(widgetID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	// Remove widget index entries
-	delete(c.byWidget, widgetID)
+	// Evict every explicitly registered key before removing the widget index.
+	if keys := c.byWidget[widgetID]; keys != nil {
+		for key := range keys {
+			delete(c.byKey, key)
+		}
+	}
 
-	// Remove all entries that were associated with this widget
-	// We track widget association via the key prefix pattern
+	// Preserve support for legacy callers that encoded the widget ID in the key.
 	for key := range c.byKey {
 		if strings.HasPrefix(key, widgetID+":") || key == widgetID {
 			delete(c.byKey, key)
 		}
 	}
+
+	delete(c.byWidget, widgetID)
 }
 
 // InvalidateAll clears all cached expressions.
@@ -114,6 +119,13 @@ func (c *Cache) InvalidateAll() {
 	c.byWidget = make(map[string]map[string]bool)
 	c.hits = 0
 	c.misses = 0
+}
+
+// ComputeCacheKey computes a deterministic cache key from source and schema.
+// This is a public wrapper around hashKey for callers that need to compute keys
+// before checking the cache.
+func ComputeCacheKey(source string, schema VarSchema) string {
+	return hashKey(source, schema)
 }
 
 // Stats returns the number of cache hits and misses.

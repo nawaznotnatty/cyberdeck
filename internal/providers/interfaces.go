@@ -8,18 +8,8 @@ import (
 	"cyberdeck/internal/domain"
 )
 
-// TelemetrySnapshot represents a set of metrics collected from the host OS.
-type TelemetrySnapshot struct {
-	Timestamp   time.Time              `json:"timestamp"`
-	CPUPercent  float64                `json:"cpu_percent"`
-	CPUCores    []float64              `json:"cpu_cores,omitempty"`
-	MemoryUsed  uint64                 `json:"memory_used_bytes"`
-	MemoryTotal uint64                 `json:"memory_total_bytes"`
-	NetworkRx   uint64                 `json:"network_rx_bytes_per_sec"`
-	NetworkTx   uint64                 `json:"network_tx_bytes_per_sec"`
-	DiskUsage   float64                `json:"disk_usage_percent"`
-	Custom      map[string]interface{} `json:"custom,omitempty"`
-}
+// TelemetrySnapshot is an alias to domain.TelemetrySnapshot for backward compatibility.
+type TelemetrySnapshot = domain.TelemetrySnapshot
 
 // TelemetryProvider gathers user-mode machine telemetry.
 type TelemetryProvider interface {

@@ -55,8 +55,10 @@ func TestSubscribeReceivesMutationDeltas(t *testing.T) {
 		t.Fatalf("delta count mismatch: got %+v, want %+v", got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("delta mismatch at %d: got %+v, want %+v", i, got[i], want[i])
+		// Compare comparable fields; Payload contains map[string]any which cannot be directly compared
+		if got[i].Kind != want[i].Kind || got[i].DeviceID != want[i].DeviceID || got[i].PageID != want[i].PageID {
+			t.Fatalf("delta mismatch at %d: got Kind=%v,DeviceID=%v,PageID=%v, want Kind=%v,DeviceID=%v,PageID=%v",
+				i, got[i].Kind, got[i].DeviceID, got[i].PageID, want[i].Kind, want[i].DeviceID, want[i].PageID)
 		}
 	}
 

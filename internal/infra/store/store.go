@@ -68,6 +68,8 @@ const (
 	DeltaDeck DeltaKind = "deck"
 	// DeltaDevices marks a change to the pinned device map.
 	DeltaDevices DeltaKind = "devices"
+	// DeltaFeedback marks a widget feedback delta (transient UI event).
+	DeltaFeedback DeltaKind = "feedback"
 )
 
 // Delta describes a persisted state change.
@@ -76,6 +78,15 @@ type Delta struct {
 	Kind DeltaKind
 	// DeviceID is set for single-device changes.
 	DeviceID string
+	// PageID is set for page-scoped deltas (e.g., feedback events).
+	PageID string
+	// Payload carries additional delta data (e.g., widget feedback).
+	Payload map[string]any
+}
+
+// EmitDelta broadcasts a delta to all subscribers.
+func (s *Store) EmitDelta(d Delta) {
+	s.broadcast(d)
 }
 
 // Store is the authoritative state holder for a Cyberdeck host.
@@ -357,6 +368,14 @@ func (s *Store) broadcast(delta Delta) {
 	for _, fn := range listeners {
 		fn(delta)
 	}
+}
+
+// SubscriberCount returns the number of active subscribers for testing purposes.
+func (s *Store) SubscriberCount() int {
+	s.mu.RLock()
+	count := len(s.subscribers)
+	s.mu.RUnlock()
+	return count
 }
 
 // reload refreshes the runtime cache from the persisted state files.
