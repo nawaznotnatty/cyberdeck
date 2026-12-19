@@ -13,10 +13,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cyberdeck-app/cyberdeck/internal/app"
 	"github.com/cyberdeck-app/cyberdeck/internal/domain"
 	"github.com/cyberdeck-app/cyberdeck/internal/infra/discovery"
 	"github.com/cyberdeck-app/cyberdeck/internal/infra/security"
 	"github.com/cyberdeck-app/cyberdeck/internal/infra/store"
+	"github.com/cyberdeck-app/cyberdeck/internal/mcp"
+	"github.com/cyberdeck-app/cyberdeck/internal/plugins"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers"
 	"github.com/cyberdeck-app/cyberdeck/internal/transport"
 )
 
@@ -113,6 +117,28 @@ func main() {
 		hub.Publish(transport.Envelope{Type: "deck.updated", Payload: d}, domain.ScopeHUDView)
 	})
 
+	pluginHost := plugins.NewHost(*safeMode)
+	defer pluginHost.Close()
+
+	engine := app.NewEngine(st, ms, hub, providers.Bundle{}, logger)
+	engine.SetPluginInvoker(func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error) {
+		return pluginHost.Invoke(ctx, pluginID, action, plugins.InvokeContext{
+			Device: device, Page: page, WidgetID: widgetID,
+		}, params)
+	})
+	pluginHost.SetEventHook(func(pluginID string, payload map[string]any) {
+		hub.Publish(transport.Envelope{Type: "plugin.event", Payload: map[string]any{"pluginId": pluginID, "payload": payload}}, domain.ScopeHUDView)
+	})
+	hub.SetLifecycleHooks(
+		func(deviceID string) {
+			engine.FireEvent(context.Background(), "on_client_connect", map[string]any{"deviceId": deviceID})
+		},
+		func(deviceID string) {
+			engine.Tracker().Unsubscribe(deviceID)
+			engine.FireEvent(context.Background(), "on_client_disconnect", map[string]any{"deviceId": deviceID})
+		},
+	)
+
 	srv := transport.NewServer(transport.Config{
 		Version:         version,
 		AdminAddr:       *adminAddr,
@@ -121,6 +147,19 @@ func main() {
 		SafeMode:        *safeMode,
 		Logger:          logger,
 	}, st, ms, esc, id, launchSecret, signer, hub)
+
+	srv.OnCommand = engine.HandleCommand
+	srv.OnTelemetry = func(ctx context.Context) domain.TelemetrySnapshot { return engine.LatestTelemetry() }
+	srv.OnHostState = engine.HostState
+	srv.OnListPlugins = func() any {
+		return map[string]any{"plugins": pluginHost.List(), "safeMode": pluginHost.SafeMode()}
+	}
+	srv.OnTogglePlugin = pluginHost.SetEnabled
+	srv.OnListApproval = func() any {
+		return map[string]any{"approvals": engine.ListApprovals()}
+	}
+	mcpSrv := mcp.NewServer(engine, st)
+	srv.MountPluginAndMCP(mcpSrv.Handler(), pluginHost.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
