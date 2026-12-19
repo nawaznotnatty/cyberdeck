@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Hard release-blocking job: ES5 CI gate (ADR 0005 / Invariant 5)
+  # Runs on ALL OS runners so runner-specific flakes are caught as release-blockers, not curiosities
+  es5-gate:
+    name: ES5 Gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+      - name: Run ES5 CI Gate
+        run: go test -count=1 -v -run TestContractLegacyES5Gate ./internal/ui/legacy/...
+
+  # Test and invariant checks
+  test-and-invariants:
+    name: Test & Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+      - name: go vet
+        run: go vet ./...
+      - name: go test -race
+        run: go test -race -count=1 ./...
+      - name: Forbidden import check (gorilla/websocket, import "C", ring-0 drivers)
+        run: |
+          # Fail if gorilla/websocket is imported anywhere
+          if grep -rn "gorilla/websocket" cmd/ internal/ --include="*.go"; then
+            echo "ERROR: gorilla/websocket import detected"
+            exit 1
+          fi
+          # Fail if import "C" (cgo) is used
+          if grep -rn 'import "C"' cmd/ internal/ --include="*.go"; then
+            echo "ERROR: cgo import \"C\" detected"
+            exit 1
+          fi
+          # Fail if WinRing0 or ring-0 references exist
+          if grep -rni "winring0" cmd/ internal/ --include="*.go"; then
+            echo "ERROR: WinRing0/ring-0 reference detected"
+            exit 1
+          fi
+      - name: Verify go list -deps has no runtime/cgo
+        run: |
+          if go list -deps ./cmd/cyberdeck | grep -q "runtime/cgo"; then
+            echo "ERROR: runtime/cgo found in dependency closure"
+            exit 1
+          fi
+
+  # Cross-build for all 6 target triples (Invariant 1)
+  cross-build:
+    name: Cross-Build (${{ matrix.os }}/${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            tags: "osusergo,netgo"
+          - os: linux
+            arch: arm64
+            tags: "osusergo,netgo"
+          - os: windows
+            arch: amd64
+            tags: ""
+          - os: windows
+            arch: arm64
+            tags: ""
+          - os: darwin
+            arch: amd64
+            tags: ""
+          - os: darwin
+            arch: arm64
+            tags: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+      - name: Build ./cmd/cyberdeck
+        env:
+          CGO_ENABLED: 0
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          # CGO_ENABLED=0 is mandatory for all cross-builds (Invariant 1)
+          export CGO_ENABLED=0
+          TAGS="${{ matrix.tags }}"
+          if [ -n "$TAGS" ]; then
+            go build -tags "$TAGS" -o /dev/null ./cmd/cyberdeck
+          else
+            go build -o /dev/null ./cmd/cyberdeck
+          fi
+      - name: Build ./cmd/cyberdeck-satellite
+        env:
+          CGO_ENABLED: 0
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          export CGO_ENABLED=0
+          TAGS="${{ matrix.tags }}"
+          if [ -n "$TAGS" ]; then
+            go build -tags "$TAGS" -o /dev/null ./cmd/cyberdeck-satellite
+          else
+            go build -o /dev/null ./cmd/cyberdeck-satellite
+          fi
