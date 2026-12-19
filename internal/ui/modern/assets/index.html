@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyberdeck Modern</title>
+<link rel="stylesheet" href="/app/styles.css">
+</head>
+<body>
+<div id="app">
+  <header class="hud-header">
+    <div class="hud-brand">
+      <span class="brand-glyph">█</span>
+      <span class="brand-text">CYBERDECK</span>
+      <span class="brand-tier">MODERN</span>
+    </div>
+    <div class="hud-status">
+      <span id="transportStatus" class="status-badge offline">OFFLINE</span>
+      <span id="pairStatus" class="status-badge unpaired">UNPAIRED</span>
+    </div>
+  </header>
+
+  <main class="hud-main">
+    <div id="approvalBanner" class="approval-banner hidden" role="alert" aria-live="assertive">
+      <div class="approval-content">
+        <span class="approval-icon">⚠</span>
+        <span id="approvalPrompt" class="approval-text"></span>
+        <div class="approval-actions" id="approvalActions"></div>
+      </div>
+    </div>
+
+    <div class="grid-container" id="gridContainer">
+      <!-- Widgets injected here -->
+    </div>
+  </main>
+
+  <footer class="hud-footer">
+    <div class="footer-left">
+      <button id="layoutToggle" class="btn-toggle" aria-pressed="false" title="Toggle Layout Edit Mode">
+        <span class="btn-icon">⋮⋮</span>
+        <span class="btn-text">EDIT</span>
+      </button>
+      <span id="layoutStatus" class="layout-status"></span>
+    </div>
+    <div class="footer-center">
+      <label class="armed-interlock" title="Armed Interlock - required for armed-class actions">
+        <input type="checkbox" id="armedToggle" disabled>
+        <span class="armed-label">ARMED</span>
+        <span class="armed-indicator"></span>
+      </label>
+    </div>
+    <div class="footer-right">
+      <span id="seqCounter" class="seq-counter">SEQ: —</span>
+      <span id="latencyDisplay" class="latency-display">RTT: —ms</span>
+    </div>
+  </footer>
+</div>
+
+<script src="/app/app.js"></script>
+</body>
+</html>
