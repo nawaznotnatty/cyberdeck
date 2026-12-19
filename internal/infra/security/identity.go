@@ -29,6 +29,10 @@ const hostKeyFileName = "host.key"
 // ECDSA P-256 while TOFU host identity remains Ed25519.
 const tlsKeyFileName = "tls.key"
 
+// tlsCertFileName is the file name of the persisted DER-encoded self-signed TLS
+// certificate so browsers keep their accepted exception across daemon restarts.
+const tlsCertFileName = "tls.crt"
+
 // Identity is the persistent host identity: the Ed25519 private key (for TOFU
 // fingerprint and HostID), plus a browser-compatible ECDSA P-256 self-signed
 // TLS certificate for the public HTTPS listener.
@@ -40,8 +44,8 @@ type Identity struct {
 }
 
 // LoadOrCreateIdentity loads the Ed25519 host key from dir/host.key and the
-// ECDSA P-256 TLS key from dir/tls.key (creating either when empty), and
-// derives the self-signed TLS certificate, fingerprint, and host ID.
+// ECDSA P-256 TLS key/cert from dir/tls.key and dir/tls.crt (creating any when
+// missing or expired), and derives the fingerprint and host ID.
 func LoadOrCreateIdentity(dir string) (*Identity, error) {
 	priv, err := loadOrCreateEd25519Key(filepath.Join(dir, hostKeyFileName))
 	if err != nil {
@@ -55,6 +59,33 @@ func LoadOrCreateIdentity(dir string) (*Identity, error) {
 	pub := priv.Public().(ed25519.PublicKey)
 	sum := sha256.Sum256(pub)
 	hostID := "cd_" + hex.EncodeToString(sum[:4])
+
+	certPath := filepath.Join(dir, tlsCertFileName)
+	der, err := loadOrCreateTLSCert(certPath, tlsPriv, hostID)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Identity{
+		priv:        priv,
+		cert:        tls.Certificate{Certificate: [][]byte{der}, PrivateKey: tlsPriv},
+		fingerprint: hex.EncodeToString(sum[:]),
+		hostID:      hostID,
+	}, nil
+}
+
+func loadOrCreateTLSCert(path string, tlsPriv *ecdsa.PrivateKey, hostID string) ([]byte, error) {
+	if raw, err := os.ReadFile(path); err == nil && len(raw) > 0 {
+		if parsed, parseErr := x509.ParseCertificate(raw); parseErr == nil {
+			now := time.Now()
+			if pub, ok := parsed.PublicKey.(*ecdsa.PublicKey); ok &&
+				pub.Equal(&tlsPriv.PublicKey) &&
+				now.After(parsed.NotBefore) &&
+				now.Before(parsed.NotAfter.Add(-24*time.Hour)) {
+				return raw, nil
+			}
+		}
+	}
 
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
@@ -86,13 +117,10 @@ func LoadOrCreateIdentity(dir string) (*Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create host certificate: %w", err)
 	}
-
-	return &Identity{
-		priv:        priv,
-		cert:        tls.Certificate{Certificate: [][]byte{der}, PrivateKey: tlsPriv},
-		fingerprint: hex.EncodeToString(sum[:]),
-		hostID:      hostID,
-	}, nil
+	if err := fsutil.WriteFileAtomic(path, der, 0o600); err != nil {
+		return nil, fmt.Errorf("persist host certificate: %w", err)
+	}
+	return der, nil
 }
 
 func loadOrCreateEd25519Key(path string) (ed25519.PrivateKey, error) {
