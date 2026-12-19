@@ -1,0 +1,42 @@
+# Binaries and build artifacts
+/bin/
+/dist/
+/build/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+cyberdeck
+cyberdeck-satellite
+
+# Node / Web
+web/node_modules/
+web/dist/
+internal/transport/static/app/
+internal/transport/static/legacy/
+internal/transport/static/runtime/
+!internal/transport/static/.gitkeep
+
+# Local runtime state
+.cyberdeck/
+*.db
+*.db-wal
+*.db-shm
+launch.secret
+*.pem
+*.key
+
+# Android
+clients/android/build/
+clients/android/*.apk
+clients/android/*.keystore
+clients/android/*.jks
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
