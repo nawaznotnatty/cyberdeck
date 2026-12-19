@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyberdeck Legacy Status</title>
+    <link rel="stylesheet" href="/legacy/styles.css">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Cyberdeck Status</h1>
+            <div class="status-indicator" id="connection-status">
+                <span class="status-dot"></span>
+                <span class="status-text">Connecting...</span>
+            </div>
+        </header>
+
+        <main>
+            <section class="device-info">
+                <h2>Device</h2>
+                <dl id="device-details">
+                    <dt>Device ID</dt>
+                    <dd id="device-id">—</dd>
+                    <dt>Status</dt>
+                    <dd id="device-status">—</dd>
+                    <dt>Last Seen</dt>
+                    <dd id="last-seen">—</dd>
+                </dl>
+            </section>
+
+            <section class="metrics">
+                <h2>Telemetry</h2>
+                <div class="metric-grid" id="metrics-grid">
+                    <div class="metric-card">
+                        <span class="metric-label">CPU</span>
+                        <span class="metric-value" id="cpu-metric">—</span>
+                    </div>
+                    <div class="metric-card">
+                        <span class="metric-label">Memory</span>
+                        <span class="metric-value" id="memory-metric">—</span>
+                    </div>
+                    <div class="metric-card">
+                        <span class="metric-label">Disk</span>
+                        <span class="metric-value" id="disk-metric">—</span>
+                    </div>
+                    <div class="metric-card">
+                        <span class="metric-label">Network</span>
+                        <span class="metric-value" id="network-metric">—</span>
+                    </div>
+                </div>
+            </section>
+
+            <section class="events">
+                <h2>Event Log</h2>
+                <div class="event-controls">
+                    <button id="clear-events" class="btn">Clear</button>
+                    <label><input type="checkbox" id="auto-scroll" checked> Auto-scroll</label>
+                </div>
+                <div class="event-list" id="event-list"></div>
+            </section>
+
+            <section class="actions">
+                <h2>Actions</h2>
+                <div class="action-buttons">
+                    <button id="pair-btn" class="btn btn-primary" disabled>Approve Pairing</button>
+                    <button id="revoke-btn" class="btn btn-danger" disabled>Revoke Device</button>
+                </div>
+            </section>
+        </main>
+
+        <footer>
+            <p>Cyberdeck Legacy Client — Tier 3</p>
+        </footer>
+    </div>
+    <script src="/legacy/app.js"></script>
+</body>
+</html>
