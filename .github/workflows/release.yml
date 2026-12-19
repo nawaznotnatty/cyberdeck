@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Release depends on ES5 gate - releases cannot bypass the ES5 gate (ADR 0005 / Invariant 5)
+  release:
+    name: Release
+    needs: [es5-gate]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            arch: amd64
+            tags: "osusergo,netgo"
+            ext: ""
+          - os: linux
+            arch: arm64
+            tags: "osusergo,netgo"
+            ext: ""
+          - os: windows
+            arch: amd64
+            tags: ""
+            ext: ".exe"
+          - os: windows
+            arch: arm64
+            tags: ""
+            ext: ".exe"
+          - os: darwin
+            arch: amd64
+            tags: ""
+            ext: ""
+          - os: darwin
+            arch: arm64
+            tags: ""
+            ext: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+      - name: Set version and build date
+        id: vars
+        run: |
+          echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+          echo "builddate=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
+      - name: Build ./cmd/cyberdeck
+        env:
+          CGO_ENABLED: 0
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          export CGO_ENABLED=0
+          VERSION="${{ steps.vars.outputs.version }}"
+          BUILDDATE="${{ steps.vars.outputs.builddate }}"
+          TAGS="${{ matrix.tags }}"
+          EXT="${{ matrix.ext }}"
+          LDFLAGS="-s -w -X main.Version=${VERSION} -X main.BuildDate=${BUILDDATE}"
+          if [ -n "$TAGS" ]; then
+            go build -tags "$TAGS" -ldflags "$LDFLAGS" -o "cyberdeck-${{ matrix.os }}-${{ matrix.arch }}${EXT}" ./cmd/cyberdeck
+          else
+            go build -ldflags "$LDFLAGS" -o "cyberdeck-${{ matrix.os }}-${{ matrix.arch }}${EXT}" ./cmd/cyberdeck
+          fi
+      - name: Build ./cmd/cyberdeck-satellite
+        env:
+          CGO_ENABLED: 0
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: |
+          export CGO_ENABLED=0
+          VERSION="${{ steps.vars.outputs.version }}"
+          BUILDDATE="${{ steps.vars.outputs.builddate }}"
+          TAGS="${{ matrix.tags }}"
+          EXT="${{ matrix.ext }}"
+          LDFLAGS="-s -w -X main.Version=${VERSION} -X main.BuildDate=${BUILDDATE}"
+          if [ -n "$TAGS" ]; then
+            go build -tags "$TAGS" -ldflags "$LDFLAGS" -o "cyberdeck-satellite-${{ matrix.os }}-${{ matrix.arch }}${EXT}" ./cmd/cyberdeck-satellite
+          else
+            go build -ldflags "$LDFLAGS" -o "cyberdeck-satellite-${{ matrix.os }}-${{ matrix.arch }}${EXT}" ./cmd/cyberdeck-satellite
+          fi
+      - name: Generate SHA256SUMS.txt
+        run: |
+          sha256sum cyberdeck-* cyberdeck-satellite-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload Release Artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            cyberdeck-*
+            cyberdeck-satellite-*
+            SHA256SUMS.txt
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
