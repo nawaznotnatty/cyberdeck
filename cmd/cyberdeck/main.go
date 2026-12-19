@@ -28,7 +28,10 @@ import (
 	"cyberdeck/internal/infra/store"
 	"cyberdeck/internal/mcp"
 	"cyberdeck/internal/plugins"
+	"cyberdeck/internal/render"
 	"cyberdeck/internal/transport"
+	"cyberdeck/internal/ui/legacy"
+	"cyberdeck/internal/ui/modern"
 )
 
 // Version and BuildDate are overridable at link time with
@@ -201,6 +204,7 @@ func run() error {
 		SafeMode:   safeMode,
 	})
 
+	displayMgr := render.NewDisplayManager()
 	ss := transport.NewServerSet(transport.ServerConfig{
 		Store:        st,
 		Sessions:     sessions,
@@ -212,6 +216,9 @@ func run() error {
 		Plugins:      plugMgr,
 		PluginIPC:    plugIPC,
 		MCP:          mcpSrv,
+		ModernUI:     modern.Handler(),
+		LegacyUI:     legacy.Handler(),
+		Displays:     displayMgr,
 	})
 	mcpSrv.SetHub(ss.Hub)
 

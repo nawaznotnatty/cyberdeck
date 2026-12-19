@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"cyberdeck/internal/infra/store"
 	"cyberdeck/internal/plugins"
 	"cyberdeck/internal/providers"
+	"cyberdeck/internal/render"
 )
 
 // ServerConfig configures the dual HTTP listener set for Cyberdeck.
@@ -34,6 +36,10 @@ type ServerConfig struct {
 	Plugins   *plugins.Manager
 	PluginIPC http.Handler
 	MCP       http.Handler
+	// Phase 4 three-tier client handlers & ambient E-Ink display manager.
+	ModernUI http.Handler
+	LegacyUI http.Handler
+	Displays *render.DisplayManager
 }
 
 // ServerSet encapsulates the dual listeners (admin and public) and the shared session Hub.
@@ -235,6 +241,80 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 		cfg.MCP.ServeHTTP(w, r)
 	})
 
+	// 14. /api/v1/devices/tier (POST) — explicit client tier promotion (ADR 0005)
+	adminMux.HandleFunc("POST /api/v1/devices/tier", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			DeviceID   string `json:"device_id"`
+			ClientTier string `json:"client_tier"`
+			Tier       string `json:"tier"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		tier := strings.ToLower(strings.TrimSpace(req.ClientTier))
+		if tier == "" {
+			tier = strings.ToLower(strings.TrimSpace(req.Tier))
+		}
+		if tier != "modern" && tier != "legacy" && tier != "eink" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_tier"})
+			return
+		}
+		dev, ok := cfg.Store.Device(req.DeviceID)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "device_not_found"})
+			return
+		}
+		dev.ClientTier = tier
+		if err := cfg.Store.UpsertDevice(dev); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"device": dev})
+	})
+
+	// 15. /api/display/schedule (POST) — loopback admin only (PROTOCOL.md §7.2)
+	adminMux.HandleFunc("POST /api/display/schedule", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Displays == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "display_unavailable"})
+			return
+		}
+		var sched render.DisplaySchedule
+		if err := json.NewDecoder(r.Body).Decode(&sched); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+			return
+		}
+		if err := cfg.Displays.SetSchedule(sched); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "display_id": sched.DisplayID})
+	})
+
+	// 16-18. /api/display/{lock,sleep,unlock}/{display_id} (POST) — loopback admin only (PROTOCOL.md §7.3)
+	adminMux.HandleFunc("POST /api/display/lock/{display_id}", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Displays == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "display_unavailable"})
+			return
+		}
+		cfg.Displays.HandleLock(w, r, r.PathValue("display_id"))
+	})
+	adminMux.HandleFunc("POST /api/display/sleep/{display_id}", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Displays == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "display_unavailable"})
+			return
+		}
+		cfg.Displays.HandleSleep(w, r, r.PathValue("display_id"))
+	})
+	adminMux.HandleFunc("POST /api/display/unlock/{display_id}", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Displays == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "display_unavailable"})
+			return
+		}
+		st := cfg.Displays.Unlock(r.PathValue("display_id"))
+		writeJSON(w, http.StatusOK, st)
+	})
+
 	// Wrap adminMux with launch secret requirement middleware
 	adminHandler := security.RequireLaunchSecret(cfg.LaunchSecret)(adminMux)
 
@@ -313,6 +393,96 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			}
 		}
 		writeJSON(w, http.StatusOK, manifest)
+	})))
+
+	// Progressive client web shells (static assets; all API/stream routes remain scope-gated)
+	publicMux.HandleFunc("GET /app/", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.ModernUI == nil {
+			http.NotFound(w, r)
+			return
+		}
+		cfg.ModernUI.ServeHTTP(w, r)
+	})
+	publicMux.HandleFunc("GET /legacy/", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.LegacyUI == nil {
+			http.NotFound(w, r)
+			return
+		}
+		cfg.LegacyUI.ServeHTTP(w, r)
+	})
+
+	// Paired Tier 3 E-Ink routes (PROTOCOL.md §7)
+	publicMux.Handle("GET /api/render/frame.png", security.RequireScope(cfg.Sessions, domain.ScopeHUDView)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		pageID := q.Get("page")
+		deck := cfg.Store.Deck()
+		var page domain.Page
+		found := false
+		if pageID != "" {
+			for _, p := range deck.Pages {
+				if p.ID == pageID {
+					page = p
+					found = true
+					break
+				}
+			}
+		}
+		if !found && deck.ActivePage != "" {
+			for _, p := range deck.Pages {
+				if p.ID == deck.ActivePage {
+					page = p
+					found = true
+					break
+				}
+			}
+		}
+		if !found && len(deck.Pages) > 0 {
+			page = deck.Pages[0]
+			found = true
+		}
+		if !found {
+			page = domain.Page{ID: "default", Title: "Cyberdeck", GridCols: 4, GridRows: 2}
+		}
+
+		opts := render.RenderOptions{
+			Palette:     q.Get("palette"),
+			Orientation: q.Get("orientation"),
+		}
+		if wStr := q.Get("width"); wStr != "" {
+			if v, err := strconv.Atoi(wStr); err == nil {
+				opts.Width = v
+			}
+		}
+		if hStr := q.Get("height"); hStr != "" {
+			if v, err := strconv.Atoi(hStr); err == nil {
+				opts.Height = v
+			}
+		}
+
+		var snap *domain.TelemetrySnapshot
+		if cfg.Providers != nil && cfg.Providers.Telemetry != nil {
+			if s, err := cfg.Providers.Telemetry.GetSnapshot(r.Context()); err == nil {
+				snap = s
+			}
+		}
+
+		pngBytes, err := render.RenderFrame(page, snap, opts)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pngBytes)
+	})))
+
+	publicMux.Handle("GET /api/display", security.RequireScope(cfg.Sessions, domain.ScopeHUDView)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Displays == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "display_unavailable"})
+			return
+		}
+		cfg.Displays.HandleGetDisplay(w, r)
 	})))
 
 	// Paired routes: streams

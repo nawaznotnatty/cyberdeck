@@ -4,6 +4,8 @@ package windows
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -12,108 +14,150 @@ import (
 )
 
 var (
-	kernel32           = syscall.NewLazyDLL("kernel32.dll")
-	procGetSystemTimes = kernel32.NewProc("GetSystemTimes")
+	kernel32DLL             = syscall.NewLazyDLL("kernel32.dll")
+	procGetSystemTimes      = kernel32DLL.NewProc("GetSystemTimes")
+	procGlobalMemoryStatus  = kernel32DLL.NewProc("GlobalMemoryStatusEx")
+	procGetDiskFreeSpaceExW = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
 )
 
-// winPerfCounters holds cached Windows performance counter values.
-type winPerfCounters struct {
-	idleTime   uint64
-	kernelTime uint64
-	userTime   uint64
-	lastSample time.Time
+type memoryStatusEx struct {
+	Length               uint32
+	MemoryLoad           uint32
+	TotalPhys            uint64
+	AvailPhys            uint64
+	TotalPageFile        uint64
+	AvailPageFile        uint64
+	TotalVirtual         uint64
+	AvailVirtual         uint64
+	AvailExtendedVirtual uint64
 }
 
-// windowsTelemetry implements TelemetryProvider for Windows user-mode APIs.
-type windowsTelemetry struct {
-	counters winPerfCounters
+type winTelemetryProvider struct {
+	mu         sync.Mutex
+	hasPrev    bool
+	prevIdle   uint64
+	prevKernel uint64
+	prevUser   uint64
+	channels   map[string]bool
 }
 
-func NewTelemetry() *windowsTelemetry {
-	return &windowsTelemetry{}
-}
-
-func (t *windowsTelemetry) Name() string {
-	return "windows_telemetry"
-}
-
-func (t *windowsTelemetry) Available() (bool, string) {
-	// Check if GetSystemTimes is available (user-mode API)
-	if procGetSystemTimes.Addr() == 0 {
-		return false, "GetSystemTimes unavailable"
+// NewTelemetry returns the user-mode Windows telemetry provider (ADR 0006).
+func NewTelemetry() providers.TelemetryProvider {
+	return &winTelemetryProvider{
+		channels: make(map[string]bool),
 	}
-	return true, ""
 }
 
-func (t *windowsTelemetry) GetSnapshot(ctx context.Context) (*providers.TelemetrySnapshot, error) {
-	// Call GetSystemTimes for CPU times
-	var idle, kernel, user int64
-	ret, _, _ := procGetSystemTimes.Call(
-		uintptr(unsafe.Pointer(&idle)),
-		uintptr(unsafe.Pointer(&kernel)),
-		uintptr(unsafe.Pointer(&user)),
+func (p *winTelemetryProvider) Name() string { return "windows-telemetry" }
+
+func (p *winTelemetryProvider) Available() (bool, string) { return true, "" }
+
+func (p *winTelemetryProvider) Subscribe(channel string) error {
+	p.mu.Lock()
+	p.channels[channel] = true
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *winTelemetryProvider) Unsubscribe(channel string) error {
+	p.mu.Lock()
+	delete(p.channels, channel)
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *winTelemetryProvider) GetSnapshot(ctx context.Context) (*providers.TelemetrySnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	snap := &providers.TelemetrySnapshot{
+		Timestamp: time.Now(),
+	}
+
+	var idleFT, kernelFT, userFT syscall.Filetime
+	r1, _, err := procGetSystemTimes.Call(
+		uintptr(unsafe.Pointer(&idleFT)),
+		uintptr(unsafe.Pointer(&kernelFT)),
+		uintptr(unsafe.Pointer(&userFT)),
 	)
-	if ret == 0 {
-		return nil, ErrGetSystemTimesFailed
+	if r1 == 0 {
+		return nil, fmt.Errorf("GetSystemTimes failed: %w", err)
+	}
+	idle := filetimeToUint64(idleFT)
+	kernel := filetimeToUint64(kernelFT)
+	user := filetimeToUint64(userFT)
+
+	p.mu.Lock()
+	if p.hasPrev && idle >= p.prevIdle && kernel >= p.prevKernel && user >= p.prevUser {
+		snap.CPUPercent = ComputeCPUPercent(
+			idle-p.prevIdle,
+			kernel-p.prevKernel,
+			user-p.prevUser,
+		)
+	}
+	p.prevIdle = idle
+	p.prevKernel = kernel
+	p.prevUser = user
+	p.hasPrev = true
+	p.mu.Unlock()
+
+	var mem memoryStatusEx
+	mem.Length = uint32(unsafe.Sizeof(mem))
+	r2, _, err := procGlobalMemoryStatus.Call(uintptr(unsafe.Pointer(&mem)))
+	if r2 == 0 {
+		return nil, fmt.Errorf("GlobalMemoryStatusEx failed: %w", err)
+	}
+	snap.MemoryTotal = mem.TotalPhys
+	if mem.TotalPhys >= mem.AvailPhys {
+		snap.MemoryUsed = mem.TotalPhys - mem.AvailPhys
 	}
 
-	t.counters.idleTime = uint64(idle)
-	t.counters.kernelTime = uint64(kernel)
-	t.counters.userTime = uint64(user)
-	t.counters.lastSample = time.Now()
-
-	// Memory using GlobalMemoryStatusEx
-	memStatus := &syscall.MemoryStatusEx{
-		MemoryLength: uint32(unsafe.Sizeof(syscall.MemoryStatusEx{})),
-	}
-	ret2, _, _ := kernel32.NewProc("GlobalMemoryStatusEx").Call(
-		uintptr(unsafe.Pointer(memStatus)),
-	)
-	if ret2 == 0 {
-		return nil, ErrGlobalMemoryStatusExFailed
+	if rootPtr, err := syscall.UTF16PtrFromString("C:/"); err == nil {
+		var freeAvail, totalBytes, totalFree uint64
+		r3, _, _ := procGetDiskFreeSpaceExW.Call(
+			uintptr(unsafe.Pointer(rootPtr)),
+			uintptr(unsafe.Pointer(&freeAvail)),
+			uintptr(unsafe.Pointer(&totalBytes)),
+			uintptr(unsafe.Pointer(&totalFree)),
+		)
+		if r3 != 0 {
+			snap.DiskUsage = ComputeDiskUsagePercent(totalBytes, totalFree)
+		}
 	}
 
-	cpuPct := ComputeCPUPercent(t.counters.idleTime, t.counters.kernelTime, t.counters.userTime)
-
-	return &providers.TelemetrySnapshot{
-		CPU: map[string]float64{
-			"percent": cpuPct,
-		},
-		Memory: map[string]float64{
-			"working_set_mb": float64(memStatus.ullAvailPhys) / (1024 * 1024),
-		},
-	}, nil
+	return snap, nil
 }
 
-func (t *windowsTelemetry) StreamDeltas(ctx context.Context, interval time.Duration) (<-chan providers.TelemetrySnapshot, error) {
-	ch := make(chan providers.TelemetrySnapshot)
+func (p *winTelemetryProvider) StreamDeltas(ctx context.Context, interval time.Duration) (<-chan providers.TelemetrySnapshot, error) {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	out := make(chan providers.TelemetrySnapshot, 1)
 	go func() {
-		defer close(ch)
+		defer close(out)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+
 		for {
+			if snap, err := p.GetSnapshot(ctx); err == nil && snap != nil {
+				select {
+				case out <- *snap:
+				case <-ctx.Done():
+					return
+				default:
+				}
+			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				snap, err := t.GetSnapshot(ctx)
-				if err != nil {
-					continue
-				}
-				ch <- *snap
 			}
 		}
 	}()
-	return ch, nil
+	return out, nil
 }
 
-func (t *windowsTelemetry) Subscribe(channel string) error {
-	return nil
+func filetimeToUint64(ft syscall.Filetime) uint64 {
+	return uint64(ft.HighDateTime)<<32 | uint64(ft.LowDateTime)
 }
-
-func (t *windowsTelemetry) Unsubscribe(channel string) error {
-	return nil
-}
-
-var ErrGetSystemTimesFailed = syscall.Errno(0x57) // ERROR_INVALID_FUNCTION as sentinel
-var ErrGlobalMemoryStatusExFailed = syscall.Errno(0x57)
