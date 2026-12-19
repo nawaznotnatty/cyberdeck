@@ -1,0 +1,1 @@
+Zero-bloat monochrome kiosk shell for Cyberdeck companion HUDs (Android 4.4+)

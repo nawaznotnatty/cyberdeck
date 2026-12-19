@@ -1,0 +1,1 @@
+Initial v1.0.0 release: Android 4.4-15+ zero-AndroidX kiosk shell with mDNS/UDP discovery, USB adb reverse profile, IMMERSIVE_STICKY WebView, corner double-tap & VolDown+Back escape hatch, and origin-pinned native bridge.

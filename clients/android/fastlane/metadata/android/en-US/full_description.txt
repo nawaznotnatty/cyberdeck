@@ -1,0 +1,6 @@
+Cyberdeck Kiosk turns any Android phone or tablet (Android 4.4 KitKat through Android 15+) into a fullscreen hardware telemetry HUD, remote input pad, media deck, and AI-agent status display paired with a single-binary local Cyberdeck desktop host.
+
+- Pure Android Framework Java (zero AndroidX, zero proprietary blobs)
+- LAN, Tailscale, and USB wired (adb reverse 127.0.0.1) host profiles
+- Bounded mDNS + UDP broadcast discovery
+- Origin-pinned native battery, brightness, wake-lock, and vibration bridge

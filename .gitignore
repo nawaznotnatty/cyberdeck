@@ -31,8 +31,10 @@ launch.secret
 # Android
 clients/android/build/
 clients/android/*.apk
+clients/android/*.idsig
 clients/android/*.keystore
 clients/android/*.jks
+clients/android/res/mipmap-xxhdpi/
 
 # OS / Editor
 .DS_Store
