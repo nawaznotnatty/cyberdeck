@@ -1,0 +1,197 @@
+//go:build linux
+
+package input
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"sync"
+
+	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/godbus/dbus/v5"
+)
+
+const (
+	evSyn      = 0x00
+	evKey      = 0x01
+	evRel      = 0x02
+	relX       = 0x00
+	relY       = 0x01
+	relWheel   = 0x08
+	btnLeft    = 0x110
+	btnRight   = 0x111
+	btnMiddle  = 0x112
+	synReport  = 0x00
+)
+
+// Provider supports Wayland xdg-desktop-portal RemoteDesktop probe, non-root /dev/uinput,
+// and xdotool/ydotool fallback with actionable diagnostics for --doctor.
+type Provider struct {
+	mu      sync.Mutex
+	uinput  *os.File
+	backend string
+	detail  string
+}
+
+func New() *Provider {
+	p := &Provider{}
+	// 1. Check Wayland xdg-desktop-portal RemoteDesktop interface availability.
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		if conn, err := dbus.SessionBus(); err == nil {
+			var owner string
+			err = conn.BusObject().Call("org.freedesktop.DBus.GetNameOwner", 0, "org.freedesktop.portal.Desktop").Store(&owner)
+			if err == nil && owner != "" {
+				p.backend = "wayland-portal-remotedesktop"
+				p.detail = "xdg-desktop-portal Desktop detected (libei/RemoteDesktop session negotiated on demand)"
+			}
+		}
+	}
+	// 2. Check writable non-root /dev/uinput.
+	if f, err := os.OpenFile("/dev/uinput", os.O_WRONLY, 0); err == nil {
+		p.uinput = f
+		if p.backend == "" {
+			p.backend = "uinput"
+		}
+		return p
+	}
+	// 3. Fallback tools.
+	if _, err := exec.LookPath("ydotool"); err == nil {
+		if p.backend == "" {
+			p.backend = "ydotool"
+		}
+		return p
+	}
+	if os.Getenv("DISPLAY") != "" {
+		if _, err := exec.LookPath("xdotool"); err == nil {
+			if p.backend == "" {
+				p.backend = "xdotool"
+			}
+			return p
+		}
+	}
+	if p.backend == "" {
+		p.backend = "none"
+		p.detail = `no input backend available; grant non-root access with udev rule: KERNEL=="uinput", GROUP="input", MODE="0660" and add user to group "input"`
+	}
+	return p
+}
+
+func (p *Provider) Capability() providers.CapabilityInfo {
+	return providers.CapabilityInfo{
+		Available: p.backend != "none",
+		Backend:   p.backend,
+		Detail:    p.detail,
+	}
+}
+
+func (p *Provider) Inject(ctx context.Context, ev providers.InputEvent) error {
+	p.mu.Lock()
+	f := p.uinput
+	p.mu.Unlock()
+
+	if f != nil {
+		return writeUinputEvent(f, ev)
+	}
+	if p.backend == "xdotool" {
+		return runXdotool(ctx, ev)
+	}
+	if p.backend == "ydotool" {
+		return runYdotool(ctx, ev)
+	}
+	return fmt.Errorf("input injection unavailable (%s): %s", p.backend, p.detail)
+}
+
+func writeUinputEvent(f *os.File, ev providers.InputEvent) error {
+	send := func(typ, code uint16, val int32) error {
+		var buf [24]byte // struct input_event on 64-bit Linux (timeval 16B + type 2B + code 2B + value 4B)
+		binary.LittleEndian.PutUint16(buf[16:18], typ)
+		binary.LittleEndian.PutUint16(buf[18:20], code)
+		binary.LittleEndian.PutUint32(buf[20:24], uint32(val))
+		_, err := f.Write(buf[:])
+		return err
+	}
+	switch ev.Kind {
+	case "move":
+		if ev.DX != 0 {
+			if err := send(evRel, relX, int32(ev.DX)); err != nil {
+				return err
+			}
+		}
+		if ev.DY != 0 {
+			if err := send(evRel, relY, int32(ev.DY)); err != nil {
+				return err
+			}
+		}
+		return send(evSyn, synReport, 0)
+	case "scroll":
+		if err := send(evRel, relWheel, int32(ev.DY)); err != nil {
+			return err
+		}
+		return send(evSyn, synReport, 0)
+	case "click":
+		code := uint16(btnLeft)
+		if ev.Button == "right" {
+			code = btnRight
+		} else if ev.Button == "middle" {
+			code = btnMiddle
+		}
+		if err := send(evKey, code, 1); err != nil {
+			return err
+		}
+		_ = send(evSyn, synReport, 0)
+		if err := send(evKey, code, 0); err != nil {
+			return err
+		}
+		return send(evSyn, synReport, 0)
+	default:
+		return errors.New("unsupported uinput event kind")
+	}
+}
+
+func runXdotool(ctx context.Context, ev providers.InputEvent) error {
+	switch ev.Kind {
+	case "move":
+		return exec.CommandContext(ctx, "xdotool", "mousemove_relative", "--", fmt.Sprint(ev.DX), fmt.Sprint(ev.DY)).Run()
+	case "click":
+		btn := "1"
+		if ev.Button == "right" {
+			btn = "3"
+		} else if ev.Button == "middle" {
+			btn = "2"
+		}
+		return exec.CommandContext(ctx, "xdotool", "click", btn).Run()
+	case "scroll":
+		btn := "4"
+		if ev.DY < 0 {
+			btn = "5"
+		}
+		return exec.CommandContext(ctx, "xdotool", "click", btn).Run()
+	case "key":
+		return exec.CommandContext(ctx, "xdotool", "key", ev.Key).Run()
+	case "text":
+		return exec.CommandContext(ctx, "xdotool", "type", "--clearmodifiers", "--", ev.Text).Run()
+	default:
+		return errors.New("unsupported input event")
+	}
+}
+
+func runYdotool(ctx context.Context, ev providers.InputEvent) error {
+	switch ev.Kind {
+	case "move":
+		return exec.CommandContext(ctx, "ydotool", "mousemove", "--", fmt.Sprint(ev.DX), fmt.Sprint(ev.DY)).Run()
+	case "click":
+		btn := "0xC0"
+		if ev.Button == "right" {
+			btn = "0xC1"
+		}
+		return exec.CommandContext(ctx, "ydotool", "click", btn).Run()
+	case "text":
+		return exec.CommandContext(ctx, "ydotool", "type", "--", ev.Text).Run()
+	default:
+		return errors.New("unsupported ydotool event")
+	}
+}

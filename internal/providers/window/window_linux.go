@@ -1,0 +1,216 @@
+//go:build linux
+
+package window
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/godbus/dbus/v5"
+)
+
+// Provider provides event-driven active-window and lock/unlock watching for Hyprland, Sway, and X11.
+type Provider struct {
+	backend string
+}
+
+func New() *Provider {
+	p := &Provider{}
+	switch {
+	case os.Getenv("HYPRLAND_INSTANCE_SIGNATURE") != "":
+		p.backend = "hyprland-ipc"
+	case os.Getenv("SWAYSOCK") != "":
+		p.backend = "sway-ipc"
+	case os.Getenv("DISPLAY") != "":
+		p.backend = "x11"
+	default:
+		p.backend = "none"
+	}
+	return p
+}
+
+func (p *Provider) Capability() providers.CapabilityInfo {
+	if p.backend == "none" {
+		return providers.CapabilityInfo{Available: false, Backend: "none", Detail: "no Hyprland, Sway, or X11 display detected"}
+	}
+	return providers.CapabilityInfo{Available: true, Backend: p.backend}
+}
+
+func hyprSocket(name string) string {
+	sig := os.Getenv("HYPRLAND_INSTANCE_SIGNATURE")
+	xdg := os.Getenv("XDG_RUNTIME_DIR")
+	cand := filepath.Join(xdg, "hypr", sig, name)
+	if _, err := os.Stat(cand); err == nil {
+		return cand
+	}
+	return filepath.Join("/tmp/hypr", sig, name)
+}
+
+func (p *Provider) ActiveWindow(ctx context.Context) (providers.WindowInfo, error) {
+	switch p.backend {
+	case "hyprland-ipc":
+		conn, err := net.Dial("unix", hyprSocket(".socket.sock"))
+		if err != nil {
+			return providers.WindowInfo{}, err
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte("j/activewindow"))
+		var resp struct {
+			Class     string `json:"class"`
+			Title     string `json:"title"`
+			Workspace struct {
+				Name string `json:"name"`
+			} `json:"workspace"`
+		}
+		if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+			return providers.WindowInfo{}, err
+		}
+		return providers.WindowInfo{AppID: resp.Class, Class: resp.Class, Title: resp.Title, Workspace: resp.Workspace.Name}, nil
+	case "sway-ipc":
+		out, err := exec.CommandContext(ctx, "swaymsg", "-t", "get_tree").Output()
+		if err != nil {
+			return providers.WindowInfo{}, err
+		}
+		return findSwayFocused(out), nil
+	case "x11":
+		out, err := exec.CommandContext(ctx, "xdotool", "getactivewindow", "getwindowname").Output()
+		if err != nil {
+			return providers.WindowInfo{}, err
+		}
+		return providers.WindowInfo{Title: strings.TrimSpace(string(out))}, nil
+	default:
+		return providers.WindowInfo{}, fmt.Errorf("window backend unavailable")
+	}
+}
+
+func findSwayFocused(tree []byte) providers.WindowInfo {
+	var root map[string]any
+	if json.Unmarshal(tree, &root) != nil {
+		return providers.WindowInfo{}
+	}
+	var walk func(n map[string]any) (providers.WindowInfo, bool)
+	walk = func(n map[string]any) (providers.WindowInfo, bool) {
+		if f, _ := n["focused"].(bool); f {
+			appID, _ := n["app_id"].(string)
+			name, _ := n["name"].(string)
+			return providers.WindowInfo{AppID: appID, Title: name}, true
+		}
+		for _, k := range []string{"nodes", "floating_nodes"} {
+			if arr, ok := n[k].([]any); ok {
+				for _, child := range arr {
+					if m, ok := child.(map[string]any); ok {
+						if info, ok := walk(m); ok {
+							return info, true
+						}
+					}
+				}
+			}
+		}
+		return providers.WindowInfo{}, false
+	}
+	res, _ := walk(root)
+	return res
+}
+
+func (p *Provider) Watch(ctx context.Context, out chan<- providers.WindowEvent) error {
+	// Event-driven systemd-logind Lock/Unlock listener over D-Bus (zero busy polling).
+	go watchLogindLock(ctx, out)
+
+	if p.backend == "hyprland-ipc" {
+		conn, err := net.Dial("unix", hyprSocket(".socket2.sock"))
+		if err != nil {
+			<-ctx.Done()
+			return nil
+		}
+		defer conn.Close()
+		go func() {
+			<-ctx.Done()
+			_ = conn.Close()
+		}()
+		sc := bufio.NewScanner(conn)
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, "activewindow>>") {
+				rest := strings.TrimPrefix(line, "activewindow>>")
+				parts := strings.SplitN(rest, ",", 2)
+				info := providers.WindowInfo{AppID: parts[0], Class: parts[0]}
+				if len(parts) > 1 {
+					info.Title = parts[1]
+				}
+				select {
+				case out <- providers.WindowEvent{Kind: "active_window", Window: info}:
+				case <-ctx.Done():
+					return nil
+				}
+			}
+		}
+		return nil
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func watchLogindLock(ctx context.Context, out chan<- providers.WindowEvent) {
+	conn, err := dbus.SystemBus()
+	if err != nil {
+		return
+	}
+	_ = conn.AddMatchSignal(dbus.WithMatchInterface("org.freedesktop.login1.Session"))
+	ch := make(chan *dbus.Signal, 16)
+	conn.Signal(ch)
+	defer conn.RemoveSignal(ch)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case sig := <-ch:
+			if sig == nil {
+				continue
+			}
+			switch sig.Name {
+			case "org.freedesktop.login1.Session.Lock":
+				out <- providers.WindowEvent{Kind: "lock"}
+			case "org.freedesktop.login1.Session.Unlock":
+				out <- providers.WindowEvent{Kind: "unlock"}
+			}
+		}
+	}
+}
+
+func (p *Provider) FocusWindow(ctx context.Context, appID string) error {
+	if p.backend == "hyprland-ipc" {
+		return exec.CommandContext(ctx, "hyprctl", "dispatch", "focuswindow", "class:"+appID).Run()
+	}
+	if p.backend == "sway-ipc" {
+		return exec.CommandContext(ctx, "swaymsg", fmt.Sprintf(`[app_id="%s"] focus`, appID)).Run()
+	}
+	return fmt.Errorf("focus window unsupported on %s", p.backend)
+}
+
+func (p *Provider) CloseActive(ctx context.Context) error {
+	if p.backend == "hyprland-ipc" {
+		return exec.CommandContext(ctx, "hyprctl", "dispatch", "killactive").Run()
+	}
+	if p.backend == "sway-ipc" {
+		return exec.CommandContext(ctx, "swaymsg", "kill").Run()
+	}
+	return fmt.Errorf("close active unsupported on %s", p.backend)
+}
+
+func (p *Provider) SwitchWorkspace(ctx context.Context, target string) error {
+	if p.backend == "hyprland-ipc" {
+		return exec.CommandContext(ctx, "hyprctl", "dispatch", "workspace", target).Run()
+	}
+	if p.backend == "sway-ipc" {
+		return exec.CommandContext(ctx, "swaymsg", "workspace", target).Run()
+	}
+	return fmt.Errorf("workspace switch unsupported on %s", p.backend)
+}

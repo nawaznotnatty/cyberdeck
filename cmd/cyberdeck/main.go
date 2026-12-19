@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,6 +24,15 @@ import (
 	"github.com/cyberdeck-app/cyberdeck/internal/mcp"
 	"github.com/cyberdeck-app/cyberdeck/internal/plugins"
 	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/audio"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/feeds"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/input"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/media"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/mirror"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/pty"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/telemetry"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/tray"
+	"github.com/cyberdeck-app/cyberdeck/internal/providers/window"
 	"github.com/cyberdeck-app/cyberdeck/internal/transport"
 )
 
@@ -31,6 +43,29 @@ func defaultStateDir() string {
 		return filepath.Join(cfg, "cyberdeck")
 	}
 	return ".cyberdeck"
+}
+
+func buildProviders(configDir string, headless bool, logger *slog.Logger, bridgeURL string) providers.Bundle {
+	dropDir := filepath.Join(configDir, "drops")
+	fp, err := feeds.New(feeds.Config{DropDir: dropDir})
+	if err != nil {
+		logger.Warn("feeds provider init failed", "error", err)
+	}
+	var feedsProv providers.FeedsProvider
+	if fp != nil {
+		feedsProv = fp
+	}
+	return providers.Bundle{
+		Telemetry: telemetry.New(bridgeURL),
+		Audio:     audio.New(),
+		Media:     media.New(),
+		Input:     input.New(),
+		Mirror:    mirror.New(),
+		PTY:       pty.New(),
+		Window:    window.New(),
+		Feeds:     feedsProv,
+		Tray:      tray.New(headless, logger),
+	}
 }
 
 func main() {
@@ -45,6 +80,7 @@ func main() {
 		publicAddr      = flag.String("bind-public", "0.0.0.0:9443", "Public LAN/Tailscale/ADB listener address")
 		allowLegacyHTTP = flag.Bool("allow-legacy-http", false, "Opt-in HTTP fallback for legacy Android 4.4 / iOS 9 WebViews (still requires HMAC token)")
 		allowRoot       = flag.Bool("allow-root", false, "Explicitly permit running as UID 0 on Unix")
+		sensorBridgeURL = flag.String("sensor-bridge-url", "", "Optional read-only HTTP JSON bridge for user-installed PawnIO LibreHardwareMonitor/HWiNFO")
 	)
 	flag.Parse()
 
@@ -52,7 +88,6 @@ func main() {
 		fmt.Printf("cyberdeck %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return
 	}
-
 	if err := checkRoot(*allowRoot); err != nil {
 		fmt.Fprintln(os.Stderr, "ERROR:", err)
 		os.Exit(1)
@@ -61,8 +96,9 @@ func main() {
 	logger := slog.New(security.NewRedactingHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	slog.SetDefault(logger)
 
+	bundle := buildProviders(*configDir, *headless, logger, *sensorBridgeURL)
 	if *doctor {
-		runDoctor(*configDir, *allowLegacyHTTP, *safeMode)
+		runDoctor(*configDir, *allowLegacyHTTP, *safeMode, bundle)
 		return
 	}
 	if *listPlugins {
@@ -70,7 +106,8 @@ func main() {
 			fmt.Println("safe mode enabled: plugin loading bypassed (0 plugins loaded)")
 			return
 		}
-		fmt.Println("installed plugins: none")
+		ph := plugins.NewHost(false)
+		fmt.Printf("installed plugins: %d\n", len(ph.List()))
 		return
 	}
 
@@ -120,7 +157,7 @@ func main() {
 	pluginHost := plugins.NewHost(*safeMode)
 	defer pluginHost.Close()
 
-	engine := app.NewEngine(st, ms, hub, providers.Bundle{}, logger)
+	engine := app.NewEngine(st, ms, hub, bundle, logger)
 	engine.SetPluginInvoker(func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error) {
 		return pluginHost.Invoke(ctx, pluginID, action, plugins.InvokeContext{
 			Device: device, Page: page, WidgetID: widgetID,
@@ -145,12 +182,35 @@ func main() {
 		PublicAddr:      *publicAddr,
 		AllowLegacyHTTP: *allowLegacyHTTP,
 		SafeMode:        *safeMode,
+		PingInterval:    15 * time.Second,
+		PongTimeout:     10 * time.Second,
 		Logger:          logger,
 	}, st, ms, esc, id, launchSecret, signer, hub)
 
 	srv.OnCommand = engine.HandleCommand
 	srv.OnTelemetry = func(ctx context.Context) domain.TelemetrySnapshot { return engine.LatestTelemetry() }
 	srv.OnHostState = engine.HostState
+	srv.OnCapabilities = func(ctx context.Context) domain.CapabilityManifest {
+		return domain.CapabilityManifest{
+			HostID:           id.HostID,
+			Version:          version,
+			LegacyHTTPEnable: *allowLegacyHTTP,
+			SafeMode:         *safeMode,
+			HostState:        engine.HostState(),
+			Providers: map[string]any{
+				"telemetry": bundle.Telemetry.Capability(),
+				"audio":     bundle.Audio.Capability(),
+				"media":     bundle.Media.Capability(),
+				"input":     bundle.Input.Capability(),
+				"mirror":    bundle.Mirror.Capability(),
+				"pty":       bundle.PTY.Capability(),
+				"window":    bundle.Window.Capability(),
+				"feeds":     capOrNA(bundle.Feeds),
+				"tray":      bundle.Tray.Capability(),
+				"webrtc":    providers.CapabilityInfo{Available: false, Backend: "mjpeg-primary", Detail: "MJPEG stream active at /api/v1/mirror/stream"},
+			},
+		}
+	}
 	srv.OnListPlugins = func() any {
 		return map[string]any{"plugins": pluginHost.List(), "safeMode": pluginHost.SafeMode()}
 	}
@@ -158,11 +218,139 @@ func main() {
 	srv.OnListApproval = func() any {
 		return map[string]any{"approvals": engine.ListApprovals()}
 	}
+	srv.OnMirrorFrame = func(ctx context.Context, maxW, quality int) ([]byte, error) {
+		return bundle.Mirror.CaptureJPEG(ctx, maxW, quality)
+	}
+	srv.OnMirrorStream = func(w http.ResponseWriter, r *http.Request) {
+		mirror.StreamMJPEG(bundle.Mirror, w, r)
+	}
+	srv.OnPTY = func(w http.ResponseWriter, r *http.Request, dev transport.DeviceContext) {
+		transport.ServePTYWS(bundle.PTY, 15*time.Second, 10*time.Second, w, r)
+	}
+	if bundle.Feeds != nil {
+		srv.OnFilesList = func(w http.ResponseWriter, r *http.Request) {
+			files, err := bundle.Feeds.ListFiles()
+			if err != nil {
+				http.Error(w, `{"error":"list failed"}`, http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
+		}
+		srv.OnFilesUpload = func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseMultipartForm(feeds.MaxDropFileBytes); err != nil {
+				http.Error(w, `{"error":"invalid multipart payload"}`, http.StatusBadRequest)
+				return
+			}
+			file, header, err := r.FormFile("file")
+			if err != nil {
+				http.Error(w, `{"error":"missing file field"}`, http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			data, err := io.ReadAll(io.LimitReader(file, feeds.MaxDropFileBytes+1))
+			if err != nil || len(data) > feeds.MaxDropFileBytes {
+				http.Error(w, `{"error":"file too large"}`, http.StatusRequestEntityTooLarge)
+				return
+			}
+			entry, err := bundle.Feeds.SaveFile(header.Filename, data)
+			if err != nil {
+				http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(entry)
+		}
+		srv.OnFilesGet = func(w http.ResponseWriter, r *http.Request, name string) {
+			path, err := bundle.Feeds.OpenFilePath(name)
+			if err != nil {
+				http.Error(w, `{"error":"file rejected or missing"}`, http.StatusBadRequest)
+				return
+			}
+			http.ServeFile(w, r, path)
+		}
+	}
+
 	mcpSrv := mcp.NewServer(engine, st)
 	srv.MountPluginAndMCP(mcpSrv.Handler(), pluginHost.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Collect initial telemetry immediately so /api/v1/telemetry & e-ink PNG are warm from second 0.
+	collectOnce := func() {
+		tCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		data, err := bundle.Telemetry.Collect(tCtx)
+		if err != nil {
+			return
+		}
+		engine.UpdateTelemetry(tCtx, domain.TelemetrySnapshot{
+			Timestamp:     data.Timestamp,
+			CPUPercent:    data.CPUPercent,
+			CPUTempC:      data.CPUTempC,
+			MemPercent:    data.MemPercent,
+			MemUsedBytes:  data.MemUsedBytes,
+			MemTotalBytes: data.MemTotalBytes,
+			DiskPercent:   data.DiskPercent,
+			DiskUsedBytes: data.DiskUsedBytes,
+			DiskTotal:     data.DiskTotal,
+			NetRxBps:      data.NetRxBps,
+			NetTxBps:      data.NetTxBps,
+			GPUPercent:    data.GPUPercent,
+			GPUTempC:      data.GPUTempC,
+			GPUName:       data.GPUName,
+			FanRPM:        data.FanRPM,
+			BatteryPct:    data.BatteryPct,
+			BatteryCharge: data.BatteryCharge,
+			HasBattery:    data.HasBattery,
+			UptimeSec:     data.UptimeSec,
+			Load1:         data.Load1,
+			Containers:    data.Containers,
+			Source:        data.Source,
+		})
+	}
+	collectOnce()
+
+	go func() {
+		for {
+			wait := 2 * time.Second
+			if srv.IsPaused() || (hub.Count() == 0 && !engine.Tracker().IsActive("cpu")) {
+				wait = 10 * time.Second
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+				if !srv.IsPaused() {
+					collectOnce()
+				}
+			}
+		}
+	}()
+
+	// Event-driven active-window and host lock/unlock watcher (zero busy polling).
+	go func() {
+		evCh := make(chan providers.WindowEvent, 16)
+		go func() {
+			_ = bundle.Window.Watch(ctx, evCh)
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-evCh:
+				switch ev.Kind {
+				case "active_window":
+					engine.SetActiveWindow(ctx, ev.Window)
+				case "lock":
+					engine.SetHostState(ctx, "locked")
+				case "unlock":
+					engine.SetHostState(ctx, "active")
+				}
+			}
+		}
+	}()
 
 	hostname, _ := os.Hostname()
 	_, pubPortStr, _ := net.SplitHostPort(*publicAddr)
@@ -176,14 +364,34 @@ func main() {
 		TLS:      !*allowLegacyHTTP,
 		CertFP:   id.CertFP,
 	}, discovery.BeaconPort)
+	go func() { _ = adv.Run(ctx) }()
+
+	// Tray runner with automatic headless fallback.
 	go func() {
-		_ = adv.Run(ctx)
+		_ = bundle.Tray.Run(ctx, providers.TrayCallbacks{
+			OnOpenAdmin: func() {
+				logger.Info("tray requested admin/pair", "admin_addr", srv.AdminAddr())
+			},
+			OnCopyPIN: func() {
+				win, _, err := srv.OpenPairingWindow(2 * time.Minute)
+				if err == nil && bundle.Feeds != nil {
+					_ = bundle.Feeds.WriteClipboard(ctx, win.PIN)
+				}
+			},
+			OnTogglePause: func() {
+				next := !srv.IsPaused()
+				srv.SetPaused(next)
+				if next {
+					bundle.Tray.SetStatus("paused")
+				} else {
+					bundle.Tray.SetStatus("active")
+				}
+			},
+			OnQuit: stop,
+		})
 	}()
 
-	if !*headless {
-		logger.Info("headless fallback active", "reason", "system tray initialized in milestone 3")
-	}
-	logger.Info("launch secret written", "path", launchSecret.Path, "mode", "0600")
+	// Scheduled rolling backup every 6 hours.
 	go func() {
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()
@@ -199,13 +407,21 @@ func main() {
 		}
 	}()
 
+	logger.Info("launch secret written", "path", launchSecret.Path, "mode", "0600")
 	if err := srv.Start(ctx); err != nil {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func runDoctor(configDir string, legacyHTTP, safe bool) {
+func capOrNA(f providers.FeedsProvider) providers.CapabilityInfo {
+	if f == nil {
+		return providers.CapabilityInfo{Available: false, Backend: "none"}
+	}
+	return f.Capability()
+}
+
+func runDoctor(configDir string, legacyHTTP, safe bool, b providers.Bundle) {
 	netInfo := discovery.DetectNetworks()
 	fmt.Printf("Cyberdeck Doctor v%s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 	fmt.Printf("  Config Dir     : %s\n", configDir)
@@ -213,4 +429,24 @@ func runDoctor(configDir string, legacyHTTP, safe bool) {
 	fmt.Printf("  Legacy HTTP    : %v\n", legacyHTTP)
 	fmt.Printf("  LAN IPv4       : %v\n", netInfo.LANIPs)
 	fmt.Printf("  Tailscale IPv4 : %v\n", netInfo.TailscaleIPs)
+	printCap := func(name string, c providers.CapabilityInfo) {
+		status := "UNAVAILABLE"
+		if c.Available {
+			status = "OK"
+		}
+		fmt.Printf("  %-14s : [%s] %s", name, status, c.Backend)
+		if c.Detail != "" {
+			fmt.Printf(" (%s)", c.Detail)
+		}
+		fmt.Println()
+	}
+	printCap("Telemetry", b.Telemetry.Capability())
+	printCap("Audio", b.Audio.Capability())
+	printCap("Media", b.Media.Capability())
+	printCap("Input", b.Input.Capability())
+	printCap("Mirror", b.Mirror.Capability())
+	printCap("PTY", b.PTY.Capability())
+	printCap("Window", b.Window.Capability())
+	printCap("Feeds", capOrNA(b.Feeds))
+	printCap("Tray", b.Tray.Capability())
 }
