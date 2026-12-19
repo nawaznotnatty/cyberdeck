@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Run master Cyberdeck verification gate
+        run: ./scripts/verify.sh
+
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build zero-AndroidX Kiosk APK via Docker
+        run: |
+          docker build -t cyberdeck-android-builder clients/android
+          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyberdeck-kiosk-apk
+          path: clients/android/cyberdeck-kiosk.apk

@@ -1,0 +1,83 @@
+version: 2
+
+project_name: cyberdeck
+
+before:
+  hooks:
+    - npm --prefix web ci
+    - npm --prefix web run verify
+    - sh -c 'go install github.com/tc-hib/go-winres@latest && go-winres make --in cmd/cyberdeck/winres/winres.json --out cmd/cyberdeck/rsrc'
+
+builds:
+  - id: cyberdeck-linux
+    main: ./cmd/cyberdeck
+    binary: cyberdeck
+    env:
+      - CGO_ENABLED=0
+    tags:
+      - osusergo
+      - netgo
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+
+  - id: cyberdeck-windows
+    main: ./cmd/cyberdeck
+    binary: cyberdeck
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -H=windowsgui
+    # Windows binaries ship uncompressed with embedded PE VSVersionInfo metadata.
+
+  - id: cyberdeck-darwin
+    main: ./cmd/cyberdeck
+    binary: cyberdeck
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+
+  - id: cyberdeck-satellite
+    main: ./cmd/cyberdeck-satellite
+    binary: cyberdeck-satellite
+    env:
+      - CGO_ENABLED=0
+    tags:
+      - osusergo
+      - netgo
+    goos: [linux]
+    goarch: [arm, arm64]
+    goarm: ["7"]
+    ldflags:
+      - -s -w
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    args:
+      - sign-blob
+      - "--yes"
+      - "--output-signature=${signature}"
+      - "${artifact}"
+
+release:
+  draft: false
+  prerelease: auto

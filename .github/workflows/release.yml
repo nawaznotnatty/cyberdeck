@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Verify before release
+        run: |
+          npm --prefix web ci
+          ./scripts/verify.sh
+
+      - name: Build Android Kiosk APK
+        run: |
+          docker build -t cyberdeck-android-builder clients/android
+          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder
+
+      - name: Run GoReleaser (no binary packing, SHA-256 checksums)
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${GITHUB_REF_NAME}" clients/android/cyberdeck-kiosk.apk --clobber
