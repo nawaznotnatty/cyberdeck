@@ -102,6 +102,7 @@ type Handler struct {
 	onActionTrigger   func(ctx IPCContext, params map[string]any) error
 	onStateSnapshot   func(ctx IPCContext) (any, error)
 	denyContext       func(ctx IPCContext) error
+	onDisconnect      func()
 }
 
 // HandlerOption configures a Handler.
@@ -149,6 +150,13 @@ func WithDenyContext(fn func(ctx IPCContext) error) HandlerOption {
 	}
 }
 
+// WithOnDisconnect sets a callback invoked when a plugin IPC connection terminates.
+func WithOnDisconnect(fn func()) HandlerOption {
+	return func(h *Handler) {
+		h.onDisconnect = fn
+	}
+}
+
 // NewHandler creates a new IPC handler with the given options.
 func NewHandler(opts ...HandlerOption) *Handler {
 	h := &Handler{
@@ -177,7 +185,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer conn.Close(websocket.StatusNormalClosure, "close")
+	defer func() {
+		conn.Close(websocket.StatusNormalClosure, "close")
+		if h.onDisconnect != nil {
+			h.onDisconnect()
+		}
+	}()
 
 	// Create per-connection violation tracker for isolation
 	tracker := &ViolationTracker{}
@@ -210,9 +223,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Extract plugin name from context for logging
-		if envelope.Context.DeviceID == "host_local" && envelope.Context.WidgetID != "" {
-			// Could derive plugin name from context if available
+		// Validate required envelope fields (msg_type and id)
+		if strings.TrimSpace(envelope.MsgType) == "" || strings.TrimSpace(envelope.ID) == "" {
+			if tracker.Record() {
+				sendError(conn, envelope.ID, IPCError{
+					Code:    "invalid_envelope",
+					Message: "msg_type and id are required",
+				})
+				conn.Close(websocket.StatusPolicyViolation, "protocol violation")
+				return
+			}
+			sendError(conn, envelope.ID, IPCError{
+				Code:    "invalid_envelope",
+				Message: "msg_type and id are required",
+			})
+			continue
 		}
 
 		// Validate method against closed surface

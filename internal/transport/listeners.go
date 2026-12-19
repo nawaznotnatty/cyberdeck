@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"cyberdeck/internal/domain"
+	"cyberdeck/internal/engine"
 	"cyberdeck/internal/infra/security"
 	"cyberdeck/internal/infra/store"
+	"cyberdeck/internal/plugins"
 	"cyberdeck/internal/providers"
 )
 
@@ -28,6 +30,10 @@ type ServerConfig struct {
 	// (pty/terminal/ops/system) on the public listener with 403
 	// safe_mode_denied.
 	SafeMode bool
+	// Loopback-only Phase 2 handlers (NEVER mounted on PublicHandler).
+	Plugins   *plugins.Manager
+	PluginIPC http.Handler
+	MCP       http.Handler
 }
 
 // ServerSet encapsulates the dual listeners (admin and public) and the shared session Hub.
@@ -202,6 +208,33 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 		writeJSON(w, http.StatusOK, map[string]any{"escrowed": false, "key_size": 0})
 	})
 
+	// 11. /api/v1/plugins (GET) — loopback admin only
+	adminMux.HandleFunc("GET /api/v1/plugins", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Plugins == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"plugins": []*plugins.Plugin{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"plugins": cfg.Plugins.Plugins()})
+	})
+
+	// 12. /plugin/v1 (GET WebSocket upgrade) — loopback admin only
+	adminMux.HandleFunc("GET /plugin/v1", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.PluginIPC == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "plugin_ipc_unavailable"})
+			return
+		}
+		cfg.PluginIPC.ServeHTTP(w, r)
+	})
+
+	// 13. /mcp/v1 (POST JSON-RPC 2.0) — loopback admin only
+	adminMux.HandleFunc("POST /mcp/v1", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.MCP == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "mcp_unavailable"})
+			return
+		}
+		cfg.MCP.ServeHTTP(w, r)
+	})
+
 	// Wrap adminMux with launch secret requirement middleware
 	adminHandler := security.RequireLaunchSecret(cfg.LaunchSecret)(adminMux)
 
@@ -338,10 +371,11 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 		case "mirror":
 			requiredScope = domain.ScopeMirrorView
 		default:
-			if _, ok := domain.ValidScopes[domain.Scope(req.Type)]; ok {
-				requiredScope = domain.Scope(req.Type)
-			} else if _, ok := domain.ValidScopes[domain.Scope(req.Action)]; ok {
-				requiredScope = domain.Scope(req.Action)
+			actAction := strings.ToLower(req.Action)
+			if _, ok := domain.ValidScopes[domain.Scope(actType)]; ok {
+				requiredScope = domain.Scope(actType)
+			} else if _, ok := domain.ValidScopes[domain.Scope(actAction)]; ok {
+				requiredScope = domain.Scope(actAction)
 			}
 		}
 
@@ -375,7 +409,7 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			}
 		}
 
-		if cfg.SafeMode && (actType == "pty" || actType == "terminal" || actType == "ops" || actType == "system") {
+		if cfg.SafeMode && engine.IsArmedScope(requiredScope) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error":  "safe_mode_denied",
 				"reason": "safe mode blocks armed-class actions",
@@ -383,7 +417,7 @@ func NewServerSet(cfg ServerConfig) *ServerSet {
 			return
 		}
 
-		if requiredScope == domain.ScopeTerminalPTY || requiredScope == domain.ScopeOpsAdmin {
+		if engine.IsArmedScope(requiredScope) {
 			if !req.Armed {
 				writeJSON(w, http.StatusForbidden, map[string]string{
 					"error":  "armed_interlock",

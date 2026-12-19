@@ -30,9 +30,9 @@ Cyberdeck operates two distinct network listeners with mutually exclusive roles.
 ### 1.1 Public Listener
 - **Role**: Scope-gated distribution of state, event streams, manifests, and interactive actions.
 - **Access Control**: Bearer token with verified client identity (Ed25519 TOFU). Unpaired traffic is ALWAYS dropped with `401`, except `/api/v1/health` and `/api/v1/pairing/exchange` while a host-initiated pairing window is open. Paired clients may execute scope-gated interactive actions on this listener; requests missing the required scope return `403` with body `{"error": "scope_denied", "reason": "missing_required_scope"}`.
-- **Mutation Boundary**: Host-admin mutating HTTP verbs (`POST`, `PUT`, `PATCH`, `DELETE`) or privileged WebSocket commands directed to this listener return `403 Forbidden` with body `{"error": "scope_denied", "reason": "mutations_prohibited_on_public_listener"}`. Scope-gated interactive actions are allowed only for paired clients holding the required scope.
+- **Mutation Boundary**: Host-admin routes (`/api/v1/pairing/start`, `/api/v1/devices/*`, `/api/v1/backup/*`, `/api/v1/plugins`, `/plugin/v1`, `/mcp/v1`) are mounted exclusively on the Loopback Admin Listener and return `404 Not Found` (or `403 Forbidden` where explicitly gated, per ADR 0002) if targeted on the Public Listener. Scope-gated interactive actions (`/api/v1/actions`) are allowed only for paired clients holding the required scope.
 - **ADB Reverse**: On ALL OSes, Android `adb reverse tcp:<public_port> tcp:<public_port>` (e.g. `adb reverse tcp:8443 tcp:8443`) maps to the PUBLIC listener only — never port 5037, never the loopback admin port; ADB-reverse clients are subject to the same pairing + scope gating, unpaired traffic dropped.
-- **Session Tokens**: Signed JWT tokens (default 15 min lifetime) bound to pinned identity; unsigned tokens are rejected.
+- **Session Tokens**: Opaque HMAC-SHA256 signed `cd_tok_<payload>.<sig>` tokens (default 15 min lifetime) bound to pinned device identity; unsigned or tampered tokens are rejected.
 
 ### 1.2 Privileged Loopback Listener
 - **Role**: State mutation, device pairing, plugin IPC (`/plugin/v1`), and operator management.

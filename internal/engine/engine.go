@@ -22,6 +22,8 @@ type Engine struct {
 	mu          sync.RWMutex
 	closed      bool
 	unsubscribe func() // unsubscribe function for store deltas
+	lastValues  map[string]any
+	halted      map[string]bool
 }
 
 // ActionDispatcher defines the interface for dispatching action execution.
@@ -30,14 +32,15 @@ type ActionDispatcher interface {
 }
 
 // NewEngine creates a new Engine with the given store.
-// The engine subscribes to store deltas to receive telemetry updates.
+// The engine subscribes to store deltas to receive deck invalidations.
 func NewEngine(s *store.Store) *Engine {
 	e := &Engine{
-		store: s,
-		cache: expr.NewCache(),
+		store:      s,
+		cache:      expr.NewCache(),
+		lastValues: make(map[string]any),
+		halted:     make(map[string]bool),
 	}
 
-	// Subscribe to store deltas to handle collection changes
 	e.unsubscribe = s.Subscribe(func(d store.Delta) {
 		if d.Kind == store.DeltaDeck {
 			e.handleDeckDelta()
@@ -59,7 +62,30 @@ func (e *Engine) Close() {
 		e.unsubscribe()
 		e.unsubscribe = nil
 	}
+	e.lastValues = make(map[string]any)
+	e.halted = make(map[string]bool)
 	e.cache.InvalidateAll()
+}
+
+// InvalidateWidget evicts cached expressions and resets diff/error-halt state
+// for a specific widget so its bindings re-evaluate cleanly on the next tick.
+func (e *Engine) InvalidateWidget(widgetID string) {
+	e.cache.Invalidate(widgetID)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	haltPrefix := widgetID + "\x00"
+	for k := range e.halted {
+		if strings.HasPrefix(k, haltPrefix) {
+			delete(e.halted, k)
+		}
+	}
+	valMarker := "\x00" + widgetID + "\x00"
+	for k := range e.lastValues {
+		if strings.Contains(k, valMarker) {
+			delete(e.lastValues, k)
+		}
+	}
 }
 
 // CacheStats returns the cache hit and miss statistics.
@@ -96,10 +122,7 @@ func (e *Engine) EvaluatePage(ctx context.Context, pageID string, snapshot domai
 		return
 	}
 
-	// Build telemetry variable map for expression evaluation
 	vars := buildTelemetryVars(snapshot)
-
-	// Track deltas to emit
 	var deltas []store.Delta
 
 	for i := range page.Widgets {
@@ -108,7 +131,6 @@ func (e *Engine) EvaluatePage(ctx context.Context, pageID string, snapshot domai
 		deltas = append(deltas, widgetDeltas...)
 	}
 
-	// Emit all deltas
 	for _, d := range deltas {
 		e.store.EmitDelta(d)
 	}
@@ -119,7 +141,6 @@ func (e *Engine) EvaluatePage(ctx context.Context, pageID string, snapshot domai
 func buildTelemetryVars(snapshot domain.TelemetrySnapshot) map[string]expr.Value {
 	vars := make(map[string]expr.Value)
 
-	// Always emit all telemetry variables (zero-valued included)
 	vars["cpu"] = expr.Value{Kind: expr.KindNumber, Float: snapshot.CPUPercent}
 	vars["memory"] = expr.Value{Kind: expr.KindNumber, Float: float64(snapshot.MemoryUsed)}
 	vars["memory_total"] = expr.Value{Kind: expr.KindNumber, Float: float64(snapshot.MemoryTotal)}
@@ -127,7 +148,6 @@ func buildTelemetryVars(snapshot domain.TelemetrySnapshot) map[string]expr.Value
 	vars["net_tx"] = expr.Value{Kind: expr.KindNumber, Float: float64(snapshot.NetworkTx)}
 	vars["disk"] = expr.Value{Kind: expr.KindNumber, Float: snapshot.DiskUsage}
 
-	// Add custom telemetry variables
 	for name, val := range snapshot.Custom {
 		var v expr.Value
 		switch typed := val.(type) {
@@ -154,14 +174,14 @@ func buildTelemetryVars(snapshot domain.TelemetrySnapshot) map[string]expr.Value
 func (e *Engine) evaluateWidget(widget *domain.MultiSpanWidget, pageID string, vars map[string]expr.Value, snapshot *domain.TelemetrySnapshot) []store.Delta {
 	var deltas []store.Delta
 
-	// Copy vars map to prevent widget-to-widget leakage when adding local_vars.* entries
-	localVars := make(map[string]expr.Value, len(widget.LocalVars)+len(vars))
+	// Copy vars map per widget to prevent widget-to-widget leakage.
+	localVars := make(map[string]expr.Value, len(widget.LocalVars)*2+len(vars))
 	for k, v := range vars {
 		localVars[k] = v
 	}
 
-	// Merge local vars from the widget BEFORE evaluating feedback bindings
-	// so they're available during expression evaluation - using copy above
+	// Bind each LocalVars entry under both bare name (PROTOCOL.md §5)
+	// and "local_vars.<name>" for backward compatibility.
 	for name, val := range widget.LocalVars {
 		var v expr.Value
 		switch typed := val.(type) {
@@ -175,6 +195,7 @@ func (e *Engine) evaluateWidget(widget *domain.MultiSpanWidget, pageID string, v
 			v = expr.Value{Kind: expr.KindBool, Bool: typed}
 		}
 		if v.Kind != expr.KindInvalid {
+			localVars[name] = v
 			localVars["local_vars."+name] = v
 		}
 	}
@@ -194,9 +215,16 @@ func (e *Engine) evaluateWidget(widget *domain.MultiSpanWidget, pageID string, v
 // evaluateFeedbackBinding evaluates a single feedback binding and returns deltas.
 // Returns the deltas and a boolean indicating if evaluation halted due to error.
 func (e *Engine) evaluateFeedbackBinding(widgetID string, pageID string, fb *domain.Feedback, vars map[string]expr.Value) ([]store.Delta, bool) {
-	var deltas []store.Delta
+	haltKey := widgetID + "\x00" + fb.TargetProperty
+	valKey := pageID + "\x00" + widgetID + "\x00" + fb.TargetProperty
 
-	// Build full VarSchema with telemetry vars and local vars
+	e.mu.RLock()
+	if e.halted[haltKey] {
+		e.mu.RUnlock()
+		return nil, false
+	}
+	e.mu.RUnlock()
+
 	schema := expr.VarSchema{
 		"cpu":          expr.KindNumber,
 		"memory":       expr.KindNumber,
@@ -205,52 +233,17 @@ func (e *Engine) evaluateFeedbackBinding(widgetID string, pageID string, fb *dom
 		"net_rx":       expr.KindNumber,
 		"net_tx":       expr.KindNumber,
 	}
-
-	// Add local vars to schema with proper types
 	for name, val := range vars {
-		if strings.HasPrefix(name, "local_vars.") {
-			// Local vars are already converted to appropriate types
-			_, exists := schema[name]
-			if !exists {
-				// Default to knowing it's a valid local var
-				switch val.Kind {
-				case expr.KindNumber:
-					schema[name] = expr.KindNumber
-				case expr.KindBool:
-					schema[name] = expr.KindBool
-				case expr.KindString:
-					schema[name] = expr.KindString
-				}
-			}
+		if val.Kind != expr.KindInvalid {
+			schema[name] = val.Kind
 		}
 	}
 
-	// Compile or retrieve from cache
-	key := expr.ComputeCacheKey(fb.Expr.Source, schema)
-	compiled, ok := e.cache.Get(key, schema)
-	if !ok {
-		var err error
-		compiled, err = expr.Compile(fb.Expr.Source, schema)
-		if err != nil {
-			// Emit feedback_error delta
-			deltas = append(deltas, store.Delta{
-				Kind:   store.DeltaFeedback,
-				PageID: pageID,
-				Payload: map[string]any{
-					"widget_id": widgetID,
-					"path":      "feedback.error",
-					"value":     "feedback_error",
-				},
-			})
-			return deltas, true // halt evaluation on error
-		}
-		e.cache.Set(key, schema, compiled)
-	}
-
-	// Evaluate
-	result, err := compiled.Eval(vars)
-	if err != nil {
-		deltas = append(deltas, store.Delta{
+	markHalted := func() ([]store.Delta, bool) {
+		e.mu.Lock()
+		e.halted[haltKey] = true
+		e.mu.Unlock()
+		return []store.Delta{{
 			Kind:   store.DeltaFeedback,
 			PageID: pageID,
 			Payload: map[string]any{
@@ -258,11 +251,26 @@ func (e *Engine) evaluateFeedbackBinding(widgetID string, pageID string, fb *dom
 				"path":      "feedback.error",
 				"value":     "feedback_error",
 			},
-		})
-		return deltas, true // halt evaluation on error
+		}}, true
 	}
 
-	// Format the value
+	key := expr.ComputeCacheKey(fb.Expr.Source, schema)
+	compiled, ok := e.cache.Get(key, schema)
+	if !ok {
+		var err error
+		compiled, err = expr.Compile(fb.Expr.Source, schema)
+		if err != nil {
+			return markHalted()
+		}
+		e.cache.Set(key, schema, compiled)
+		e.cache.RegisterWidget(widgetID, key)
+	}
+
+	result, err := compiled.Eval(vars)
+	if err != nil {
+		return markHalted()
+	}
+
 	var resultValue any
 	switch result.Kind {
 	case expr.KindNumber:
@@ -275,7 +283,15 @@ func (e *Engine) evaluateFeedbackBinding(widgetID string, pageID string, fb *dom
 		resultValue = result.String
 	}
 
-	deltas = append(deltas, store.Delta{
+	e.mu.Lock()
+	if prev, exists := e.lastValues[valKey]; exists && prev == resultValue {
+		e.mu.Unlock()
+		return nil, false
+	}
+	e.lastValues[valKey] = resultValue
+	e.mu.Unlock()
+
+	return []store.Delta{{
 		Kind:   store.DeltaFeedback,
 		PageID: pageID,
 		Payload: map[string]any{
@@ -283,15 +299,16 @@ func (e *Engine) evaluateFeedbackBinding(widgetID string, pageID string, fb *dom
 			"path":      fb.TargetProperty,
 			"value":     resultValue,
 		},
-	})
-
-	return deltas, false // continue evaluation
+	}}, false
 }
 
 // handleDeckDelta handles deck delta notifications from the store.
 func (e *Engine) handleDeckDelta() {
-	// Invalidate all cached expressions since deck structure may have changed
 	e.cache.InvalidateAll()
+	e.mu.Lock()
+	e.lastValues = make(map[string]any)
+	e.halted = make(map[string]bool)
+	e.mu.Unlock()
 }
 
 // ExecuteTrigger executes a trigger action if all guards pass.
@@ -302,6 +319,7 @@ func (e *Engine) ExecuteTrigger(ctx context.Context, widgetID string, eventName 
 		e.mu.RUnlock()
 		return fmt.Errorf("engine: closed")
 	}
+	dispatcher := e.actionDispatcher
 	e.mu.RUnlock()
 
 	deck := e.store.Deck()
@@ -323,7 +341,6 @@ func (e *Engine) ExecuteTrigger(ctx context.Context, widgetID string, eventName 
 		return fmt.Errorf("engine: widget %q not found", widgetID)
 	}
 
-	// Find matching trigger
 	var trigger *domain.Trigger
 	for i := range widget.Triggers {
 		if widget.Triggers[i].Event == eventName {
@@ -336,7 +353,6 @@ func (e *Engine) ExecuteTrigger(ctx context.Context, widgetID string, eventName 
 		return fmt.Errorf("engine: trigger not found or disabled")
 	}
 
-	// Check collection is enabled
 	if trigger.CollectionID != "" {
 		for i := range deck.Collections {
 			if deck.Collections[i].ID == trigger.CollectionID {
@@ -348,7 +364,6 @@ func (e *Engine) ExecuteTrigger(ctx context.Context, widgetID string, eventName 
 		}
 	}
 
-	// Check armed scope requirement
 	requiredScope := deriveRequiredScope(trigger.Action)
 	if requiredScope != "" && IsArmedScope(domain.Scope(requiredScope)) {
 		hasScope := false
@@ -362,25 +377,22 @@ func (e *Engine) ExecuteTrigger(ctx context.Context, widgetID string, eventName 
 			return fmt.Errorf("403 scope_denied: missing scope %q", requiredScope)
 		}
 
-		// Check SafeMode AFTER armed-scope classification
-		// SafeMode only blocks armed-scope actions
 		cfg := e.store.Config()
 		if cfg.SafeMode {
 			return fmt.Errorf("engine: SafeMode enabled, trigger blocked")
 		}
 	}
 
-	// Dispatch the action
-	if e.actionDispatcher != nil {
-		return e.actionDispatcher.Dispatch(ctx, trigger.Action, trigger.Params)
+	if dispatcher != nil {
+		return dispatcher.Dispatch(ctx, trigger.Action, trigger.Params)
 	}
 
 	return fmt.Errorf("engine: no action dispatcher configured")
 }
 
 // IsArmedScope checks if the given scope is an armed scope that requires
-// explicit client authorization for execution. Only terminal:pty and ops:admin
-// are armed scopes.
+// explicit client authorization and SafeMode enforcement.
+// Only terminal:pty and ops:admin are armed scopes.
 func IsArmedScope(scope domain.Scope) bool {
 	switch scope {
 	case domain.ScopeTerminalPTY, domain.ScopeOpsAdmin:
@@ -402,12 +414,10 @@ func NewTriggerRunner(e *Engine) *TriggerRunner {
 
 // Run executes an automation trigger with armed-scope and safe-mode checks.
 func (tr *TriggerRunner) Run(ctx context.Context, trigger domain.AutomationTrigger, clientScopes []domain.Scope) error {
-	// Check trigger is enabled
 	if !trigger.Enabled {
 		return fmt.Errorf("automation trigger %q is disabled", trigger.ID)
 	}
 
-	// Check collection is enabled
 	deck := tr.engine.store.Deck()
 	if trigger.CollectionID != "" {
 		for i := range deck.Collections {
@@ -420,12 +430,7 @@ func (tr *TriggerRunner) Run(ctx context.Context, trigger domain.AutomationTrigg
 		}
 	}
 
-	// Check armed scope requirement
-	// Actions are in format "namespace:action" (e.g., "macro:deploy_prod").
-	// Derive the required scope from the FULL action string (before namespace extraction).
 	requiredScope := deriveRequiredScope(trigger.Action)
-
-	// If the action requires an armed scope, verify the client has it
 	if requiredScope != "" && IsArmedScope(domain.Scope(requiredScope)) {
 		hasScope := false
 		for _, s := range clientScopes {
@@ -438,31 +443,28 @@ func (tr *TriggerRunner) Run(ctx context.Context, trigger domain.AutomationTrigg
 			return fmt.Errorf("403 scope_denied: missing scope %q", requiredScope)
 		}
 
-		// Check SafeMode AFTER armed-scope classification
-		// SafeMode only blocks armed-scope actions
 		cfg := tr.engine.store.Config()
 		if cfg.SafeMode {
 			return fmt.Errorf("SafeMode enabled, trigger execution blocked")
 		}
 	}
 
-	// Extract the action name for dispatch
 	action := extractAction(trigger.Action)
 	if action == "" {
 		return fmt.Errorf("invalid action format: %q", trigger.Action)
 	}
 
-	// Dispatch the action
-	if tr.engine.actionDispatcher != nil {
-		return tr.engine.actionDispatcher.Dispatch(ctx, trigger.Action, trigger.Params)
+	tr.engine.mu.RLock()
+	dispatcher := tr.engine.actionDispatcher
+	tr.engine.mu.RUnlock()
+	if dispatcher != nil {
+		return dispatcher.Dispatch(ctx, trigger.Action, trigger.Params)
 	}
 
 	return fmt.Errorf("engine: no action dispatcher configured")
 }
 
-// extractAction extracts the action name from a scoped action string.
 func extractAction(action string) string {
-	// Actions are in format "scope:action" or just "action"
 	for i := 0; i < len(action); i++ {
 		if action[i] == ':' {
 			return action[i+1:]
@@ -471,29 +473,20 @@ func extractAction(action string) string {
 	return action
 }
 
-// deriveRequiredScope maps an action namespace to the required armed scope.
-// For example, "macro:deploy_prod" maps to "macros:exec" (plural form with :exec).
-// This is used to check if a client has the necessary armed scope for a trigger action.
 func deriveRequiredScope(action string) string {
-	// Find the namespace prefix (everything before the first ':')
 	for i := 0; i < len(action); i++ {
 		if action[i] == ':' {
 			namespace := action[:i]
-			// Map namespace to required scope
-			// e.g., "macro" -> "macros:exec"
 			switch namespace {
 			case "macro":
 				return "macros:exec"
 			case "audio":
 				return "audio:write"
 			case "input":
-				// Could be input:pointer or input:keyboard
-				// Default to pointer for now
 				return "input:pointer"
 			case "terminal":
 				return "terminal:pty"
 			case "trigger":
-				// trigger:pty maps to terminal:pty armed scope
 				if strings.HasPrefix(action, "trigger:pty") {
 					return "terminal:pty"
 				}
@@ -501,7 +494,6 @@ func deriveRequiredScope(action string) string {
 			case "ops":
 				return "ops:admin"
 			default:
-				// Unknown namespace - no armed scope required
 				return ""
 			}
 		}

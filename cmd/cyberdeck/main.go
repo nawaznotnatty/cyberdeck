@@ -22,9 +22,12 @@ import (
 	"syscall"
 	"time"
 
+	"cyberdeck/internal/engine"
 	"cyberdeck/internal/infra/discovery"
 	"cyberdeck/internal/infra/security"
 	"cyberdeck/internal/infra/store"
+	"cyberdeck/internal/mcp"
+	"cyberdeck/internal/plugins"
 	"cyberdeck/internal/providers"
 	"cyberdeck/internal/transport"
 )
@@ -180,15 +183,35 @@ func run() error {
 		return err
 	}
 
+	safeMode := *safeFlag || cfg.SafeMode
+	eng := engine.NewEngine(st)
+	plugMgr := plugins.NewManager(dir, safeMode)
+	if err := plugMgr.Discover(); err != nil {
+		logger.Warn("failed to discover plugins", "err", err)
+	}
+	plugIPC := plugins.NewPluginIPC(nil)
+	plugIPC.SetSafeMode(safeMode)
+
+	provReg := &providers.ProviderRegistry{}
+	mcpSrv := mcp.NewServer(mcp.Config{
+		Store:     st,
+		Providers: provReg,
+		SafeMode:  safeMode,
+	})
+
 	ss := transport.NewServerSet(transport.ServerConfig{
 		Store:        st,
 		Sessions:     sessions,
 		Pairing:      pairing,
-		Providers:    &providers.ProviderRegistry{},
+		Providers:    provReg,
 		LaunchSecret: launchSecret,
 		Logger:       logger,
-		SafeMode:     *safeFlag || cfg.SafeMode,
+		SafeMode:     safeMode,
+		Plugins:      plugMgr,
+		PluginIPC:    plugIPC,
+		MCP:          mcpSrv,
 	})
+	mcpSrv.SetHub(ss.Hub)
 
 	adminSrv := &http.Server{
 		Addr:              adminBind,
@@ -333,6 +356,7 @@ func run() error {
 	}
 
 	ss.Close()
+	eng.Close()
 
 	if mdnsSvc != nil {
 		if err := mdnsSvc.Shutdown(); err != nil {
@@ -625,10 +649,14 @@ func runDoctorChecks(dir string, cfg store.Config) []doctorCheck {
 			Detail: fmt.Sprintf("failed to load host identity: %v", idErr),
 		})
 	} else {
+		fp := id.Fingerprint()
+		if len(fp) > 16 {
+			fp = fp[:16]
+		}
 		checks = append(checks, doctorCheck{
 			Name:   "Host Identity",
 			OK:     true,
-			Detail: fmt.Sprintf("loaded identity %s (fingerprint: %s...)", id.HostID(), id.Fingerprint()[:16]),
+			Detail: fmt.Sprintf("loaded identity %s (fingerprint: %s...)", id.HostID(), fp),
 		})
 	}
 

@@ -132,10 +132,49 @@ func NewHub(st *store.Store, logger *slog.Logger) *Hub {
 	return h
 }
 
+// PublishStateDelta broadcasts a PROTOCOL.md §4.1 state_delta payload to all
+// live sessions across WebSocket, SSE, and long-polling transports.
+func (h *Hub) PublishStateDelta(pageID string, deltas any) error {
+	data, err := json.Marshal(struct {
+		PageID string `json:"page_id,omitempty"`
+		Deltas any    `json:"deltas,omitempty"`
+	}{
+		PageID: pageID,
+		Deltas: deltas,
+	})
+	if err != nil {
+		return err
+	}
+	timestamp := time.Now().UnixMilli()
+
+	h.mu.Lock()
+	sessions := make([]*ClientSession, 0, len(h.sessions))
+	for _, cs := range h.sessions {
+		sessions = append(sessions, cs)
+	}
+	h.mu.Unlock()
+
+	for _, cs := range sessions {
+		env := Envelope{
+			Seq:       cs.NextSeq(),
+			Timestamp: timestamp,
+			Type:      TypeStateDelta,
+			Data:      data,
+		}
+		if !cs.Enqueue(env) {
+			cs.logger.Debug("transport: slow consumer evicted",
+				slog.String("session_kind", string(cs.Kind())),
+				slog.Uint64("session_id", cs.ID()))
+			h.Unregister(cs)
+		}
+	}
+	return nil
+}
+
 // deltaType maps a store delta kind to its envelope type.
 func deltaType(kind store.DeltaKind) (string, bool) {
 	switch kind {
-	case store.DeltaDeck:
+	case store.DeltaDeck, store.DeltaFeedback:
 		return TypeStateDelta, true
 	case store.DeltaDevices:
 		return TypeDevicesDelta, true
@@ -155,17 +194,30 @@ func (h *Hub) onDelta(d store.Delta) {
 		return
 	}
 	timestamp := time.Now().UnixMilli()
-	// The payload is marshalled once and shared read-only by every session.
-	data, err := json.Marshal(struct {
-		Kind     string `json:"kind"`
-		DeviceID string `json:"device_id,omitempty"`
-	}{
-		Kind:     string(d.Kind),
-		DeviceID: d.DeviceID,
-	})
+	var data []byte
+	var err error
+	if d.Kind == store.DeltaFeedback {
+		data, err = json.Marshal(struct {
+			Kind    string           `json:"kind"`
+			PageID  string           `json:"page_id,omitempty"`
+			Deltas  []map[string]any `json:"deltas,omitempty"`
+			Payload map[string]any   `json:"payload,omitempty"`
+		}{
+			Kind:    string(d.Kind),
+			PageID:  d.PageID,
+			Deltas:  []map[string]any{d.Payload},
+			Payload: d.Payload,
+		})
+	} else {
+		data, err = json.Marshal(struct {
+			Kind     string `json:"kind"`
+			DeviceID string `json:"device_id,omitempty"`
+		}{
+			Kind:     string(d.Kind),
+			DeviceID: d.DeviceID,
+		})
+	}
 	if err != nil {
-		// Marshalling a string-only struct cannot fail; broadcast without
-		// data rather than dropping the delta.
 		data = nil
 	}
 
