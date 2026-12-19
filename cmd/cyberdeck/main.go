@@ -28,7 +28,6 @@ import (
 	"cyberdeck/internal/infra/store"
 	"cyberdeck/internal/mcp"
 	"cyberdeck/internal/plugins"
-	"cyberdeck/internal/providers"
 	"cyberdeck/internal/transport"
 )
 
@@ -192,11 +191,14 @@ func run() error {
 	plugIPC := plugins.NewPluginIPC(nil)
 	plugIPC.SetSafeMode(safeMode)
 
-	provReg := &providers.ProviderRegistry{}
+	provReg := newPlatformProviders()
+	actionDisp := &providerActionDispatcher{ops: provReg.Ops}
+	eng.SetActionDispatcher(actionDisp)
 	mcpSrv := mcp.NewServer(mcp.Config{
-		Store:     st,
-		Providers: provReg,
-		SafeMode:  safeMode,
+		Store:      st,
+		Providers:  provReg,
+		Dispatcher: actionDisp,
+		SafeMode:   safeMode,
 	})
 
 	ss := transport.NewServerSet(transport.ServerConfig{
@@ -750,6 +752,9 @@ func runDoctorChecks(dir string, cfg store.Config) []doctorCheck {
 			Detail: fmt.Sprintf("native window management supported on %s", runtime.GOOS),
 		})
 	}
+
+	// (i) Platform provider compliance checks (ADR 0006)
+	checks = append(checks, platformDoctorChecks()...)
 
 	return checks
 }
