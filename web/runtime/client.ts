@@ -1,0 +1,239 @@
+import { WireEnvelope } from "./types";
+
+export type TransportKind = "ws" | "sse" | "xhr" | "offline";
+
+export interface ClientOptions {
+  token?: string;
+  onEnvelope: (env: WireEnvelope) => void;
+  onTransport: (kind: TransportKind) => void;
+  onUnauthorized: () => void;
+}
+
+/**
+ * Framework-free three-tier transport negotiator (WebSocket -> SSE -> XHR polling)
+ * with jittered exponential backoff. Compatible down to Android 4.4 / iOS 9 once transpiled.
+ */
+export class CyberdeckClient {
+  private token: string;
+  private onEnvelope: (env: WireEnvelope) => void;
+  private onTransport: (kind: TransportKind) => void;
+  private onUnauthorized: () => void;
+  private ws: WebSocket | null = null;
+  private sse: EventSource | null = null;
+  private pollTimer: number | null = null;
+  private closed = false;
+  private seq = 0;
+  private retries = 0;
+
+  constructor(opts: ClientOptions) {
+    this.token = opts.token || "";
+    this.onEnvelope = opts.onEnvelope;
+    this.onTransport = opts.onTransport;
+    this.onUnauthorized = opts.onUnauthorized;
+  }
+
+  public setToken(tok: string): void {
+    this.token = tok;
+  }
+
+  public getToken(): string {
+    return this.token;
+  }
+
+  public authQuery(): string {
+    return this.token ? "?token=" + encodeURIComponent(this.token) : "";
+  }
+
+  public requestJSON(method: string, path: string, body: unknown, cb: (err: Error | null, status: number, data: any) => void, extraHeaders?: Record<string, string>): void {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, path, true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    if (this.token) {
+      xhr.setRequestHeader("Authorization", "Bearer " + this.token);
+    }
+    if (extraHeaders) {
+      for (const k in extraHeaders) {
+        if (Object.prototype.hasOwnProperty.call(extraHeaders, k)) {
+          xhr.setRequestHeader(k, extraHeaders[k]);
+        }
+      }
+    }
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status === 401) {
+        this.onUnauthorized();
+      }
+      let parsed: any = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch (_e) {
+        parsed = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        cb(null, xhr.status, parsed);
+      } else {
+        const msg = parsed && parsed.error ? String(parsed.error) : "HTTP " + xhr.status;
+        cb(new Error(msg), xhr.status, parsed);
+      }
+    };
+    xhr.onerror = () => cb(new Error("network error"), 0, null);
+    xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
+  }
+
+  public sendCommand(action: string, target: string, params?: Record<string, unknown>, cb?: (err: Error | null, data: any) => void): void {
+    const payload = { id: String(Date.now()), action, target, params: params || {} };
+    if (this.ws && this.ws.readyState === 1) {
+      try {
+        this.ws.send(JSON.stringify(payload));
+        if (cb) cb(null, { via: "ws" });
+        return;
+      } catch (_e) {
+        // Fallback to HTTP POST.
+      }
+    }
+    this.requestJSON("POST", "/api/v1/command", payload, (err, _st, data) => {
+      if (cb) cb(err, data);
+    });
+  }
+
+  public start(): void {
+    this.closed = false;
+    this.tryWebSocket();
+  }
+
+  public stop(): void {
+    this.closed = true;
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch (_e) {}
+      this.ws = null;
+    }
+    if (this.sse) {
+      try {
+        this.sse.close();
+      } catch (_e) {}
+      this.sse = null;
+    }
+    if (this.pollTimer !== null) {
+      window.clearTimeout(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.onTransport("offline");
+  }
+
+  private backoffDelay(): number {
+    const base = Math.min(8000, 500 * Math.pow(2, this.retries));
+    this.retries = Math.min(this.retries + 1, 5);
+    return Math.floor(base * (0.7 + Math.random() * 0.6));
+  }
+
+  private tryWebSocket(): void {
+    if (this.closed) return;
+    if (typeof WebSocket === "undefined") {
+      this.trySSE();
+      return;
+    }
+    const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
+    const url = proto + window.location.host + "/api/v1/ws" + this.authQuery();
+    let opened = false;
+    try {
+      const ws = new WebSocket(url);
+      this.ws = ws;
+      ws.onopen = () => {
+        opened = true;
+        this.retries = 0;
+        this.onTransport("ws");
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const env = JSON.parse(String(ev.data)) as WireEnvelope;
+          if (env.seq && env.seq > this.seq) this.seq = env.seq;
+          this.onEnvelope(env);
+        } catch (_e) {}
+      };
+      ws.onerror = () => {
+        if (!opened) {
+          this.ws = null;
+          this.trySSE();
+        }
+      };
+      ws.onclose = () => {
+        if (this.closed) return;
+        this.ws = null;
+        if (opened) {
+          const delay = this.backoffDelay();
+          window.setTimeout(() => this.tryWebSocket(), delay);
+        } else {
+          this.trySSE();
+        }
+      };
+    } catch (_e) {
+      this.trySSE();
+    }
+  }
+
+  private trySSE(): void {
+    if (this.closed) return;
+    if (typeof EventSource === "undefined") {
+      this.startPolling();
+      return;
+    }
+    const url = "/api/v1/events" + this.authQuery();
+    let opened = false;
+    try {
+      const sse = new EventSource(url);
+      this.sse = sse;
+      sse.onopen = () => {
+        opened = true;
+        this.retries = 0;
+        this.onTransport("sse");
+      };
+      sse.addEventListener("cyberdeck", (ev: any) => {
+        try {
+          const env = JSON.parse(String(ev.data)) as WireEnvelope;
+          if (env.seq && env.seq > this.seq) this.seq = env.seq;
+          this.onEnvelope(env);
+        } catch (_e) {}
+      });
+      sse.onerror = () => {
+        try {
+          sse.close();
+        } catch (_e) {}
+        this.sse = null;
+        if (!opened) {
+          this.startPolling();
+        } else if (!this.closed) {
+          window.setTimeout(() => this.tryWebSocket(), this.backoffDelay());
+        }
+      };
+    } catch (_e) {
+      this.startPolling();
+    }
+  }
+
+  private startPolling(): void {
+    if (this.closed) return;
+    this.onTransport("xhr");
+    const tick = () => {
+      if (this.closed) return;
+      this.requestJSON("GET", "/api/v1/poll?since=" + this.seq + "&timeout=3000", null, (err, _st, data) => {
+        if (!err && data) {
+          if (typeof data.seq === "number" && data.seq > this.seq) {
+            this.seq = data.seq;
+          }
+          if (Array.isArray(data.events)) {
+            for (let i = 0; i < data.events.length; i++) {
+              this.onEnvelope(data.events[i]);
+            }
+          }
+          this.retries = 0;
+        }
+        if (!this.closed) {
+          this.pollTimer = window.setTimeout(tick, err ? this.backoffDelay() : 1200);
+        }
+      });
+    };
+    tick();
+  }
+}

@@ -37,13 +37,23 @@ for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.ym
 done
 echo "PASS: invariant audit clean"
 
-echo "==> [2/6] Go Vet"
+echo "==> [2/6] Web Type-Check, Build & ES5 Gate"
+if [[ -f web/package.json && -d web/node_modules ]]; then
+  npm --prefix web run verify
+elif [[ -f web/package.json ]]; then
+  echo "FAIL: web/package.json exists but web/node_modules is missing; run npm --prefix web install"
+  exit 1
+else
+  echo "SKIP: web/ not initialized yet"
+fi
+
+echo "==> [3/6] Go Vet"
 go vet ./...
 
-echo "==> [3/6] Go Test (with -race)"
+echo "==> [4/6] Go Test (with -race)"
 go test -race -count=1 ./...
 
-echo "==> [4/6] CGO_ENABLED=0 Cross-Compilation Matrix"
+echo "==> [5/6] CGO_ENABLED=0 Cross-Compilation Matrix"
 BUILD_TMP="$(mktemp -d)"
 trap 'rm -rf "$BUILD_TMP"' EXIT
 
@@ -78,16 +88,6 @@ if [[ -d cmd/cyberdeck-satellite ]]; then
   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags osusergo,netgo -o "$BUILD_TMP/cyberdeck-satellite-linux-arm64" ./cmd/cyberdeck-satellite
 fi
 echo "PASS: cross-compilation matrix succeeded"
-
-echo "==> [5/6] Web Type-Check, Build & ES5 Gate"
-if [[ -f web/package.json && -d web/node_modules ]]; then
-  npm --prefix web run verify
-elif [[ -f web/package.json ]]; then
-  echo "FAIL: web/package.json exists but web/node_modules is missing; run npm --prefix web install"
-  exit 1
-else
-  echo "SKIP: web/ not initialized yet"
-fi
 
 echo "==> [6/6] Live End-to-End Smoke Test"
 if [[ -x scripts/smoke_e2e.sh ]]; then

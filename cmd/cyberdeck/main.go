@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -270,6 +271,69 @@ func main() {
 			http.ServeFile(w, r, path)
 		}
 	}
+
+	srv.OnRenderPNG = func(w http.ResponseWriter, r *http.Request) {
+		width, _ := strconv.Atoi(r.URL.Query().Get("w"))
+		if width <= 0 {
+			width = 800
+		}
+		height, _ := strconv.Atoi(r.URL.Query().Get("h"))
+		if height <= 0 {
+			height = 480
+		}
+		theme := r.URL.Query().Get("theme")
+		if theme == "" {
+			theme = "eink"
+		}
+		tiles := engine.AgentTiles()
+		var activeTile domain.AgentTileStatus
+		if t, ok := tiles["agent-1"]; ok {
+			activeTile = t
+		}
+		mediaTitle := ""
+		if bundle.Media != nil {
+			mCtx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+			if ms, err := bundle.Media.State(mCtx); err == nil && ms.Title != "" {
+				mediaTitle = ms.Title
+				if ms.Artist != "" {
+					mediaTitle = ms.Artist + " - " + ms.Title
+				}
+			}
+			cancel()
+		}
+		pngBytes, err := transport.RenderEInkPNG(transport.EInkOptions{
+			Width:      width,
+			Height:     height,
+			Theme:      theme,
+			HostState:  engine.HostState(),
+			Now:        time.Now(),
+			Telemetry:  engine.LatestTelemetry(),
+			AgentTile:  activeTile,
+			MediaTitle: mediaTitle,
+		})
+		if err != nil {
+			http.Error(w, `{"error":"render failed"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pngBytes)
+	}
+	srv.OnDisplayJSON = func(w http.ResponseWriter, r *http.Request) {
+		hostState := engine.HostState()
+		refresh := transport.ComputeRefreshRate(time.Now(), hostState)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"filename":        "cyberdeck-frame.png",
+			"image_url":       "/api/v1/render/frame.png?w=800&h=480",
+			"refresh_rate":    refresh,
+			"host_state":      hostState,
+			"reset_firmware":  false,
+			"update_firmware": false,
+		})
+	}
+	srv.MountStatic(transport.NewStaticHandler())
 
 	mcpSrv := mcp.NewServer(engine, st)
 	srv.MountPluginAndMCP(mcpSrv.Handler(), pluginHost.Handler())

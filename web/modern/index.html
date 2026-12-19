@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>CYBERDECK</title>
+  <link rel="stylesheet" href="/app/styles.css" />
+</head>
+<body>
+  <div id="approval-banner" class="approval-banner hidden" role="alert">
+    <div class="approval-info">
+      <span class="badge-crimson">MCP APPROVAL</span>
+      <strong id="approval-title">Action Requested</strong>
+      <span id="approval-detail" class="muted"></span>
+    </div>
+    <div class="approval-actions">
+      <button id="btn-approve" class="btn btn-crimson" type="button">APPROVE</button>
+      <button id="btn-deny" class="btn" type="button">DENY</button>
+    </div>
+  </div>
+
+  <div id="pair-screen" class="pair-screen hidden">
+    <div class="pair-card">
+      <div class="brand-row">
+        <span class="crimson-dot"></span>
+        <h1>CYBERDECK</h1>
+        <span class="mono muted">HOST PAIRING</span>
+      </div>
+      <p class="muted mono" id="pair-host-fp">Host fingerprint: loading...</p>
+      <label class="field-label" for="pair-name">DEVICE NAME</label>
+      <input id="pair-name" class="input" type="text" value="Workstation Deck" />
+      <label class="field-label" for="pair-pin">6-DIGIT PIN</label>
+      <input id="pair-pin" class="input mono" type="text" maxlength="6" placeholder="000000" />
+      <label class="field-label" for="pair-token">OR QR PAIR TOKEN</label>
+      <input id="pair-token" class="input mono" type="text" placeholder="paste token from QR / admin" />
+      <div class="pair-actions">
+        <button id="btn-pair-submit" class="btn btn-crimson" type="button">PAIR DEVICE</button>
+      </div>
+      <p id="pair-status" class="mono muted"></p>
+      <p class="tiny muted">Open the Loopback Admin API on the host (<code>127.0.0.1:9444</code> with <code>launch.secret</code>) to generate a pairing PIN or QR token.</p>
+    </div>
+  </div>
+
+  <div id="shell" class="shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="crimson-dot" id="conn-dot"></span>
+        <span class="wordmark">CYBERDECK</span>
+        <span id="conn-badge" class="mono tag">OFFLINE</span>
+      </div>
+      <nav id="page-tabs" class="tabs" aria-label="Deck pages"></nav>
+      <div class="topbar-right">
+        <button id="btn-arm" class="btn btn-arm" type="button">LOCKED</button>
+        <button id="btn-theme" class="btn" type="button">DARK</button>
+        <button id="btn-oled" class="btn" type="button">OLED</button>
+        <button id="btn-edit" class="btn" type="button">EDIT</button>
+        <button id="btn-legacy" class="btn" type="button" title="Switch to Legacy ES5 UI">ES5</button>
+      </div>
+    </header>
+
+    <main id="deck-grid" class="deck-grid" aria-live="polite"></main>
+
+    <aside id="editor-panel" class="editor-panel hidden" aria-label="Visual Deck Editor">
+      <div class="editor-head">
+        <span class="mono"><strong>VISUAL DECK EDITOR</strong> — DRAG/RESIZE &amp; TRIGGERS</span>
+        <div class="editor-head-actions">
+          <button id="btn-add-widget" class="btn" type="button">+ TILE</button>
+          <button id="btn-save-deck" class="btn btn-crimson" type="button">SAVE DECK</button>
+          <button id="btn-close-editor" class="btn" type="button">CLOSE</button>
+        </div>
+      </div>
+      <div id="editor-list" class="editor-list"></div>
+      <div id="collections-list" class="collections-list"></div>
+      <p class="tiny mono muted" id="editor-msg">Saving requires <code>ops:admin</code> scope and <code>ARMED</code> interlock.</p>
+    </aside>
+  </div>
+
+  <div id="oled-screen" class="oled-screen hidden">
+    <canvas id="oled-clock" width="420" height="120"></canvas>
+    <p class="mono muted">TAP ANYWHERE TO WAKE</p>
+  </div>
+
+  <script src="/app/app.js"></script>
+</body>
+</html>

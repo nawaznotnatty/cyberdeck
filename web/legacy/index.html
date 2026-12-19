@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CYBERDECK LEGACY</title>
+  <link rel="stylesheet" href="/legacy/styles.css" />
+</head>
+<body class="theme-dark">
+  <div id="l-approval" class="l-banner hidden">
+    <span class="l-badge">APPROVAL</span>
+    <span id="l-apr-title"></span>
+    <button id="l-apr-yes" class="l-btn l-btn-accent" type="button">APPROVE</button>
+    <button id="l-apr-no" class="l-btn" type="button">DENY</button>
+  </div>
+
+  <div id="l-pair" class="l-pair hidden">
+    <div class="l-card">
+      <div class="l-wordmark"><span class="l-dot"></span> CYBERDECK LEGACY</div>
+      <p id="l-pair-info" class="l-muted">Host info loading...</p>
+      <label class="l-label" for="l-pin">6-DIGIT PIN</label>
+      <input id="l-pin" class="l-input" type="text" maxlength="6" placeholder="000000" />
+      <label class="l-label" for="l-token">OR QR PAIR TOKEN</label>
+      <input id="l-token" class="l-input" type="text" placeholder="pair token" />
+      <div class="l-spacer"></div>
+      <button id="l-pair-btn" class="l-btn l-btn-accent l-btn-block" type="button">PAIR DEVICE</button>
+      <p id="l-pair-msg" class="l-muted"></p>
+    </div>
+  </div>
+
+  <div id="l-app" class="hidden">
+    <div class="l-topbar">
+      <table class="l-bar-table">
+        <tr>
+          <td class="l-bar-left"><span id="l-dot" class="l-dot"></span> <strong>CYBERDECK</strong> <span id="l-conn" class="l-tag">OFFLINE</span></td>
+          <td class="l-bar-right">
+            <button id="l-arm-btn" class="l-btn" type="button">LOCKED</button>
+            <button id="l-theme-btn" class="l-btn" type="button">DARK</button>
+            <button id="l-modern-btn" class="l-btn" type="button">MOD</button>
+          </td>
+        </tr>
+      </table>
+    </div>
+
+    <div class="l-container">
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">DOT-MATRIX CLOCK</div>
+            <canvas id="l-clock" width="260" height="72" class="l-canvas"></canvas>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">CPU LOAD <span id="l-cpu-val">0%</span></div>
+            <canvas id="l-cpu-spark" width="280" height="56" class="l-canvas"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-third">
+          <div class="l-card">
+            <div class="l-card-head">MEMORY</div>
+            <div id="l-mem-val" class="l-big">0%</div>
+            <div class="l-track"><div id="l-mem-bar" class="l-fill"></div></div>
+          </div>
+        </div>
+        <div class="l-col-third">
+          <div class="l-card">
+            <div class="l-card-head">DISK</div>
+            <div id="l-disk-val" class="l-big">0%</div>
+            <div class="l-track"><div id="l-disk-bar" class="l-fill"></div></div>
+          </div>
+        </div>
+        <div class="l-col-third">
+          <div class="l-card">
+            <div class="l-card-head">GPU</div>
+            <div id="l-gpu-val" class="l-big">0%</div>
+            <div class="l-track"><div id="l-gpu-bar" class="l-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">AGENT STATUS</div>
+            <div id="l-agent-state" class="l-big-sm">IDLE</div>
+            <div id="l-agent-msg" class="l-muted">Ready</div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">MEDIA &amp; MACRO</div>
+            <div id="l-media-title" class="l-muted">Stopped</div>
+            <div class="l-spacer"></div>
+            <button id="l-prev" class="l-btn" type="button">PREV</button>
+            <button id="l-play" class="l-btn l-btn-accent" type="button">PLAY</button>
+            <button id="l-next" class="l-btn" type="button">NEXT</button>
+            <button id="l-mute" class="l-btn" type="button">MUTE</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-full">
+          <div class="l-card">
+            <div class="l-card-head">MJPEG MIRROR</div>
+            <img id="l-mirror" class="l-mirror hidden" alt="mirror stream" />
+            <div id="l-mirror-idle" class="l-muted">Stream standby. Press START STREAM to begin MJPEG feed.</div>
+            <div class="l-spacer"></div>
+            <button id="l-mirror-btn" class="l-btn" type="button">START STREAM</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/legacy/legacy.js"></script>
+</body>
+</html>

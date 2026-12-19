@@ -37,13 +37,14 @@ func (p *Provider) connectLocked() error {
 		return fmt.Errorf("pulse connect: %w", err)
 	}
 	cookie := loadPulseCookie()
-	auth := &proto.Auth{Version: proto.Version(35), Cookie: cookie}
+	auth := &proto.Auth{Version: proto.Version(32), Cookie: cookie}
 	var authReply proto.AuthReply
 	if err := client.Request(auth, &authReply); err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("pulse auth: %w", err)
 	}
-	client.SetVersion(authReply.Version)
+	// Cap negotiated protocol version strictly at 32 to match jfreymuth/pulse/proto struct layouts.
+	client.SetVersion(authReply.Version.Min(proto.Version(32)))
 	props := proto.PropList{"application.name": proto.PropListString("cyberdeck")}
 	_ = client.Request(&proto.SetClientName{Props: props}, &proto.SetClientNameReply{})
 	p.client = client
