@@ -1,0 +1,121 @@
+package discovery
+
+import (
+	"net"
+	"strings"
+)
+
+var (
+	// Tailscale CGNAT range 100.64.0.0/10
+	_, tailscaleCGNAT, _ = net.ParseCIDR("100.64.0.0/10")
+	// Explicitly excluded sub-ranges inside CGNAT per Cyberdeck discovery invariant.
+	_, exclude1, _ = net.ParseCIDR("100.100.0.0/24")
+	_, exclude2, _ = net.ParseCIDR("100.100.100.0/24")
+	_, exclude3, _ = net.ParseCIDR("100.115.92.0/23")
+)
+
+var virtualIfPrefixes = []string{
+	"lo",
+	"docker",
+	"br-",
+	"veth",
+	"virbr",
+	"vmnet",
+	"vboxnet",
+	"wsl",
+	"vethernet",
+	"cni",
+	"flannel",
+	"kube",
+	"podman",
+	"wg",
+	"tun",
+	"tap",
+}
+
+// NetworkInfo summarizes detected physical LAN and passive Tailscale endpoints.
+type NetworkInfo struct {
+	LANIPs       []net.IP
+	LANIfaces    []net.Interface
+	TailscaleIPs []net.IP
+}
+
+// IsTailscaleIP reports whether ip falls inside 100.64.0.0/10 while explicitly excluding
+// 100.100.0.0/24, 100.100.100.0/24, and 100.115.92.0/23.
+func IsTailscaleIP(ip net.IP) bool {
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return false
+	}
+	if !tailscaleCGNAT.Contains(ip4) {
+		return false
+	}
+	if exclude1.Contains(ip4) || exclude2.Contains(ip4) || exclude3.Contains(ip4) {
+		return false
+	}
+	return true
+}
+
+// IsExcludedInterface reports whether an interface name belongs to loopback, Docker, WSL, or virtual NICs.
+func IsExcludedInterface(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, p := range virtualIfPrefixes {
+		if low == p || strings.HasPrefix(low, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// DetectNetworks inspects host interfaces to separate physical LAN interfaces from passive Tailscale IPs.
+func DetectNetworks() NetworkInfo {
+	var info NetworkInfo
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return info
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		nameLow := strings.ToLower(iface.Name)
+		isTSName := strings.Contains(nameLow, "tailscale")
+		excluded := IsExcludedInterface(iface.Name)
+		hasLAN := false
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil {
+				continue
+			}
+			if IsTailscaleIP(ip4) {
+				info.TailscaleIPs = append(info.TailscaleIPs, ip4)
+				continue
+			}
+			if excluded || isTSName {
+				continue
+			}
+			info.LANIPs = append(info.LANIPs, ip4)
+			hasLAN = true
+		}
+		if hasLAN && iface.Flags&net.FlagMulticast != 0 {
+			info.LANIfaces = append(info.LANIfaces, iface)
+		}
+	}
+	return info
+}
+
+// AllAdvertisedIPs returns combined LAN + Tailscale IPs suitable for TLS SANs and QR payloads.
+func (n NetworkInfo) AllAdvertisedIPs() []net.IP {
+	out := make([]net.IP, 0, len(n.LANIPs)+len(n.TailscaleIPs))
+	out = append(out, n.LANIPs...)
+	out = append(out, n.TailscaleIPs...)
+	return out
+}

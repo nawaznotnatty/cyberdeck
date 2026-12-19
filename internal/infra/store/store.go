@@ -1,0 +1,794 @@
+package store
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/cyberdeck-app/cyberdeck/internal/infra/security"
+)
+
+// ExportBundle is the portable JSON format used for backups and export/import.
+type ExportBundle struct {
+	Version    int                   `json:"version"`
+	ExportedAt time.Time             `json:"exportedAt"`
+	Deck       domain.Deck           `json:"deck"`
+	Devices    []domain.PairedDevice `json:"devices"`
+	Notes      []domain.NoteEntry    `json:"notes"`
+}
+
+// Store persists deck configuration, paired devices, and notes atomically with rolling backups.
+type Store struct {
+	mu           sync.RWMutex
+	dir          string
+	backupDir    string
+	maxBackups   int
+	deck         domain.Deck
+	devices      map[string]domain.PairedDevice
+	notes        []domain.NoteEntry
+	onDeckUpdate func(domain.Deck)
+}
+
+// New opens or initializes stateDir with a zero-config default deck on first boot.
+func New(stateDir string, maxBackups int) (*Store, error) {
+	if maxBackups <= 0 {
+		maxBackups = 10
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state dir: %w", err)
+	}
+	backupDir := filepath.Join(stateDir, "backups")
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create backup dir: %w", err)
+	}
+	s := &Store{
+		dir:        stateDir,
+		backupDir:  backupDir,
+		maxBackups: maxBackups,
+		devices:    make(map[string]domain.PairedDevice),
+	}
+	if err := s.loadDeck(); err != nil {
+		return nil, err
+	}
+	if err := s.loadDevices(); err != nil {
+		return nil, err
+	}
+	if err := s.loadNotes(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// SetDeckUpdateHook registers a listener invoked after atomic deck persistence succeeds.
+func (s *Store) SetDeckUpdateHook(fn func(domain.Deck)) {
+	s.mu.Lock()
+	s.onDeckUpdate = fn
+	s.mu.Unlock()
+}
+
+// Dir returns the store root directory.
+func (s *Store) Dir() string {
+	return s.dir
+}
+
+// GetDeck returns a deep copy of the cached authoritative deck.
+func (s *Store) GetDeck() domain.Deck {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return cloneDeck(s.deck)
+}
+
+// SaveDeck executes: validate -> write temp file -> fsync -> atomic rename -> update cache -> publish delta.
+func (s *Store) SaveDeck(deck domain.Deck) error {
+	if err := deck.Validate(); err != nil {
+		return fmt.Errorf("validate deck: %w", err)
+	}
+	deck.UpdatedAt = time.Now().UTC()
+	if deck.Version <= 0 {
+		deck.Version = 1
+	}
+	raw, err := json.MarshalIndent(deck, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal deck: %w", err)
+	}
+	path := filepath.Join(s.dir, "deck.json")
+	if err := WriteFileAtomic(path, raw, 0o600); err != nil {
+		return fmt.Errorf("persist deck: %w", err)
+	}
+	s.mu.Lock()
+	s.deck = cloneDeck(deck)
+	hook := s.onDeckUpdate
+	s.mu.Unlock()
+	if hook != nil {
+		hook(cloneDeck(deck))
+	}
+	return nil
+}
+
+// ListDevices returns all paired devices (public view without credential hashes).
+func (s *Store) ListDevices() []domain.PublicDevice {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.PublicDevice, 0, len(s.devices))
+	for _, d := range s.devices {
+		out = append(out, d.Public())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].PairedAt.Before(out[j].PairedAt)
+	})
+	return out
+}
+
+// DeviceCount returns the count of non-revoked paired devices.
+func (s *Store) DeviceCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n := 0
+	for _, d := range s.devices {
+		if !d.Revoked {
+			n++
+		}
+	}
+	return n
+}
+
+// UpsertDevice validates and atomically persists a paired device record.
+func (s *Store) UpsertDevice(dev domain.PairedDevice) error {
+	if strings.TrimSpace(dev.ID) == "" {
+		return errors.New("device id is required")
+	}
+	scopes, err := domain.NormalizeScopes(dev.Scopes)
+	if err != nil {
+		return err
+	}
+	dev.Scopes = scopes
+
+	s.mu.Lock()
+	snapshot := make(map[string]domain.PairedDevice, len(s.devices)+1)
+	for k, v := range s.devices {
+		snapshot[k] = v
+	}
+	snapshot[dev.ID] = dev
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.devices = snapshot
+	s.mu.Unlock()
+	return nil
+}
+
+// GetDevice fetches a device record by ID.
+func (s *Store) GetDevice(id string) (domain.PairedDevice, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d, ok := s.devices[id]
+	return d, ok
+}
+
+// AuthenticateCredential finds a non-revoked device matching rawToken in constant time.
+func (s *Store) AuthenticateCredential(rawToken string) (domain.PairedDevice, bool) {
+	if rawToken == "" {
+		return domain.PairedDevice{}, false
+	}
+	want := security.HashToken(rawToken)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var matched domain.PairedDevice
+	found := false
+	for _, d := range s.devices {
+		if d.Revoked || d.CredentialHash == "" {
+			continue
+		}
+		if subtle.ConstantTimeCompare([]byte(want), []byte(d.CredentialHash)) == 1 {
+			matched = d
+			found = true
+		}
+	}
+	return matched, found
+}
+
+// UpdateDeviceScopes replaces scopes for an existing device atomically.
+func (s *Store) UpdateDeviceScopes(id string, scopes []domain.Scope) (domain.PublicDevice, error) {
+	norm, err := domain.NormalizeScopes(scopes)
+	if err != nil {
+		return domain.PublicDevice{}, err
+	}
+	s.mu.Lock()
+	dev, ok := s.devices[id]
+	if !ok {
+		s.mu.Unlock()
+		return domain.PublicDevice{}, errors.New("device not found")
+	}
+	dev.Scopes = norm
+	snapshot := make(map[string]domain.PairedDevice, len(s.devices))
+	for k, v := range s.devices {
+		snapshot[k] = v
+	}
+	snapshot[id] = dev
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		s.mu.Unlock()
+		return domain.PublicDevice{}, err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
+		s.mu.Unlock()
+		return domain.PublicDevice{}, err
+	}
+	s.devices = snapshot
+	s.mu.Unlock()
+	return dev.Public(), nil
+}
+
+// RevokeDevice marks a device revoked and persists atomically.
+func (s *Store) RevokeDevice(id string) error {
+	s.mu.Lock()
+	dev, ok := s.devices[id]
+	if !ok {
+		s.mu.Unlock()
+		return errors.New("device not found")
+	}
+	dev.Revoked = true
+	dev.CredentialHash = ""
+	snapshot := make(map[string]domain.PairedDevice, len(s.devices))
+	for k, v := range s.devices {
+		snapshot[k] = v
+	}
+	snapshot[id] = dev
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.devices = snapshot
+	s.mu.Unlock()
+	return nil
+}
+
+// ListNotes returns quick Markdown notes newest first.
+func (s *Store) ListNotes() []domain.NoteEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]domain.NoteEntry, len(s.notes))
+	copy(out, s.notes)
+	return out
+}
+
+// AddNote appends a bounded note entry atomically.
+func (s *Store) AddNote(text string) (domain.NoteEntry, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return domain.NoteEntry{}, errors.New("note text is empty")
+	}
+	if len(text) > 4096 {
+		text = text[:4096]
+	}
+	id, err := security.RandomHex(6)
+	if err != nil {
+		return domain.NoteEntry{}, err
+	}
+	entry := domain.NoteEntry{ID: id, Text: text, CreatedAt: time.Now().UTC()}
+	s.mu.Lock()
+	next := append([]domain.NoteEntry{entry}, s.notes...)
+	if len(next) > 200 {
+		next = next[:200]
+	}
+	raw, err := json.MarshalIndent(next, "", "  ")
+	if err != nil {
+		s.mu.Unlock()
+		return domain.NoteEntry{}, err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "notes.json"), raw, 0o600); err != nil {
+		s.mu.Unlock()
+		return domain.NoteEntry{}, err
+	}
+	s.notes = next
+	s.mu.Unlock()
+	return entry, nil
+}
+
+// Export serializes deck, devices, and notes as a portable backup bundle.
+func (s *Store) Export() ([]byte, error) {
+	s.mu.RLock()
+	bundle := ExportBundle{
+		Version:    1,
+		ExportedAt: time.Now().UTC(),
+		Deck:       cloneDeck(s.deck),
+		Notes:      append([]domain.NoteEntry(nil), s.notes...),
+	}
+	for _, d := range s.devices {
+		bundle.Devices = append(bundle.Devices, d)
+	}
+	s.mu.RUnlock()
+	return json.MarshalIndent(bundle, "", "  ")
+}
+
+// Import validates and restores a bundle atomically.
+func (s *Store) Import(data []byte) error {
+	var bundle ExportBundle
+	if err := json.Unmarshal(data, &bundle); err != nil {
+		return fmt.Errorf("decode backup bundle: %w", err)
+	}
+	if err := bundle.Deck.Validate(); err != nil {
+		return fmt.Errorf("invalid deck in bundle: %w", err)
+	}
+	if err := s.SaveDeck(bundle.Deck); err != nil {
+		return err
+	}
+	devMap := make(map[string]domain.PairedDevice, len(bundle.Devices))
+	for _, d := range bundle.Devices {
+		if d.ID != "" {
+			if norm, err := domain.NormalizeScopes(d.Scopes); err == nil {
+				d.Scopes = norm
+				devMap[d.ID] = d
+			}
+		}
+	}
+	rawDevs, err := json.MarshalIndent(devMap, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
+		return err
+	}
+	rawNotes, err := json.MarshalIndent(bundle.Notes, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "notes.json"), rawNotes, 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.devices = devMap
+	s.notes = append([]domain.NoteEntry(nil), bundle.Notes...)
+	s.mu.Unlock()
+	return nil
+}
+
+// CreateBackup writes a timestamped snapshot and prunes backups exceeding maxBackups.
+func (s *Store) CreateBackup() (BackupInfo, error) {
+	data, err := s.Export()
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	name := fmt.Sprintf("backup-%s.json", time.Now().UTC().Format("20060102T150405.000Z"))
+	path := filepath.Join(s.backupDir, name)
+	if err := WriteFileAtomic(path, data, 0o600); err != nil {
+		return BackupInfo{}, err
+	}
+	s.pruneBackups()
+	info, err := os.Stat(path)
+	if err != nil {
+		return BackupInfo{}, err
+	}
+	return BackupInfo{Name: name, Size: info.Size(), CreatedAt: info.ModTime().UTC()}, nil
+}
+
+// ListBackups lists retained rolling backups newest first.
+func (s *Store) ListBackups() ([]BackupInfo, error) {
+	entries, err := os.ReadDir(s.backupDir)
+	if err != nil {
+		return nil, err
+	}
+	var out []BackupInfo
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		out = append(out, BackupInfo{Name: e.Name(), Size: info.Size(), CreatedAt: info.ModTime().UTC()})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name > out[j].Name
+	})
+	return out, nil
+}
+
+// RestoreBackup restores a named backup safely preventing path traversal.
+func (s *Store) RestoreBackup(name string) error {
+	clean := filepath.Base(name)
+	if clean != name || !strings.HasSuffix(clean, ".json") {
+		return errors.New("invalid backup name")
+	}
+	path := filepath.Join(s.backupDir, clean)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return s.Import(data)
+}
+
+func (s *Store) pruneBackups() {
+	list, err := s.ListBackups()
+	if err != nil || len(list) <= s.maxBackups {
+		return
+	}
+	for _, old := range list[s.maxBackups:] {
+		_ = os.Remove(filepath.Join(s.backupDir, old.Name))
+	}
+}
+
+func (s *Store) loadDeck() error {
+	path := filepath.Join(s.dir, "deck.json")
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		def := DefaultDeck()
+		return s.SaveDeck(def)
+	}
+	if err != nil {
+		return err
+	}
+	var deck domain.Deck
+	if err := json.Unmarshal(raw, &deck); err != nil {
+		return fmt.Errorf("parse deck.json: %w", err)
+	}
+	if err := deck.Validate(); err != nil {
+		return fmt.Errorf("invalid deck.json: %w", err)
+	}
+	s.deck = deck
+	return nil
+}
+
+func (s *Store) loadDevices() error {
+	path := filepath.Join(s.dir, "devices.json")
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m := make(map[string]domain.PairedDevice)
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return fmt.Errorf("parse devices.json: %w", err)
+	}
+	s.devices = m
+	return nil
+}
+
+func (s *Store) loadNotes() error {
+	path := filepath.Join(s.dir, "notes.json")
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var notes []domain.NoteEntry
+	if err := json.Unmarshal(raw, &notes); err != nil {
+		return fmt.Errorf("parse notes.json: %w", err)
+	}
+	s.notes = notes
+	return nil
+}
+
+// WriteFileAtomic persists data safely using temp file -> fsync -> atomic rename.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".cyberdeck-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	// Best-effort directory fsync for crash durability on Unix.
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	keep = true
+	return nil
+}
+
+func cloneDeck(d domain.Deck) domain.Deck {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return d
+	}
+	var cp domain.Deck
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		return d
+	}
+	return cp
+}
+
+// DefaultDeck creates a clean zero-config industrial monochrome deck on first boot.
+func DefaultDeck() domain.Deck {
+	return domain.Deck{
+		Version:      1,
+		Name:         "Cyberdeck Primary",
+		Theme:        "dark",
+		ClockMode:    "dotmatrix",
+		Columns:      6,
+		Rows:         4,
+		ActivePageID: "overview",
+		StickyWidgets: []domain.MultiSpanWidget{
+			{
+				ID:      "sticky-clock",
+				Type:    "clock",
+				Title:   "CLOCK",
+				Col:     0,
+				Row:     0,
+				ColSpan: 2,
+				RowSpan: 1,
+				Sticky:  true,
+				Scope:   domain.ScopeHUDView,
+				Config:  map[string]any{"format": "24h", "mode": "dotmatrix"},
+			},
+		},
+		Expressions: []domain.ExpressionVar{
+			{Name: "cpu_high", Expression: "telemetry.cpu >= 80"},
+			{Name: "mem_label", Expression: "round(telemetry.mem, 0) + '%'"},
+		},
+		AllowlistedMCP: []string{"media_play_pause", "mute_toggle", "lock_note"},
+		Macros: []domain.MacroDef{
+			{ID: "media_play_pause", Label: "PLAY / PAUSE", Command: "internal:media:PlayPause"},
+			{ID: "mute_toggle", Label: "MUTE AUDIO", Command: "internal:audio:ToggleMute"},
+			{ID: "lock_note", Label: "STATUS PING", Command: "internal:note:Ping from deck"},
+		},
+		Collections: []domain.TriggerCollection{
+			{
+				ID:      "system-alerts",
+				Name:    "System Alerts",
+				Enabled: true,
+				Triggers: []domain.Trigger{
+					{
+						ID:        "high-cpu-badge",
+						Name:      "High CPU Alert",
+						Enabled:   true,
+						Event:     "on_metric_threshold",
+						Condition: "telemetry.cpu >= 90",
+						MaxLoops:  1,
+						Actions: []domain.TriggerStep{
+							{Kind: "set_tile", Target: "agent-1", Value: map[string]any{"state": "blocked", "message": "CPU >= 90%", "badge": "THERM"}},
+						},
+					},
+				},
+			},
+		},
+		Pages: []domain.Page{
+			{
+				ID:      "overview",
+				Title:   "HUD",
+				Columns: 6,
+				Rows:    4,
+				Widgets: []domain.MultiSpanWidget{
+					{
+						ID:      "cpu-spark",
+						Type:    "sparkline",
+						Title:   "CPU LOAD",
+						Col:     2,
+						Row:     0,
+						ColSpan: 2,
+						RowSpan: 1,
+						Scope:   domain.ScopeTelemetryRead,
+						Config:  map[string]any{"metric": "cpu", "unit": "%", "maxPoints": 60},
+						Feedbacks: []domain.Feedback{
+							{ID: "fb-cpu-hot", Kind: "boolean", Metric: "cpu", Expression: "telemetry.cpu >= 80", TrueStyle: "alert", FalseStyle: "ok"},
+						},
+					},
+					{
+						ID:      "mem-gauge",
+						Type:    "gauge",
+						Title:   "MEMORY",
+						Col:     4,
+						Row:     0,
+						ColSpan: 1,
+						RowSpan: 1,
+						Scope:   domain.ScopeTelemetryRead,
+						Config:  map[string]any{"metric": "mem", "unit": "%"},
+					},
+					{
+						ID:      "disk-gauge",
+						Type:    "gauge",
+						Title:   "DISK",
+						Col:     5,
+						Row:     0,
+						ColSpan: 1,
+						RowSpan: 1,
+						Scope:   domain.ScopeTelemetryRead,
+						Config:  map[string]any{"metric": "disk", "unit": "%"},
+					},
+					{
+						ID:      "agent-1",
+						Type:    "agent_status",
+						Title:   "AGENT DECK",
+						Col:     0,
+						Row:     1,
+						ColSpan: 2,
+						RowSpan: 1,
+						Scope:   domain.ScopeHUDView,
+						Config:  map[string]any{"state": "idle", "message": "Ready for MCP updates"},
+					},
+					{
+						ID:      "media-1",
+						Type:    "media",
+						Title:   "MEDIA",
+						Col:     2,
+						Row:     1,
+						ColSpan: 2,
+						RowSpan: 1,
+						Scope:   domain.ScopeHUDView,
+					},
+					{
+						ID:      "vol-fader",
+						Type:    "fader",
+						Title:   "MASTER VOL",
+						Col:     4,
+						Row:     1,
+						ColSpan: 2,
+						RowSpan: 1,
+						Scope:   domain.ScopeAudioWrite,
+						Action:  &domain.WidgetAction{Kind: "audio", Target: "master"},
+					},
+					{
+						ID:      "btn-play",
+						Type:    "button",
+						Title:   "PLAY / PAUSE",
+						Col:     0,
+						Row:     2,
+						ColSpan: 1,
+						RowSpan: 1,
+						Scope:   domain.ScopeMacrosExec,
+						Action:  &domain.WidgetAction{Kind: "macro", Target: "media_play_pause"},
+					},
+					{
+						ID:      "btn-mute",
+						Type:    "toggle",
+						Title:   "MUTE",
+						Col:     1,
+						Row:     2,
+						ColSpan: 1,
+						RowSpan: 1,
+						Scope:   domain.ScopeAudioWrite,
+						Action:  &domain.WidgetAction{Kind: "macro", Target: "mute_toggle"},
+					},
+					{
+						ID:      "feed-1",
+						Type:    "feed",
+						Title:   "FEEDS / RADAR",
+						Col:     2,
+						Row:     2,
+						ColSpan: 2,
+						RowSpan: 2,
+						Scope:   domain.ScopeTelemetryRead,
+					},
+					{
+						ID:      "notes-1",
+						Type:    "notes",
+						Title:   "INBOX NOTES",
+						Col:     4,
+						Row:     2,
+						ColSpan: 2,
+						RowSpan: 2,
+						Scope:   domain.ScopeHUDView,
+					},
+					{
+						ID:      "gpu-gauge",
+						Type:    "gauge",
+						Title:   "GPU",
+						Col:     0,
+						Row:     3,
+						ColSpan: 1,
+						RowSpan: 1,
+						Scope:   domain.ScopeTelemetryRead,
+						Config:  map[string]any{"metric": "gpu", "unit": "%"},
+					},
+					{
+						ID:      "files-1",
+						Type:    "files",
+						Title:   "FILE DROP",
+						Col:     1,
+						Row:     3,
+						ColSpan: 1,
+						RowSpan: 1,
+						Scope:   domain.ScopeHUDView,
+					},
+				},
+			},
+			{
+				ID:      "control",
+				Title:   "CTRL",
+				Columns: 6,
+				Rows:    4,
+				Widgets: []domain.MultiSpanWidget{
+					{
+						ID:      "mixer-1",
+						Type:    "mixer",
+						Title:   "APP MIXER",
+						Col:     2,
+						Row:     0,
+						ColSpan: 4,
+						RowSpan: 2,
+						Scope:   domain.ScopeAudioWrite,
+					},
+					{
+						ID:      "touchpad-1",
+						Type:    "touchpad",
+						Title:   "TOUCHPAD",
+						Col:     0,
+						Row:     1,
+						ColSpan: 2,
+						RowSpan: 3,
+						Scope:   domain.ScopeInputPointer,
+					},
+					{
+						ID:      "mirror-1",
+						Type:    "mirror",
+						Title:   "MIRROR",
+						Col:     2,
+						Row:     2,
+						ColSpan: 4,
+						RowSpan: 2,
+						Scope:   domain.ScopeMirrorView,
+					},
+				},
+			},
+			{
+				ID:      "ops",
+				Title:   "OPS",
+				Columns: 6,
+				Rows:    4,
+				Widgets: []domain.MultiSpanWidget{
+					{
+						ID:      "pty-1",
+						Type:    "terminal",
+						Title:   "HOST SHELL (ARMED)",
+						Col:     0,
+						Row:     1,
+						ColSpan: 6,
+						RowSpan: 3,
+						Scope:   domain.ScopeTerminalPTY,
+					},
+				},
+			},
+		},
+	}
+}

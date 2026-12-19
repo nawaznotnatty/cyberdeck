@@ -1,0 +1,233 @@
+package transport
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+)
+
+// Envelope is the canonical wire message across WebSocket, SSE, and XHR polling.
+type Envelope struct {
+	Type    string `json:"type"`
+	ID      string `json:"id,omitempty"`
+	TS      int64  `json:"ts"`
+	Seq     uint64 `json:"seq,omitempty"`
+	Payload any    `json:"payload,omitempty"`
+}
+
+// ClientSession represents a single connected remote device stream (WS or SSE).
+type ClientSession struct {
+	ID            string
+	DeviceID      string
+	Scopes        []domain.Scope
+	Transport     string // ws | sse
+	send          chan Envelope
+	cancel        context.CancelFunc
+	requiredScope domain.Scope
+}
+
+func (c *ClientSession) hasScope(s domain.Scope) bool {
+	if s == "" {
+		return true
+	}
+	return slices.Contains(c.Scopes, s)
+}
+
+// Hub multiplexes events to WebSocket, SSE, and XHR polling clients with bounded history.
+type Hub struct {
+	mu           sync.RWMutex
+	seq          uint64
+	history      []Envelope
+	historyCap   int
+	clients      map[string]*ClientSession
+	notifyCh     chan struct{}
+	sessionCount atomic.Int64
+	onConnect    func(deviceID string)
+	onDisconnect func(deviceID string)
+}
+
+// NewHub creates a new transport hub with bounded XHR polling history.
+func NewHub(historyCap int) *Hub {
+	if historyCap <= 0 {
+		historyCap = 256
+	}
+	return &Hub{
+		historyCap: historyCap,
+		history:    make([]Envelope, 0, historyCap),
+		clients:    make(map[string]*ClientSession),
+		notifyCh:   make(chan struct{}),
+	}
+}
+
+// SetLifecycleHooks registers callbacks fired on remote client connect/disconnect.
+func (h *Hub) SetLifecycleHooks(onConnect, onDisconnect func(deviceID string)) {
+	h.mu.Lock()
+	h.onConnect = onConnect
+	h.onDisconnect = onDisconnect
+	h.mu.Unlock()
+}
+
+// Register adds a client session and returns it with a buffered outbound channel.
+func (h *Hub) Register(id, deviceID, transport string, scopes []domain.Scope, cancel context.CancelFunc) *ClientSession {
+	sess := &ClientSession{
+		ID:        id,
+		DeviceID:  deviceID,
+		Scopes:    append([]domain.Scope(nil), scopes...),
+		Transport: transport,
+		send:      make(chan Envelope, 64),
+		cancel:    cancel,
+	}
+	h.mu.Lock()
+	h.clients[id] = sess
+	h.sessionCount.Add(1)
+	cb := h.onConnect
+	h.mu.Unlock()
+	if cb != nil {
+		cb(deviceID)
+	}
+	return sess
+}
+
+// Unregister removes a client session and closes its outbound channel.
+func (h *Hub) Unregister(id string) {
+	h.mu.Lock()
+	sess, ok := h.clients[id]
+	if ok {
+		delete(h.clients, id)
+		h.sessionCount.Add(-1)
+		close(sess.send)
+	}
+	cb := h.onDisconnect
+	h.mu.Unlock()
+	if ok && cb != nil {
+		cb(sess.DeviceID)
+	}
+}
+
+// DisconnectDevice forcefully terminates all active sessions belonging to deviceID (e.g., on revoke).
+func (h *Hub) DisconnectDevice(deviceID string) {
+	h.mu.RLock()
+	var cancels []context.CancelFunc
+	for _, s := range h.clients {
+		if s.DeviceID == deviceID && s.cancel != nil {
+			cancels = append(cancels, s.cancel)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range cancels {
+		c()
+	}
+}
+
+// UpdateDeviceScopes updates cached scopes for active sessions belonging to deviceID.
+func (h *Hub) UpdateDeviceScopes(deviceID string, scopes []domain.Scope) {
+	h.mu.Lock()
+	for _, s := range h.clients {
+		if s.DeviceID == deviceID {
+			s.Scopes = append([]domain.Scope(nil), scopes...)
+		}
+	}
+	h.mu.Unlock()
+}
+
+// ActiveSessions returns snapshot metadata about connected sessions.
+func (h *Hub) ActiveSessions() []map[string]any {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]map[string]any, 0, len(h.clients))
+	for _, s := range h.clients {
+		out = append(out, map[string]any{
+			"id":        s.ID,
+			"deviceId":  s.DeviceID,
+			"transport": s.Transport,
+			"scopes":    s.Scopes,
+		})
+	}
+	return out
+}
+
+// Count returns the number of active streaming sessions.
+func (h *Hub) Count() int64 {
+	return h.sessionCount.Load()
+}
+
+// Publish records env into history and fans it out non-blockingly to authorized clients.
+func (h *Hub) Publish(env Envelope, requiredScope domain.Scope) Envelope {
+	if env.TS == 0 {
+		env.TS = time.Now().UnixMilli()
+	}
+	h.mu.Lock()
+	h.seq++
+	env.Seq = h.seq
+	if len(h.history) >= h.historyCap {
+		copy(h.history, h.history[1:])
+		h.history[len(h.history)-1] = env
+	} else {
+		h.history = append(h.history, env)
+	}
+	for _, s := range h.clients {
+		if !s.hasScope(requiredScope) {
+			continue
+		}
+		select {
+		case s.send <- env:
+		default:
+			// Drop slow-client frame rather than blocking hub.
+		}
+	}
+	close(h.notifyCh)
+	h.notifyCh = make(chan struct{})
+	h.mu.Unlock()
+	return env
+}
+
+// PollSince returns events with Seq > since, waiting up to timeout if none are immediately available.
+func (h *Hub) PollSince(ctx context.Context, since uint64, scopes []domain.Scope, timeout time.Duration) (uint64, []Envelope) {
+	if timeout < 0 {
+		timeout = 0
+	}
+	if timeout > 25*time.Second {
+		timeout = 25 * time.Second
+	}
+	filter := func() (uint64, []Envelope, chan struct{}) {
+		h.mu.RLock()
+		defer h.mu.RUnlock()
+		var out []Envelope
+		for _, e := range h.history {
+			if e.Seq > since {
+				if e.Type == "telemetry.snapshot" && !slices.Contains(scopes, domain.ScopeTelemetryRead) {
+					continue
+				}
+				out = append(out, e)
+			}
+		}
+		return h.seq, out, h.notifyCh
+	}
+	seq, events, ch := filter()
+	if len(events) > 0 || timeout == 0 {
+		return seq, events
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return seq, nil
+	case <-timer.C:
+		seq, events, _ = filter()
+		return seq, events
+	case <-ch:
+		seq, events, _ = filter()
+		return seq, events
+	}
+}
+
+// MarshalEnvelope serializes env to JSON.
+func MarshalEnvelope(env Envelope) []byte {
+	b, _ := json.Marshal(env)
+	return b
+}

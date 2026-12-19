@@ -1,0 +1,153 @@
+package store
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+)
+
+func TestAtomicStoreAndBackups(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := New(dir, 2)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+	hookFired := false
+	st.SetDeckUpdateHook(func(d domain.Deck) {
+		hookFired = true
+	})
+
+	deck := st.GetDeck()
+	if err := deck.Validate(); err != nil {
+		t.Fatalf("default deck invalid: %v", err)
+	}
+	deck.Name = "Renamed Deck"
+	if err := st.SaveDeck(deck); err != nil {
+		t.Fatalf("SaveDeck: %v", err)
+	}
+	if !hookFired {
+		t.Fatal("expected deck update hook to fire")
+	}
+
+	// Ensure zero leftover temp files.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".cyberdeck-tmp-") {
+			t.Fatalf("leftover temp file found: %s", e.Name())
+		}
+	}
+
+	// Invalid deck must be rejected without corrupting state.
+	bad := deck
+	bad.Columns = 99
+	if err := st.SaveDeck(bad); err == nil {
+		t.Fatal("expected invalid deck to fail validation")
+	}
+	if got := st.GetDeck().Name; got != "Renamed Deck" {
+		t.Fatalf("state corrupted after failed save: got %q", got)
+	}
+
+	// Create 3 backups with maxBackups=2 and verify pruning.
+	var last string
+	for i := 0; i < 3; i++ {
+		info, err := st.CreateBackup()
+		if err != nil {
+			t.Fatalf("CreateBackup #%d: %v", i, err)
+		}
+		last = info.Name
+		time.Sleep(2 * time.Millisecond)
+	}
+	list, err := st.ListBackups()
+	if err != nil {
+		t.Fatalf("ListBackups: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 pruned backups, got %d", len(list))
+	}
+
+	// Path traversal restore must fail.
+	if err := st.RestoreBackup("../deck.json"); err == nil {
+		t.Fatal("expected path traversal restore to fail")
+	}
+
+	// Mutate then restore.
+	deck.Name = "Changed Again"
+	_ = st.SaveDeck(deck)
+	if err := st.RestoreBackup(last); err != nil {
+		t.Fatalf("RestoreBackup: %v", err)
+	}
+	if got := st.GetDeck().Name; got != "Renamed Deck" {
+		t.Fatalf("expected restored deck name, got %q", got)
+	}
+}
+
+func TestSecretEscrow(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	esc, key1, gen, err := OpenSecretEscrow(dir)
+	if err != nil || !gen || key1 == "" {
+		t.Fatalf("OpenSecretEscrow: gen=%v err=%v", gen, err)
+	}
+	if err := esc.Save(map[string]string{"ha_token": "secret-val"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "secrets.enc.json"))
+	if err != nil {
+		t.Fatalf("read encrypted file: %v", err)
+	}
+	if strings.Contains(string(raw), "secret-val") {
+		t.Fatal("plaintext secret leaked in secrets.enc.json")
+	}
+	key2, err := esc.Rotate()
+	if err != nil || key2 == key1 {
+		t.Fatalf("Rotate failed: err=%v", err)
+	}
+	loaded, err := esc.Load()
+	if err != nil || loaded["ha_token"] != "secret-val" {
+		t.Fatalf("Load after rotate failed: loaded=%v err=%v", loaded, err)
+	}
+}
+
+func TestMetricStoreSQLiteWAL(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ms, err := OpenMetricStore(dir, 3)
+	if err != nil {
+		t.Fatalf("OpenMetricStore: %v", err)
+	}
+	defer ms.Close()
+
+	base := time.Now().UTC().Add(-10 * time.Second)
+	for i := 0; i < 5; i++ {
+		if err := ms.Record(context.Background(), domain.TelemetrySnapshot{
+			Timestamp:  base.Add(time.Duration(i) * time.Second),
+			CPUPercent: float64(10 + i*10),
+			MemPercent: 50,
+		}); err != nil {
+			t.Fatalf("Record #%d: %v", i, err)
+		}
+	}
+	ring := ms.Recent(10)
+	if len(ring) != 3 {
+		t.Fatalf("expected ring buffer capped at 3, got %d", len(ring))
+	}
+	if ring[0].CPUPercent != 30 || ring[2].CPUPercent != 50 {
+		t.Fatalf("unexpected ring contents: %+v", ring)
+	}
+	hist, err := ms.QueryHistory(context.Background(), base.Add(-time.Minute), 10)
+	if err != nil {
+		t.Fatalf("QueryHistory: %v", err)
+	}
+	if len(hist) != 5 {
+		t.Fatalf("expected 5 sqlite rows, got %d", len(hist))
+	}
+}
