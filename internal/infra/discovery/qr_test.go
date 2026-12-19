@@ -53,10 +53,10 @@ func TestGeneratePairingQRASCII(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimRight(ascii, "\n"), "\n")
-	if len(lines) < 20 {
+	if len(lines) < 16 {
 		t.Fatalf("expected a multi-line QR code, got %d lines", len(lines))
 	}
-	if !strings.Contains(ascii, "█") {
+	if !strings.ContainsAny(ascii, "█▀▄") {
 		t.Fatal("expected block characters in the ASCII QR code")
 	}
 }

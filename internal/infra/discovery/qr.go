@@ -35,5 +35,5 @@ func GeneratePairingQRASCII(endpointURL, hostID, fingerprint string) (string, er
 	if err != nil {
 		return "", fmt.Errorf("discovery: build pairing QR: %w", err)
 	}
-	return code.ToString(false), nil
+	return code.ToSmallString(false), nil
 }

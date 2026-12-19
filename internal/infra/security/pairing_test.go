@@ -1,8 +1,11 @@
 package security
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"os"
@@ -340,12 +343,61 @@ func TestIdentityLoadCreate(t *testing.T) {
 		t.Errorf("host.key perm = %o, want 0600", perm)
 	}
 
+	tlsKeyPath := filepath.Join(dir, tlsKeyFileName)
+	tlsInfo, err := os.Stat(tlsKeyPath)
+	if err != nil {
+		t.Fatalf("stat tls.key: %v", err)
+	}
+	if perm := tlsInfo.Mode().Perm(); perm != 0o600 {
+		t.Errorf("tls.key perm = %o, want 0600", perm)
+	}
+
 	cert := id1.TLSCertificate()
 	if len(cert.Certificate) != 1 {
 		t.Fatalf("cert certificates len = %d, want 1", len(cert.Certificate))
 	}
-	if _, ok := cert.PrivateKey.(ed25519.PrivateKey); !ok {
-		t.Fatalf("cert PrivateKey is %T, want ed25519.PrivateKey", cert.PrivateKey)
+	if _, ok := cert.PrivateKey.(*ecdsa.PrivateKey); !ok {
+		t.Fatalf("cert PrivateKey is %T, want *ecdsa.PrivateKey (browser-compatible TLS)", cert.PrivateKey)
+	}
+	parsedCert, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	if parsedCert.SignatureAlgorithm != x509.ECDSAWithSHA256 {
+		t.Fatalf("cert SignatureAlgorithm = %v, want ECDSAWithSHA256", parsedCert.SignatureAlgorithm)
+	}
+
+	// Verify real TLS 1.3/1.2 handshake succeeds with browser-compatible cert.
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	defer ln.Close()
+
+	done := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer conn.Close()
+		done <- conn.(*tls.Conn).Handshake()
+	}()
+
+	clientConn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS12,
+	})
+	if err != nil {
+		t.Fatalf("tls.Dial: %v", err)
+	}
+	clientConn.Close()
+	if srvErr := <-done; srvErr != nil {
+		t.Fatalf("server TLS handshake failed: %v", srvErr)
 	}
 
 	if len(id1.Fingerprint()) != 64 {
