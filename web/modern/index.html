@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>CYBERDECK // NOTHING OS</title>
+  <title>CYBERDECK</title>
+  <link rel="icon" type="image/svg+xml" href="/app/favicon.svg" />
   <link rel="stylesheet" href="/app/styles.css" />
 </head>
 <body>
@@ -58,7 +59,10 @@
       <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
       <div class="topbar-right">
         <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
-        <button id="btn-theme" class="btn btn-pill" type="button" aria-label="Cycle theme">DARK</button>
+        <div class="theme-picker">
+          <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme">DARK</button>
+          <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme presets"></div>
+        </div>
         <button id="btn-oled" class="btn btn-pill" type="button" aria-label="OLED standby clock">AOD</button>
         <button id="btn-edit" class="btn btn-pill" type="button" aria-pressed="false">EDIT</button>
         <button id="btn-legacy" class="btn btn-pill" type="button" title="Switch to Legacy ES5 UI">ES5</button>

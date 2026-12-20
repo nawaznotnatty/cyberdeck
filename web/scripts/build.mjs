@@ -35,6 +35,10 @@ await build({
 });
 fs.copyFileSync(path.join(webRoot, "modern", "index.html"), path.join(distDir, "app", "index.html"));
 fs.copyFileSync(path.join(webRoot, "modern", "styles.css"), path.join(distDir, "app", "styles.css"));
+const faviconSrc = path.resolve(webRoot, "..", "assets", "brand", "favicon.svg");
+if (fs.existsSync(faviconSrc)) {
+  fs.copyFileSync(faviconSrc, path.join(distDir, "app", "favicon.svg"));
+}
 
 // 2. Bundle legacy entry as classic IIFE, then strictly downlevel to ES5 via Babel preset-env (sourceType: "script")
 const legacyBundle = await build({
@@ -74,6 +78,9 @@ if (!babelResult || !babelResult.code) {
 fs.writeFileSync(path.join(distDir, "legacy", "legacy.js"), babelResult.code, "utf8");
 fs.copyFileSync(path.join(webRoot, "legacy", "index.html"), path.join(distDir, "legacy", "index.html"));
 fs.copyFileSync(path.join(webRoot, "legacy", "styles.css"), path.join(distDir, "legacy", "styles.css"));
+if (fs.existsSync(faviconSrc)) {
+  fs.copyFileSync(faviconSrc, path.join(distDir, "legacy", "favicon.svg"));
+}
 
 // 3. Copy built assets into internal/transport/static/ for //go:embed
 cleanDir(goStaticDir);

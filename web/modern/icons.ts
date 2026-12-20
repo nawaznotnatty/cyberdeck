@@ -77,3 +77,22 @@ export function createDotWordmark(text: string, dotRadius = 1.4, pitch = 3.6): S
   svg.innerHTML = parts.join("");
   return svg;
 }
+
+/**
+ * Circular N-Dot C-arc brand glyph matching assets/brand/cyberdeck-mark.svg.
+ */
+export function createBrandMark(size = 20): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 32 32");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  const parts: string[] = [];
+  for (let i = 0; i < 9; i++) {
+    const ang = ((42 + (318 - 42) * (i / 8)) * Math.PI) / 180;
+    parts.push(`<circle cx="${(16 + Math.cos(ang) * 10).toFixed(1)}" cy="${(16 + Math.sin(ang) * 10).toFixed(1)}" r="2" fill="currentColor"/>`);
+  }
+  parts.push('<circle cx="18.2" cy="16" r="3.2" fill="#D71921"/>');
+  svg.innerHTML = parts.join("");
+  return svg;
+}

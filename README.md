@@ -1,6 +1,18 @@
+<p align="center">
+  <img src="assets/brand/github-banner.svg" alt="Cyberdeck — zero-bloat desktop companion deck" width="100%" />
+</p>
+
 # Cyberdeck
 
 A zero-bloat, local-first, cross-platform companion deck, hardware telemetry HUD, remote input/second-screen controller, AI-agent status deck, and ambient e-ink display host — powered by a single static **Pure-Go (`CGO_ENABLED=0`)** binary.
+
+> **Brand & Launch Kit:** [Brand Guidelines](docs/BRAND.md) · [Design Tokens](assets/design-tokens.json) · [Interactive Slide Deck](docs/deck/index.html) · [Open Graph Card](assets/brand/social-og.svg)
+
+| Desk Setup | Tablet HUD | E-Ink Panel |
+|---|---|---|
+| ![Cyberdeck desk setup](assets/mockups/hero-desk-setup.jpg) | ![Cyberdeck tablet HUD](assets/mockups/tablet-hud-closeup.jpg) | ![Cyberdeck e-ink panel](assets/mockups/eink-panel-mockup.jpg) |
+
+![Cyberdeck switchable hardware themes: Nothing OS, Braun, and Field Instrument](assets/mockups/theme-showcase-flatlay.jpg)
 
 ```text
   ┌─────────────────────────── Desktop Host (cyberdeck, CGO_ENABLED=0) ───────────────────────────┐

@@ -26,7 +26,14 @@ import { createEmptyState, showToast } from "./ui";
 
 const TOKEN_KEY = "cyberdeck_token";
 const THEME_KEY = "cyberdeck_theme";
-const themes = ["dark", "light", "eink"];
+const themes = ["dark", "light", "braun", "field", "eink"];
+const themeMeta: Array<{ id: string; label: string; desc: string; swatches: [string, string, string] }> = [
+  { id: "dark", label: "DARK", desc: "Nothing OS obsidian dots", swatches: ["#0A0A0A", "#141414", "#D71921"] },
+  { id: "light", label: "LIGHT", desc: "Nothing OS bone paper", swatches: ["#EFEFEC", "#FFFFFF", "#D71921"] },
+  { id: "braun", label: "BRAUN", desc: "Dieter Rams sharp grid", swatches: ["#E3E4DF", "#F4F4F1", "#D71921"] },
+  { id: "field", label: "FIELD", desc: "Instrument matte graphite", swatches: ["#161614", "#22221F", "#D71921"] },
+  { id: "eink", label: "EINK", desc: "Zero-motion high contrast", swatches: ["#FFFFFF", "#000000", "#D71921"] },
+];
 
 let deck: DeckDef | null = null;
 let activePageId = "";
@@ -65,13 +72,20 @@ function getTheme(): string {
 }
 
 function getDotShape(): DotShape {
-  return getTheme() === "eink" ? "square" : "circle";
+  const t = getTheme();
+  return t === "eink" || t === "braun" || t === "field" ? "square" : "circle";
 }
 
 function getPalette() {
   const theme = getTheme();
   if (theme === "light") {
     return { fg: "#0A0A0A", dim: "#C8C8C0", grid: "#B8B8B0", accent: "#D71921", clockDim: "#E2E2DC" };
+  }
+  if (theme === "braun") {
+    return { fg: "#111110", dim: "#D0D1CA", grid: "#B8B9B2", accent: "#D71921", clockDim: "#E5E6E0" };
+  }
+  if (theme === "field") {
+    return { fg: "#F0EFEA", dim: "#34342E", grid: "#3D3D37", accent: "#D71921", clockDim: "#282824" };
   }
   if (theme === "eink") {
     return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: "#D71921", clockDim: "#EFEFEF" };
@@ -88,7 +102,7 @@ function setBtnContent(btn: HTMLElement, iconName: string, label: string): void 
 }
 
 function themeIconName(theme: string): string {
-  if (theme === "light") return "sun";
+  if (theme === "light" || theme === "braun") return "sun";
   if (theme === "eink") return "eink";
   return "moon";
 }
@@ -102,7 +116,8 @@ function prefersReducedMotion(): boolean {
 }
 
 const storedToken = localStorage.getItem(TOKEN_KEY) || "";
-const savedTheme = localStorage.getItem(THEME_KEY) || "dark";
+const rawSavedTheme = localStorage.getItem(THEME_KEY) || "dark";
+const savedTheme = themes.indexOf(rawSavedTheme) >= 0 ? rawSavedTheme : "dark";
 document.documentElement.setAttribute("data-theme", savedTheme);
 
 const client = new CyberdeckClient({
@@ -157,16 +172,96 @@ function bootstrap(): void {
   setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
   setBtnContent(el("btn-close-editor"), "close", "CLOSE");
 
-  el("btn-theme").onclick = () => {
-    const cur = getTheme();
-    const next = themes[(themes.indexOf(cur) + 1) % themes.length];
+  const applyTheme = (next: string) => {
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem(THEME_KEY, next);
     setBtnContent(el("btn-theme"), themeIconName(next), next.toUpperCase());
     renderClocks();
     updateLiveMeters();
     renderVinylOnce();
+    renderThemeMenu();
   };
+
+  const closeThemeMenu = () => {
+    el("theme-menu").classList.add("hidden");
+    el("btn-theme").setAttribute("aria-expanded", "false");
+  };
+
+  const renderThemeMenu = () => {
+    const menu = el("theme-menu");
+    const cur = getTheme();
+    menu.innerHTML = "";
+    themeMeta.forEach((m, idx) => {
+      const opt = document.createElement("button");
+      opt.type = "button";
+      opt.className = "theme-opt";
+      opt.setAttribute("role", "menuitemradio");
+      opt.setAttribute("aria-checked", m.id === cur ? "true" : "false");
+      const left = document.createElement("span");
+      left.className = "theme-opt-left";
+      const nm = document.createElement("span");
+      nm.className = "theme-opt-name";
+      nm.textContent = m.label;
+      const sb = document.createElement("span");
+      sb.className = "theme-opt-sub";
+      sb.textContent = m.desc;
+      left.appendChild(nm);
+      left.appendChild(sb);
+      const sw = document.createElement("span");
+      sw.className = "theme-swatches";
+      sw.setAttribute("aria-hidden", "true");
+      for (const col of m.swatches) {
+        const s = document.createElement("span");
+        s.className = "swatch";
+        s.style.background = col;
+        sw.appendChild(s);
+      }
+      opt.appendChild(left);
+      opt.appendChild(sw);
+      opt.onclick = () => {
+        applyTheme(m.id);
+        closeThemeMenu();
+        el("btn-theme").focus();
+      };
+      opt.onkeydown = (ev) => {
+        const items = menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+        if (ev.key === "ArrowDown") {
+          ev.preventDefault();
+          items[(idx + 1) % items.length].focus();
+        } else if (ev.key === "ArrowUp") {
+          ev.preventDefault();
+          items[(idx - 1 + items.length) % items.length].focus();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          closeThemeMenu();
+          el("btn-theme").focus();
+        }
+      };
+      menu.appendChild(opt);
+    });
+  };
+  renderThemeMenu();
+
+  el("btn-theme").onclick = (ev) => {
+    ev.stopPropagation();
+    const menu = el("theme-menu");
+    const open = menu.classList.contains("hidden");
+    if (open) {
+      renderThemeMenu();
+      menu.classList.remove("hidden");
+      el("btn-theme").setAttribute("aria-expanded", "true");
+      const active = menu.querySelector<HTMLButtonElement>('[aria-checked="true"]') || menu.querySelector<HTMLButtonElement>("button");
+      if (active) active.focus();
+    } else {
+      closeThemeMenu();
+    }
+  };
+  document.addEventListener("click", (ev) => {
+    const menu = el("theme-menu");
+    if (!menu.classList.contains("hidden") && !menu.contains(ev.target as Node) && ev.target !== el("btn-theme")) {
+      closeThemeMenu();
+    }
+  });
 
   el("btn-oled").onclick = () => {
     lastFocusedBeforeAOD = document.activeElement as HTMLElement | null;

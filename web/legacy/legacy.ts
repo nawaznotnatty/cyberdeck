@@ -10,7 +10,8 @@ import {
 import { MAX_CHART_POINTS, pushCappedPoint } from "../runtime/types";
 
 var TOKEN_KEY = "cyberdeck_token";
-var themeList = ["dark", "light", "eink"];
+var THEME_KEY = "cyberdeck_theme";
+var themeList = ["dark", "light", "braun", "field", "eink"];
 var themeIdx = 0;
 var cpuPts: number[] = [];
 var lastTelemetry: any = { cpuPercent: 0, memPercent: 0, diskPercent: 0, gpuPercent: 0 };
@@ -29,6 +30,12 @@ function palette(): any {
   var theme = themeList[themeIdx];
   if (theme === "light") {
     return { fg: "#0A0A0A", dim: "#C8C8C0", grid: "#B8B8B0", accent: "#D71921", clockDim: "#E2E2DC", shape: "circle" };
+  }
+  if (theme === "braun") {
+    return { fg: "#111110", dim: "#D0D1CA", grid: "#B8B9B2", accent: "#D71921", clockDim: "#E5E6E0", shape: "square" };
+  }
+  if (theme === "field") {
+    return { fg: "#F0EFEA", dim: "#34342E", grid: "#3D3D37", accent: "#D71921", clockDim: "#282824", shape: "square" };
   }
   if (theme === "eink") {
     return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: "#D71921", clockDim: "#EFEFEF", shape: "square" };
@@ -157,9 +164,21 @@ function updateClock(): void {
 }
 
 function start(): void {
+  try {
+    var saved = window.localStorage.getItem(THEME_KEY) || "";
+    var idx = themeList.indexOf(saved);
+    if (idx >= 0) {
+      themeIdx = idx;
+      var scls = "theme-" + themeList[themeIdx];
+      document.documentElement.className = scls;
+      document.body.className = scls;
+      byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
+    }
+  } catch (_e) {}
   byId("l-theme-btn").onclick = function () {
     themeIdx = (themeIdx + 1) % themeList.length;
     var cls = "theme-" + themeList[themeIdx];
+    try { window.localStorage.setItem(THEME_KEY, themeList[themeIdx]); } catch (_e) {}
     document.documentElement.className = cls;
     document.body.className = cls;
     byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();

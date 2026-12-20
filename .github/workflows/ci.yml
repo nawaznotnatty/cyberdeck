@@ -37,8 +37,8 @@ jobs:
           {
             echo "### Web Bundle Sizes"
             echo '```text'
-            du -sh web/dist/modern web/dist/legacy
-            ls -lh web/dist/modern web/dist/legacy
+            du -sh web/dist/app web/dist/legacy
+            ls -lh web/dist/app web/dist/legacy
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
