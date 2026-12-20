@@ -35,6 +35,11 @@ jobs:
 
       - uses: sigstore/cosign-installer@v4.1.4
 
+      - name: Verify tag matches version metadata and changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./scripts/check-version.sh --tag "$TAG"
+
       - name: Verify and audit before release
         run: |
           npm --prefix web ci

@@ -37,6 +37,10 @@ for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.ym
 done
 echo "PASS: invariant audit clean"
 
+if [[ -x scripts/check-version.sh ]]; then
+  ./scripts/check-version.sh
+fi
+
 echo "==> [2/6] Web Type-Check, Build & ES5 Gate"
 if [[ -f web/package.json && -d web/node_modules ]]; then
   npm --prefix web run verify
