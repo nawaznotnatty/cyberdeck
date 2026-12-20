@@ -234,3 +234,29 @@ func TestFetchExternalFeedsWithLocalServers(t *testing.T) {
 		t.Fatalf("unexpected HN items: %+v", snap.HN)
 	}
 }
+
+func TestSafeRedirectPolicyBlocksSSRFTargets(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{
+		"http://127.0.0.1:9444/admin/v1/status",
+		"http://[::1]:9444/",
+		"http://localhost:9444/",
+		"http://169.254.169.254/latest/meta-data/",
+		"file:///etc/passwd",
+	} {
+		req, err := http.NewRequest("GET", raw, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", raw, err)
+		}
+		if err := safeRedirectPolicy(req, []*http.Request{{}}); err == nil {
+			t.Errorf("expected redirect to %q to be blocked", raw)
+		}
+	}
+	okReq, _ := http.NewRequest("GET", "https://example.com/data.json", nil)
+	if err := safeRedirectPolicy(okReq, []*http.Request{{}}); err != nil {
+		t.Fatalf("expected valid https redirect to pass: %v", err)
+	}
+	if err := safeRedirectPolicy(okReq, make([]*http.Request, 5)); err == nil {
+		t.Fatal("expected redirect chain >= 5 to be rejected")
+	}
+}

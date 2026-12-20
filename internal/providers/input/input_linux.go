@@ -9,23 +9,25 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
+	"strings"
 	"sync"
 
-	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/godbus/dbus/v5"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 const (
-	evSyn      = 0x00
-	evKey      = 0x01
-	evRel      = 0x02
-	relX       = 0x00
-	relY       = 0x01
-	relWheel   = 0x08
-	btnLeft    = 0x110
-	btnRight   = 0x111
-	btnMiddle  = 0x112
-	synReport  = 0x00
+	evSyn     = 0x00
+	evKey     = 0x01
+	evRel     = 0x02
+	relX      = 0x00
+	relY      = 0x01
+	relWheel  = 0x08
+	btnLeft   = 0x110
+	btnRight  = 0x111
+	btnMiddle = 0x112
+	synReport = 0x00
 )
 
 // Provider supports Wayland xdg-desktop-portal RemoteDesktop probe, non-root /dev/uinput,
@@ -165,6 +167,12 @@ func writeUinputEvent(f *os.File, ev providers.InputEvent) error {
 	}
 }
 
+var safeXdotoolKeyRE = regexp.MustCompile(`^[A-Za-z0-9_+:-]{1,64}$`)
+
+func isSafeXdotoolKey(key string) bool {
+	return safeXdotoolKeyRE.MatchString(key) && !strings.HasPrefix(key, "-")
+}
+
 func runXdotool(ctx context.Context, ev providers.InputEvent) error {
 	switch ev.Kind {
 	case "move":
@@ -184,7 +192,10 @@ func runXdotool(ctx context.Context, ev providers.InputEvent) error {
 		}
 		return exec.CommandContext(ctx, "xdotool", "click", btn).Run()
 	case "key":
-		return exec.CommandContext(ctx, "xdotool", "key", ev.Key).Run()
+		if !isSafeXdotoolKey(ev.Key) {
+			return errors.New("invalid key specification")
+		}
+		return exec.CommandContext(ctx, "xdotool", "key", "--", ev.Key).Run()
 	case "text":
 		return exec.CommandContext(ctx, "xdotool", "type", "--clearmodifiers", "--", ev.Text).Run()
 	default:

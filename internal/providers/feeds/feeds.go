@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -74,12 +75,37 @@ func New(cfg Config) (*Provider, error) {
 	}
 	client := cfg.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: 4 * time.Second}
+		client = &http.Client{
+			Timeout:       4 * time.Second,
+			CheckRedirect: safeRedirectPolicy,
+		}
 	}
 	return &Provider{
 		cfg:    cfg,
 		client: client,
 	}, nil
+}
+
+// safeRedirectPolicy blocks SSRF redirect hops to non-HTTP(S) schemes, loopback,
+// link-local/metadata ranges (e.g. 169.254.169.254), and chains deeper than 5 hops.
+func safeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("redirect to disallowed scheme %q", req.URL.Scheme)
+	}
+	host := req.URL.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return errors.New("redirect to loopback blocked")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("redirect to restricted IP %s blocked", ip)
+		}
+	}
+	return nil
 }
 
 func (p *Provider) Capability() providers.CapabilityInfo {

@@ -14,8 +14,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/godbus/dbus/v5"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider provides event-driven active-window and lock/unlock watching for Hyprland, Sway, and X11.
@@ -196,7 +196,14 @@ func watchLogindLock(ctx context.Context, out chan<- providers.WindowEvent) {
 	}
 }
 
-var safeAppIDRE = regexp.MustCompile(`^[A-Za-z0-9._ -]{1,128}$`)
+var (
+	safeAppIDRE     = regexp.MustCompile(`^[A-Za-z0-9._ -]{1,128}$`)
+	safeWorkspaceRE = regexp.MustCompile(`^[A-Za-z0-9._:+-]{1,32}$`)
+)
+
+func isSafeWorkspaceTarget(target string) bool {
+	return safeWorkspaceRE.MatchString(target) && !strings.HasPrefix(target, "-")
+}
 
 func (p *Provider) FocusWindow(ctx context.Context, appID string) error {
 	if !safeAppIDRE.MatchString(appID) {
@@ -222,6 +229,9 @@ func (p *Provider) CloseActive(ctx context.Context) error {
 }
 
 func (p *Provider) SwitchWorkspace(ctx context.Context, target string) error {
+	if !isSafeWorkspaceTarget(target) {
+		return fmt.Errorf("invalid workspace target")
+	}
 	if p.backend == "hyprland-ipc" {
 		return exec.CommandContext(ctx, "hyprctl", "dispatch", "workspace", target).Run()
 	}
