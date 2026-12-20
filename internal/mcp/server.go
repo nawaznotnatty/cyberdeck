@@ -51,7 +51,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"protocolVersion": "2025-03-26",
-			"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": "1.0.0"},
+			"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": "1.1.0"},
 			"transport":       "jsonrpc-http",
 		})
 	})
@@ -72,7 +72,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 			Result: map[string]any{
 				"protocolVersion": "2025-03-26",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": "1.0.0"},
+				"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": "1.1.0"},
 			},
 		})
 	case "notifications/initialized":
