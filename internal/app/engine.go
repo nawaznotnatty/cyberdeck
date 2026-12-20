@@ -526,9 +526,42 @@ func (e *Engine) ClearTileStatus(tileID string) bool {
 	return ok
 }
 
-// SendNotification broadcasts a notification toast envelope to clients with hud:view.
+// TruncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// ActiveAgentTiles returns agent tiles updated within maxAge plus any running or blocked tiles.
+func (e *Engine) ActiveAgentTiles(maxAge time.Duration) map[string]domain.AgentTileStatus {
+	tiles := e.AgentTiles()
+	cutoff := time.Now().UTC().Add(-maxAge)
+	filtered := make(map[string]domain.AgentTileStatus, len(tiles))
+	for k, t := range tiles {
+		if t.UpdatedAt.IsZero() || t.UpdatedAt.After(cutoff) || t.State == "running" || t.State == "blocked" {
+			filtered[k] = t
+		}
+	}
+	return filtered
+}
+
+// SendNotification broadcasts a normalized, rune-safe notification toast envelope to clients with hud:view.
 func (e *Engine) SendNotification(title, message, level string) {
-	if strings.TrimSpace(level) == "" {
+	title = TruncateUTF8(title, 120)
+	message = TruncateUTF8(message, 512)
+	switch strings.TrimSpace(level) {
+	case "info", "ok", "warn", "alert":
+		level = strings.TrimSpace(level)
+	default:
 		level = "info"
 	}
 	if e.hub != nil {
@@ -1111,14 +1144,9 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusServiceUnavailable, errors.New("clipboard utility unavailable")
 		}
 		const maxClipboardBytes = 65536
-		truncated := false
-		if len(text) > maxClipboardBytes {
-			truncated = true
-			cut := maxClipboardBytes
-			for cut > 0 && !utf8.RuneStart(text[cut]) {
-				cut--
-			}
-			text = text[:cut]
+		truncated := len(text) > maxClipboardBytes
+		if truncated {
+			text = TruncateUTF8(text, maxClipboardBytes)
 		}
 		return map[string]any{"text": text, "truncated": truncated}, http.StatusOK, nil
 

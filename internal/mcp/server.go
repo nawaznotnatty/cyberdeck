@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/app"
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
@@ -33,17 +32,32 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+type toolSpec struct {
+	name        string
+	description string
+	inputSchema map[string]any
+	call        func(ctx context.Context, rawArgs json.RawMessage) (any, error)
+}
+
 // Server exposes a loopback-only, policy-gated Model Context Protocol (JSON-RPC 2.0) server.
 // Mount exclusively behind the Loopback Admin secret middleware.
 type Server struct {
 	engine  *app.Engine
 	store   *store.Store
 	version string
+	tools   []toolSpec
+	byName  map[string]toolSpec
 }
 
 // NewServer creates an MCP server backed by the authoritative engine and store.
 func NewServer(engine *app.Engine, st *store.Store) *Server {
-	return &Server{engine: engine, store: st, version: "dev"}
+	s := &Server{engine: engine, store: st, version: "dev"}
+	s.tools = s.buildTools()
+	s.byName = make(map[string]toolSpec, len(s.tools))
+	for _, spec := range s.tools {
+		s.byName[spec.name] = spec
+	}
+	return s
 }
 
 // SetVersion sets the reported MCP serverInfo version. Empty values keep the default.
@@ -91,7 +105,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"tools": toolDefinitions()},
+			Result:  map[string]any{"tools": s.toolDefinitions()},
 		})
 	case "tools/call":
 		s.handleToolCall(w, r.Context(), req)
@@ -104,205 +118,37 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) toolDefinitions() []map[string]any {
+	out := make([]map[string]any, 0, len(s.tools))
+	for _, spec := range s.tools {
+		out = append(out, map[string]any{
+			"name":        spec.name,
+			"description": spec.description,
+			"inputSchema": spec.inputSchema,
+		})
+	}
+	return out
+}
+
 func (s *Server) handleToolCall(w http.ResponseWriter, ctx context.Context, req rpcRequest) {
 	var params struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid params"}})
 		return
 	}
-	if params.Arguments == nil {
-		params.Arguments = map[string]any{}
-	}
-
-	var payload any
-	var toolErr error
-	switch params.Name {
-	case "cyberdeck_set_tile_status":
-		tileID, _ := params.Arguments["tileId"].(string)
-		state, _ := params.Arguments["state"].(string)
-		msg, _ := params.Arguments["message"].(string)
-		badge, _ := params.Arguments["badge"].(string)
-		agentName, _ := params.Arguments["agentName"].(string)
-		model, _ := params.Arguments["model"].(string)
-		repo, _ := params.Arguments["repo"].(string)
-		branch, _ := params.Arguments["branch"].(string)
-		currentTool, _ := params.Arguments["currentTool"].(string)
-		prog := 0
-		if p, ok := params.Arguments["progress"].(float64); ok {
-			prog = int(p)
-		}
-		var tokensUsed, tokenLimit int64
-		if tu, ok := params.Arguments["tokensUsed"].(float64); ok && tu >= 0 {
-			tokensUsed = int64(tu)
-		}
-		if tl, ok := params.Arguments["tokenLimit"].(float64); ok && tl >= 0 {
-			tokenLimit = int64(tl)
-		}
-		var costUSD float64
-		if c, ok := params.Arguments["costUsd"].(float64); ok && c >= 0 {
-			costUSD = c
-		}
-		payload = s.engine.SetTileStatus(domain.AgentTileStatus{
-			TileID:      tileID,
-			State:       state,
-			Progress:    prog,
-			Message:     msg,
-			Badge:       badge,
-			AgentName:   agentName,
-			Model:       model,
-			Repo:        repo,
-			Branch:      branch,
-			CurrentTool: currentTool,
-			TokensUsed:  tokensUsed,
-			TokenLimit:  tokenLimit,
-			CostUSD:     costUSD,
-		})
-		s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": params.Name, "tileId": tileID, "state": state})
-
-	case "cyberdeck_report_step":
-		tileID, _ := params.Arguments["tileId"].(string)
-		label, _ := params.Arguments["label"].(string)
-		status, _ := params.Arguments["status"].(string)
-		if tileID == "" || label == "" {
-			toolErr = fmt.Errorf("tileId and label are required")
-			break
-		}
-		if status == "" {
-			status = "done"
-		}
-		switch status {
-		case "running", "done", "error", "info":
-		default:
-			toolErr = fmt.Errorf("invalid step status %q", status)
-			break
-		}
-		payload = s.engine.AppendTileStep(tileID, label, status)
-		s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": params.Name, "tileId": tileID, "status": status})
-
-	case "cyberdeck_list_tiles":
-		includeStale, _ := params.Arguments["includeStale"].(bool)
-		tiles := s.engine.AgentTiles()
-		if !includeStale {
-			cutoff := time.Now().UTC().Add(-15 * time.Minute)
-			filtered := make(map[string]domain.AgentTileStatus, len(tiles))
-			for k, t := range tiles {
-				if t.UpdatedAt.IsZero() || t.UpdatedAt.After(cutoff) || t.State == "running" || t.State == "blocked" {
-					filtered[k] = t
-				}
-			}
-			tiles = filtered
-		}
-		payload = map[string]any{"tiles": tiles}
-
-	case "cyberdeck_clear_tile":
-		tileID, _ := params.Arguments["tileId"].(string)
-		if tileID == "" {
-			toolErr = fmt.Errorf("tileId is required")
-			break
-		}
-		cleared := s.engine.ClearTileStatus(tileID)
-		payload = map[string]any{"tileId": tileID, "cleared": cleared}
-
-	case "cyberdeck_send_notification":
-		message, _ := params.Arguments["message"].(string)
-		title, _ := params.Arguments["title"].(string)
-		level, _ := params.Arguments["level"].(string)
-		if message == "" {
-			toolErr = fmt.Errorf("message is required")
-			break
-		}
-		message = truncateUTF8(message, 512)
-		title = truncateUTF8(title, 120)
-		if level == "" {
-			level = "info"
-		}
-		switch level {
-		case "info", "ok", "warn", "alert":
-		default:
-			level = "info"
-		}
-		s.engine.SendNotification(title, message, level)
-		payload = map[string]any{"sent": true}
-
-	case "cyberdeck_request_approval":
-		title, _ := params.Arguments["title"].(string)
-		detail, _ := params.Arguments["detail"].(string)
-		timeoutSec := 30.0
-		if t, ok := params.Arguments["timeoutSec"].(float64); ok && t > 0 {
-			timeoutSec = t
-		}
-		if timeoutSec > 120 {
-			timeoutSec = 120
-		}
-		if title == "" {
-			title = "Agent Approval Requested"
-		}
-		res, err := s.engine.RequestApproval(ctx, title, detail, "mcp", time.Duration(timeoutSec*float64(time.Second)))
-		if err != nil {
-			toolErr = err
-		} else {
-			payload = map[string]any{
-				"id":       res.ID,
-				"approved": res.Status == "approved",
-				"status":   res.Status,
-				"deviceId": res.DeviceID,
-				"reason":   res.Reason,
-			}
-		}
-
-	case "cyberdeck_get_telemetry":
-		snap := s.engine.LatestTelemetry()
-		payload = map[string]any{
-			"timestamp":  snap.Timestamp,
-			"cpuPercent": snap.CPUPercent,
-			"cpuTempC":   snap.CPUTempC,
-			"memPercent": snap.MemPercent,
-			"diskPct":     snap.DiskPercent,
-			"diskPercent": snap.DiskPercent,
-			"gpuPercent": snap.GPUPercent,
-			"gpuTempC":   snap.GPUTempC,
-			"batteryPct": snap.BatteryPct,
-			"hostState":  s.engine.HostState(),
-			"netRxBps":   snap.NetRxBps,
-			"netTxBps":   snap.NetTxBps,
-			"fanRpm":     snap.FanRPM,
-			"gpuName":    snap.GPUName,
-			"containers": snap.Containers,
-			"uptimeSec":  snap.UptimeSec,
-			"load1":      snap.Load1,
-			"topProcs":   snap.TopProcs,
-		}
-
-	case "cyberdeck_list_pages":
-		deck := s.store.GetDeck()
-		pages := make([]map[string]any, 0, len(deck.Pages))
-		for _, p := range deck.Pages {
-			pages = append(pages, map[string]any{
-				"id":          p.ID,
-				"title":       p.Title,
-				"widgetCount": len(p.Widgets),
-				"active":      p.ID == deck.ActivePageID,
-			})
-		}
-		payload = map[string]any{"activePageId": deck.ActivePageID, "pages": pages}
-
-	case "cyberdeck_trigger_action":
-		actionID, _ := params.Arguments["actionId"].(string)
-		out, err := s.engine.ExecuteAllowlistedAction(ctx, actionID)
-		if err != nil {
-			toolErr = err
-		} else {
-			payload = map[string]any{"actionId": actionID, "result": out}
-		}
-
-	default:
+	spec, ok := s.byName[params.Name]
+	if !ok {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: fmt.Sprintf("unknown tool %q", params.Name)}})
 		return
 	}
-
+	args := params.Arguments
+	if len(args) == 0 {
+		args = json.RawMessage(`{}`)
+	}
+	payload, toolErr := spec.call(ctx, args)
 	if toolErr != nil {
 		writeRPC(w, rpcResponse{
 			JSONRPC: "2.0",
@@ -325,28 +171,23 @@ func (s *Server) handleToolCall(w http.ResponseWriter, ctx context.Context, req 
 	})
 }
 
-func writeRPC(w http.ResponseWriter, resp rpcResponse) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+func decodeArgs[T any](raw json.RawMessage) (T, error) {
+	var v T
+	if len(raw) == 0 || string(raw) == "null" {
+		return v, nil
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return v, fmt.Errorf("invalid arguments: %w", err)
+	}
+	return v, nil
 }
 
-func truncateUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
-}
-
-func toolDefinitions() []map[string]any {
-	return []map[string]any{
+func (s *Server) buildTools() []toolSpec {
+	return []toolSpec{
 		{
-			"name":        "cyberdeck_set_tile_status",
-			"description": "Update an agent_status tile badge, progress, state, message, and optional agent context on paired decks.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_set_tile_status",
+			description: "Update an agent_status tile badge, progress, state, message, and optional agent context on paired decks.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"tileId":      map[string]any{"type": "string"},
@@ -365,11 +206,60 @@ func toolDefinitions() []map[string]any {
 				},
 				"required": []string{"tileId", "state"},
 			},
+			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					TileID      string  `json:"tileId"`
+					State       string  `json:"state"`
+					Progress    float64 `json:"progress"`
+					Message     string  `json:"message"`
+					Badge       string  `json:"badge"`
+					AgentName   string  `json:"agentName"`
+					Model       string  `json:"model"`
+					Repo        string  `json:"repo"`
+					Branch      string  `json:"branch"`
+					CurrentTool string  `json:"currentTool"`
+					TokensUsed  float64 `json:"tokensUsed"`
+					TokenLimit  float64 `json:"tokenLimit"`
+					CostUSD     float64 `json:"costUsd"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				var tokensUsed, tokenLimit int64
+				if a.TokensUsed >= 0 {
+					tokensUsed = int64(a.TokensUsed)
+				}
+				if a.TokenLimit >= 0 {
+					tokenLimit = int64(a.TokenLimit)
+				}
+				var costUSD float64
+				if a.CostUSD >= 0 {
+					costUSD = a.CostUSD
+				}
+				out := s.engine.SetTileStatus(domain.AgentTileStatus{
+					TileID:      a.TileID,
+					State:       a.State,
+					Progress:    int(a.Progress),
+					Message:     a.Message,
+					Badge:       a.Badge,
+					AgentName:   a.AgentName,
+					Model:       a.Model,
+					Repo:        a.Repo,
+					Branch:      a.Branch,
+					CurrentTool: a.CurrentTool,
+					TokensUsed:  tokensUsed,
+					TokenLimit:  tokenLimit,
+					CostUSD:     costUSD,
+				})
+				s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": "cyberdeck_set_tile_status", "tileId": a.TileID, "state": a.State})
+				return out, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_report_step",
-			"description": "Append a concise milestone step to an agent tile's bounded 5-step history ring.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_report_step",
+			description: "Append a concise milestone step to an agent tile's bounded 5-step history ring.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"tileId": map[string]any{"type": "string"},
@@ -378,32 +268,86 @@ func toolDefinitions() []map[string]any {
 				},
 				"required": []string{"tileId", "label"},
 			},
+			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					TileID string `json:"tileId"`
+					Label  string `json:"label"`
+					Status string `json:"status"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				if a.TileID == "" || a.Label == "" {
+					return nil, fmt.Errorf("tileId and label are required")
+				}
+				if a.Status == "" {
+					a.Status = "done"
+				}
+				switch a.Status {
+				case "running", "done", "error", "info":
+				default:
+					return nil, fmt.Errorf("invalid step status %q", a.Status)
+				}
+				out := s.engine.AppendTileStep(a.TileID, a.Label, a.Status)
+				s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": "cyberdeck_report_step", "tileId": a.TileID, "status": a.Status})
+				return out, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_list_tiles",
-			"description": "List live agent_status tiles currently tracked by Cyberdeck.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_list_tiles",
+			description: "List live agent_status tiles currently tracked by Cyberdeck.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"includeStale": map[string]any{"type": "boolean"},
 				},
 			},
+			call: func(_ context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					IncludeStale bool `json:"includeStale"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				var tiles map[string]domain.AgentTileStatus
+				if a.IncludeStale {
+					tiles = s.engine.AgentTiles()
+				} else {
+					tiles = s.engine.ActiveAgentTiles(15 * time.Minute)
+				}
+				return map[string]any{"tiles": tiles}, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_clear_tile",
-			"description": "Clear a finished agent_status tile and broadcast agent.cleared to paired decks.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_clear_tile",
+			description: "Clear a finished agent_status tile and broadcast agent.cleared to paired decks.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"tileId": map[string]any{"type": "string"},
 				},
 				"required": []string{"tileId"},
 			},
+			call: func(_ context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					TileID string `json:"tileId"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				if a.TileID == "" {
+					return nil, fmt.Errorf("tileId is required")
+				}
+				return map[string]any{"tileId": a.TileID, "cleared": s.engine.ClearTileStatus(a.TileID)}, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_send_notification",
-			"description": "Send a non-blocking operator notification toast to paired decks with hud:view.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_send_notification",
+			description: "Send a non-blocking operator notification toast to paired decks with hud:view.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"title":   map[string]any{"type": "string"},
@@ -412,11 +356,27 @@ func toolDefinitions() []map[string]any {
 				},
 				"required": []string{"message"},
 			},
+			call: func(_ context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					Title   string `json:"title"`
+					Message string `json:"message"`
+					Level   string `json:"level"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				if a.Message == "" {
+					return nil, fmt.Errorf("message is required")
+				}
+				s.engine.SendNotification(a.Title, a.Message, a.Level)
+				return map[string]any{"sent": true}, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_request_approval",
-			"description": "Push a one-tap Approve/Deny prompt to paired decks with a bounded timeout.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_request_approval",
+			description: "Push a one-tap Approve/Deny prompt to paired decks with a bounded timeout.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"title":      map[string]any{"type": "string"},
@@ -425,27 +385,114 @@ func toolDefinitions() []map[string]any {
 				},
 				"required": []string{"title"},
 			},
+			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					Title      string  `json:"title"`
+					Detail     string  `json:"detail"`
+					TimeoutSec float64 `json:"timeoutSec"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				timeoutSec := 30.0
+				if a.TimeoutSec > 0 {
+					timeoutSec = a.TimeoutSec
+				}
+				if timeoutSec > 120 {
+					timeoutSec = 120
+				}
+				if a.Title == "" {
+					a.Title = "Agent Approval Requested"
+				}
+				res, err := s.engine.RequestApproval(ctx, a.Title, a.Detail, "mcp", time.Duration(timeoutSec*float64(time.Second)))
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{
+					"id":       res.ID,
+					"approved": res.Status == "approved",
+					"status":   res.Status,
+					"deviceId": res.DeviceID,
+					"reason":   res.Reason,
+				}, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_get_telemetry",
-			"description": "Return a sanitized snapshot of cached host hardware telemetry.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			name:        "cyberdeck_get_telemetry",
+			description: "Return a sanitized snapshot of cached host hardware telemetry.",
+			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			call: func(_ context.Context, _ json.RawMessage) (any, error) {
+				snap := s.engine.LatestTelemetry()
+				return map[string]any{
+					"timestamp":   snap.Timestamp,
+					"cpuPercent":  snap.CPUPercent,
+					"cpuTempC":    snap.CPUTempC,
+					"memPercent":  snap.MemPercent,
+					"diskPct":     snap.DiskPercent,
+					"diskPercent": snap.DiskPercent,
+					"gpuPercent":  snap.GPUPercent,
+					"gpuTempC":    snap.GPUTempC,
+					"batteryPct":  snap.BatteryPct,
+					"hostState":   s.engine.HostState(),
+					"netRxBps":    snap.NetRxBps,
+					"netTxBps":    snap.NetTxBps,
+					"fanRpm":      snap.FanRPM,
+					"gpuName":     snap.GPUName,
+					"containers":  snap.Containers,
+					"uptimeSec":   snap.UptimeSec,
+					"load1":       snap.Load1,
+					"topProcs":    snap.TopProcs,
+				}, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_list_pages",
-			"description": "List deck pages and active page state.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			name:        "cyberdeck_list_pages",
+			description: "List deck pages and active page state.",
+			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			call: func(_ context.Context, _ json.RawMessage) (any, error) {
+				deck := s.store.GetDeck()
+				pages := make([]map[string]any, 0, len(deck.Pages))
+				for _, p := range deck.Pages {
+					pages = append(pages, map[string]any{
+						"id":          p.ID,
+						"title":       p.Title,
+						"widgetCount": len(p.Widgets),
+						"active":      p.ID == deck.ActivePageID,
+					})
+				}
+				return map[string]any{"activePageId": deck.ActivePageID, "pages": pages}, nil
+			},
 		},
 		{
-			"name":        "cyberdeck_trigger_action",
-			"description": "Execute a strictly allowlisted macro/action ID configured in the deck.",
-			"inputSchema": map[string]any{
+			name:        "cyberdeck_trigger_action",
+			description: "Execute a strictly allowlisted macro/action ID configured in the deck.",
+			inputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"actionId": map[string]any{"type": "string"},
 				},
 				"required": []string{"actionId"},
 			},
+			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					ActionID string `json:"actionId"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				out, err := s.engine.ExecuteAllowlistedAction(ctx, a.ActionID)
+				if err != nil {
+					return nil, err
+				}
+				return map[string]any{"actionId": a.ActionID, "result": out}, nil
+			},
 		},
 	}
+}
+
+func writeRPC(w http.ResponseWriter, resp rpcResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
 }

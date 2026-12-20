@@ -240,8 +240,20 @@ func TestMCPExtendedTools(t *testing.T) {
 	if !sawNotify || !sawCleared {
 		t.Fatalf("expected notify=%v and agent.cleared=%v in hub events", sawNotify, sawCleared)
 	}
-	if cut := truncateUTF8(strings.Repeat("é", 400), 512); !utf8.ValidString(cut) || len(cut) > 512 {
-		t.Fatalf("truncateUTF8 produced invalid UTF-8 or exceeded cap: valid=%v len=%d", utf8.ValidString(cut), len(cut))
+	if cut := app.TruncateUTF8(strings.Repeat("é", 400), 512); !utf8.ValidString(cut) || len(cut) > 512 {
+		t.Fatalf("TruncateUTF8 produced invalid UTF-8 or exceeded cap: valid=%v len=%d", utf8.ValidString(cut), len(cut))
+	}
+
+	// Regression: invalid step status must fail without mutating tile steps.
+	badStep := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 33, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_report_step", "arguments": map[string]any{"tileId": "bad-step-tile", "label": "should not save", "status": "bogus"}},
+	})
+	if !strings.Contains(string(mustJSON(badStep.Result)), `"isError":true`) {
+		t.Fatalf("expected isError for invalid step status, got %+v", badStep.Result)
+	}
+	if _, exists := eng.AgentTiles()["bad-step-tile"]; exists {
+		t.Fatal("invalid cyberdeck_report_step status mutated agentTiles")
 	}
 }
 
