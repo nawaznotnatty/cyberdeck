@@ -93,8 +93,8 @@ export function drawDotClock(
 
   var colsPerChar = 6;
   var totalCols = chars.length * colsPerChar - 1;
-  var step = Math.max(2, Math.floor(Math.min(w / totalCols, h / 7.4)));
-  var dotSize = Math.max(2, step * 0.82);
+  var step = Math.max(2, Math.floor(Math.min(w / totalCols, h / 7.2)));
+  var dotSize = Math.max(2, step * (shape === "circle" ? 0.72 : 0.78));
   var startX = Math.floor((w - totalCols * step) / 2) + step / 2;
   var startY = Math.floor((h - 7 * step) / 2) + step / 2;
 
@@ -214,7 +214,8 @@ export function drawRadialGauge(
   dim: string,
   accent: string,
   threshold: number,
-  shape?: DotShape
+  shape?: DotShape,
+  centerLabel?: string
 ): void {
   var ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -230,32 +231,33 @@ export function drawRadialGauge(
   var lit = Math.round((pct / 100) * ticks);
   var cx = w / 2;
   var cy = h / 2 + 2;
-  var radius = Math.min(w, h) * 0.39;
+  var radius = Math.min(w, h) * 0.41;
   var startAngle = Math.PI * 0.75; // 135 deg
   var sweep = Math.PI * 1.5;       // 270 deg
-  var dotSz = Math.max(4, Math.min(w, h) * 0.068);
+  var dotSz = Math.max(4, Math.min(w, h) * 0.062);
 
   for (var i = 0; i < ticks; i++) {
     var a = startAngle + (i / (ticks - 1)) * sweep;
     var tx = cx + Math.cos(a) * radius;
     var ty = cy + Math.sin(a) * radius;
-    if (i < lit) {
-      ctx.fillStyle = isHot ? accent : fg;
-    } else {
-      ctx.fillStyle = dim;
-    }
+    ctx.fillStyle = i < lit ? (isHot ? accent : fg) : dim;
     drawDot(ctx, tx, ty, dotSz, dotShape);
   }
 
-  // Centered crisp dot-matrix/tabular numeral + small red status dot if hot.
-  var label = String(Math.round(pct));
+  // Centered crisp tabular numeral.
   ctx.fillStyle = isHot ? accent : fg;
-  ctx.font = "700 " + String(Math.round(Math.min(w, h) * 0.27)) + "px ui-monospace, Menlo, Consolas, monospace";
+  ctx.font = "700 " + String(Math.round(Math.min(w, h) * 0.25)) + "px ui-monospace, Menlo, Consolas, monospace";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label + "%", cx, cy + 1);
+  ctx.fillText(String(rounded) + "%", cx, cy + (centerLabel ? -2 : 1));
 
-  if (isHot) {
+  // Optional tucked label inside the 270-deg bottom opening (eliminates redundant card header/footer).
+  if (centerLabel) {
+    var subText = isHot ? "HIGH" : centerLabel.toUpperCase();
+    ctx.fillStyle = isHot ? accent : (dim === "#262626" || dim === "#34342E" ? "#8E8E8E" : "#5E5E58");
+    ctx.font = "700 " + String(Math.max(11, Math.round(Math.min(w, h) * 0.088))) + "px ui-monospace, Menlo, Consolas, monospace";
+    ctx.fillText(subText, cx, cy + radius * 0.74);
+  } else if (isHot) {
     ctx.fillStyle = accent;
     drawDot(ctx, cx, cy + radius * 0.62, 6, dotShape);
   }
@@ -362,7 +364,12 @@ export function drawSparkline(
 
   // Terminal live dot beacon (crisp outer ring + crimson/primary core).
   ctx.fillStyle = isHot ? accent : fg;
-  drawDot(ctx, lastX, lastY, 7, dotShape);
+  drawDot(ctx, lastX, lastY, 6.5, dotShape);
+  ctx.strokeStyle = isHot ? accent : fg;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.arc(lastX, lastY, 6.2, 0, Math.PI * 2, false);
+  ctx.stroke();
 }
 
 /**
@@ -386,11 +393,18 @@ export function drawDotVinyl(
   var cy = h / 2;
   var maxR = Math.min(w, h) * 0.44;
 
-  // Outer dashed/dotted groove rings.
+  // Outer fine disc rim so paused disc still reads sharply.
+  ctx.strokeStyle = dim;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.arc(cx, cy, maxR + 2, 0, Math.PI * 2, false);
+  ctx.stroke();
+
+  // Concentric dotted groove rings.
   var rings = [
-    { r: maxR, n: 24, sz: 2.8, col: dim },
-    { r: maxR * 0.72, n: 18, sz: 2.6, col: playing ? fg : dim },
-    { r: maxR * 0.46, n: 12, sz: 2.2, col: dim },
+    { r: maxR * 0.92, n: 24, sz: 2.9, col: playing ? fg : dim },
+    { r: maxR * 0.66, n: 16, sz: 2.7, col: playing ? fg : dim },
+    { r: maxR * 0.40, n: 10, sz: 2.4, col: dim },
   ];
   for (var ri = 0; ri < rings.length; ri++) {
     var rg = rings[ri];
@@ -403,11 +417,11 @@ export function drawDotVinyl(
 
   // Index marker dot on outer ring.
   ctx.fillStyle = playing ? accent : fg;
-  drawDot(ctx, cx + Math.cos(angle) * maxR, cy + Math.sin(angle) * maxR, 4.6, "circle");
+  drawDot(ctx, cx + Math.cos(angle) * maxR * 0.92, cy + Math.sin(angle) * maxR * 0.92, 5.2, "circle");
 
   // Center spindle dot.
   ctx.fillStyle = playing ? accent : fg;
-  drawDot(ctx, cx, cy, 8, "circle");
+  drawDot(ctx, cx, cy, 9, "circle");
 }
 
 export function pad2(n: number): string {

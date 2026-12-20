@@ -50,22 +50,24 @@
 
   <div id="shell" class="shell hidden">
     <header class="topbar">
-      <div class="topbar-left">
-        <h1 class="sr-only">Cyberdeck Control Deck</h1>
-        <span class="crimson-dot" id="conn-dot" aria-hidden="true"></span>
-        <span id="brand-wordmark" class="wordmark-slot">CYBERDECK</span>
-        <span id="conn-badge" class="mono tag" role="status" aria-live="polite">OFFLINE</span>
-      </div>
-      <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
-      <div class="topbar-right">
-        <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
-        <div class="theme-picker">
-          <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme">DARK</button>
-          <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme presets"></div>
+      <div class="topbar-inner">
+        <div class="topbar-left">
+          <h1 class="sr-only">Cyberdeck Control Deck</h1>
+          <span class="crimson-dot" id="conn-dot" aria-hidden="true"></span>
+          <span id="brand-wordmark" class="wordmark-slot">CYBERDECK</span>
+          <span id="conn-badge" class="mono conn-text" role="status" aria-live="polite">OFFLINE</span>
         </div>
-        <button id="btn-oled" class="btn btn-pill" type="button" aria-label="OLED standby clock">AOD</button>
-        <button id="btn-edit" class="btn btn-pill" type="button" aria-pressed="false">EDIT</button>
-        <button id="btn-legacy" class="btn btn-pill" type="button" title="Switch to Legacy ES5 UI">ES5</button>
+        <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
+        <div class="topbar-right">
+          <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
+          <div class="theme-picker">
+            <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme">DARK</button>
+            <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme presets"></div>
+          </div>
+          <button id="btn-oled" class="btn btn-circle" type="button" title="Ambient Clock (AOD)" aria-label="Ambient dot-matrix clock"></button>
+          <button id="btn-edit" class="btn btn-circle" type="button" title="Edit Deck Layout" aria-label="Edit deck layout" aria-pressed="false"></button>
+          <button id="btn-legacy" class="btn btn-circle" type="button" title="Switch to Legacy ES5 UI" aria-label="Switch to Legacy ES5 UI"></button>
+        </div>
       </div>
     </header>
 

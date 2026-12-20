@@ -131,17 +131,9 @@ function renderRingsAndSpark(): void {
   byId("l-cpu-val").textContent = cpu + "%";
   drawSparkline(byId("l-cpu-spark"), cpuPts, p.fg, p.accent, 80, p.grid, p.shape);
 
-  drawRadialGauge(byId("l-mem-ring"), mem, p.fg, p.dim, p.accent, 85, p.shape);
-  byId("l-mem-sub").textContent = mem >= 85 ? "HIGH" : "NOMINAL";
-  byId("l-mem-sub").className = mem >= 85 ? "l-sub l-sub-hot" : "l-sub";
-
-  drawRadialGauge(byId("l-disk-ring"), dsk, p.fg, p.dim, p.accent, 85, p.shape);
-  byId("l-disk-sub").textContent = dsk >= 85 ? "HIGH" : "NOMINAL";
-  byId("l-disk-sub").className = dsk >= 85 ? "l-sub l-sub-hot" : "l-sub";
-
-  drawRadialGauge(byId("l-gpu-ring"), gpu, p.fg, p.dim, p.accent, 85, p.shape);
-  byId("l-gpu-sub").textContent = gpu >= 85 ? "HIGH" : "NOMINAL";
-  byId("l-gpu-sub").className = gpu >= 85 ? "l-sub l-sub-hot" : "l-sub";
+  drawRadialGauge(byId("l-mem-ring"), mem, p.fg, p.dim, p.accent, 85, p.shape, "MEM");
+  drawRadialGauge(byId("l-disk-ring"), dsk, p.fg, p.dim, p.accent, 85, p.shape, "DSK");
+  drawRadialGauge(byId("l-gpu-ring"), gpu, p.fg, p.dim, p.accent, 85, p.shape, "GPU");
 
   var isHot = lastAgentState === "blocked" || lastAgentState === "error";
   drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
@@ -159,7 +151,7 @@ function updateClock(): void {
   var p = palette();
   var theme = themeList[themeIdx];
   var colon = theme === "eink" ? p.fg : (now.getSeconds() % 2 === 0 ? p.accent : p.fg);
-  drawDotClock(byId("l-clock"), formatTime(now, false), p.fg, p.clockDim, { shape: p.shape, colonColor: colon });
+  drawDotClock(byId("l-clock"), formatTime(now, false), p.fg, "transparent", { shape: p.shape, colonColor: colon });
   byId("l-date").textContent = formatShortDate(now);
 }
 

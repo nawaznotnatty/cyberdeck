@@ -10,8 +10,8 @@ html {
   height: 100%;
   margin: 0;
   padding: 0;
-  background-color: #0A0A0A;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='2' cy='2' r='1' fill='%231E1E1E'/%3E%3C/svg%3E");
+  background-color: #000000;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22'%3E%3Ccircle cx='2' cy='2' r='0.9' fill='%23161616'/%3E%3C/svg%3E");
   background-repeat: repeat;
 }
 
@@ -22,8 +22,8 @@ body {
   font-family: Menlo, Consolas, monospace;
   font-size: 14px;
   line-height: 1.4;
-  background-color: #0A0A0A;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='2' cy='2' r='1' fill='%231E1E1E'/%3E%3C/svg%3E");
+  background-color: #000000;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22'%3E%3Ccircle cx='2' cy='2' r='0.9' fill='%23161616'/%3E%3C/svg%3E");
   background-repeat: repeat;
   color: #F4F4F4;
   overflow-x: hidden;
@@ -57,14 +57,14 @@ html.theme-field, body.theme-field {
 
 .l-topbar {
   width: 100%;
-  background: #0A0A0A;
-  border-bottom: 1px dashed #2A2A2A;
-  padding: 8px 12px;
+  background: #000000;
+  border-bottom: 0;
+  padding: 10px 14px;
 }
-body.theme-light .l-topbar { background: #EFEFEC; border-bottom-color: #CFCFC9; }
-body.theme-braun .l-topbar { background: #E3E4DF; border-bottom-style: solid; border-bottom-color: #B8B9B2; }
-body.theme-field .l-topbar { background: #161614; border-bottom-style: solid; border-bottom-color: #3D3D37; }
-body.theme-eink .l-topbar { background: #FFFFFF; border-bottom-color: #000000; }
+body.theme-light .l-topbar { background: #EFEFEC; border-bottom: 0; }
+body.theme-braun .l-topbar { background: #E3E4DF; border-bottom: 1px solid #B8B9B2; }
+body.theme-field .l-topbar { background: #161614; border-bottom: 1px solid #3D3D37; }
+body.theme-eink .l-topbar { background: #FFFFFF; border-bottom: 1.5px solid #000000; }
 
 .l-bar-table {
   width: 100%;
@@ -240,14 +240,15 @@ body.theme-eink .l-input { background: #FFFFFF; color: #000000; border-color: #0
 
 .l-card {
   background: #141414;
-  border: 1px solid #2A2A2A;
-  border-radius: 16px;
-  padding: 14px;
+  border: 1px solid #202020;
+  border-radius: 22px;
+  padding: 16px;
   overflow: hidden;
   word-wrap: break-word;
   overflow-wrap: break-word;
 }
-body.theme-light .l-card { background: #FFFFFF; border-color: #CFCFC9; }
+.l-gauge-card { padding: 12px; }
+body.theme-light .l-card { background: #FFFFFF; border-color: #DCDCD6; }
 body.theme-braun .l-card { background: #F4F4F1; border-color: #B8B9B2; border-radius: 2px; }
 body.theme-field .l-card { background: #22221F; border-color: #3D3D37; border-radius: 6px; }
 body.theme-eink .l-card { background: #FFFFFF; border-color: #000000; border-width: 2px; }
@@ -258,20 +259,20 @@ body.theme-eink .l-card { background: #FFFFFF; border-color: #000000; border-wid
   font-size: 10px;
   font-weight: bold;
   color: #9A9A9A;
-  margin-bottom: 10px;
-  padding-bottom: 6px;
-  border-bottom: 1px dashed #2A2A2A;
+  margin-bottom: 8px;
+  padding-bottom: 4px;
+  border-bottom: 0;
   letter-spacing: 1.5px;
   text-align: left;
 }
 .l-head-right { float: right; color: #F4F4F4; }
-body.theme-light .l-card-head { color: #525252; border-bottom-color: #CFCFC9; }
+body.theme-light .l-card-head { color: #525252; border-bottom: 0; }
 body.theme-light .l-head-right { color: #0A0A0A; }
-body.theme-braun .l-card-head { color: #4E4F4A; border-bottom-style: solid; border-bottom-color: #B8B9B2; }
+body.theme-braun .l-card-head { color: #4E4F4A; border-bottom: 1px solid #B8B9B2; }
 body.theme-braun .l-head-right { color: #111110; }
-body.theme-field .l-card-head { color: #A5A49B; border-bottom-style: solid; border-bottom-color: #3D3D37; }
+body.theme-field .l-card-head { color: #A5A49B; border-bottom: 1px solid #3D3D37; }
 body.theme-field .l-head-right { color: #F0EFEA; }
-body.theme-eink .l-card-head { color: #000000; border-bottom-color: #000000; }
+body.theme-eink .l-card-head { color: #000000; border-bottom: 1px solid #000000; }
 body.theme-eink .l-head-right { color: #000000; }
 
 .l-muted {
@@ -315,8 +316,8 @@ body.theme-eink .l-sub-hot { color: #D71921; }
 
 .l-ring-cv {
   display: inline-block;
-  width: 124px;
-  height: 110px;
+  width: 136px;
+  height: 120px;
 }
 
 .l-mirror {

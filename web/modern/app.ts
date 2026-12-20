@@ -166,8 +166,12 @@ function bootstrap(): void {
   const initialTheme = getTheme();
   setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase());
   setBtnContent(el("btn-arm"), "lock", "LOCKED");
-  setBtnContent(el("btn-oled"), "clock", "AOD");
-  setBtnContent(el("btn-edit"), "edit", "EDIT");
+  el("btn-oled").innerHTML = "";
+  el("btn-oled").appendChild(createIcon("clock", 18));
+  el("btn-edit").innerHTML = "";
+  el("btn-edit").appendChild(createIcon("edit", 18));
+  el("btn-legacy").innerHTML = "";
+  el("btn-legacy").appendChild(createIcon("legacy", 18));
   setBtnContent(el("btn-add-widget"), "plus", "TILE");
   setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
   setBtnContent(el("btn-close-editor"), "close", "CLOSE");
@@ -267,12 +271,14 @@ function bootstrap(): void {
     lastFocusedBeforeAOD = document.activeElement as HTMLElement | null;
     const screen = el("oled-screen");
     screen.classList.remove("hidden");
+    document.documentElement.classList.add("aod-open");
     document.body.classList.add("aod-open");
     screen.focus();
     renderClocks();
   };
   const closeAOD = () => {
     el("oled-screen").classList.add("hidden");
+    document.documentElement.classList.remove("aod-open");
     document.body.classList.remove("aod-open");
     if (lastFocusedBeforeAOD && typeof lastFocusedBeforeAOD.focus === "function") {
       lastFocusedBeforeAOD.focus();
@@ -301,12 +307,14 @@ function bootstrap(): void {
   el("btn-edit").onclick = () => {
     editMode = !editMode;
     el("btn-edit").setAttribute("aria-pressed", editMode ? "true" : "false");
+    el("btn-edit").classList.toggle("btn-edit-active", editMode);
     el("editor-panel").classList.toggle("hidden", !editMode);
     if (editMode) renderEditor();
   };
   el("btn-close-editor").onclick = () => {
     editMode = false;
     el("btn-edit").setAttribute("aria-pressed", "false");
+    el("btn-edit").classList.remove("btn-edit-active");
     el("editor-panel").classList.add("hidden");
   };
   el("btn-add-widget").onclick = () => {
@@ -620,6 +628,44 @@ function renderDeck(): void {
 }
 
 function buildTile(w: MultiSpanWidget): HTMLElement {
+  // Single-surface Nothing OS Quick-Setting Action Tiles (zero double-box nesting).
+  if (w.type === "button" || w.type === "toggle") {
+    const isMuteToggle = w.type === "toggle";
+    const isActiveDanger = isMuteToggle && Boolean(audioState.masterMuted);
+    const isPlayAction = w.action && w.action.target === "media_play_pause";
+    const isPlayingNow = Boolean(isPlayAction && isMediaPlaying());
+    const iconName = isMuteToggle
+      ? (audioState.masterMuted ? "mute" : "volume")
+      : isPlayAction
+        ? (isMediaPlaying() ? "pause" : "play")
+        : "play";
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "tile-qs" + (isActiveDanger ? " qs-danger" : isPlayingNow ? " qs-active" : "");
+    btn.dataset.id = w.id;
+    btn.dataset.type = w.type;
+    btn.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
+    btn.style.gridRow = `${w.row + 1} / span ${w.rowSpan}`;
+    if (isMuteToggle) btn.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
+    const statusDot = document.createElement("span");
+    statusDot.className = "tile-qs-dot";
+    statusDot.setAttribute("aria-hidden", "true");
+    btn.appendChild(statusDot);
+    btn.appendChild(createIcon(iconName, 26));
+    const lbl = document.createElement("span");
+    lbl.textContent = isMuteToggle && audioState.masterMuted ? "MUTED" : w.title;
+    btn.appendChild(lbl);
+    btn.onclick = () => {
+      if (w.action && w.action.kind === "macro") {
+        client.sendCommand("macro.exec", w.action.target, {}, (err) => {
+          if (err) showToast("Action failed: " + err.message, "error");
+          else showToast(w.title + " sent", "ok");
+        });
+      }
+    };
+    return btn;
+  }
+
   const card = document.createElement("section");
   const fb = feedbackStyles[w.id] || "";
   const isAlert = fb === "alert";
@@ -629,31 +675,35 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
   card.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
   card.style.gridRow = `${w.row + 1} / span ${w.rowSpan}`;
 
-  const head = document.createElement("div");
-  head.className = "tile-head";
-  const title = document.createElement("span");
-  title.textContent = w.title;
-  head.appendChild(title);
+  // Radial gauge tiles carry their own tucked label inside the 270-deg arc opening.
+  if (w.type !== "gauge") {
+    const head = document.createElement("div");
+    head.className = "tile-head";
+    const title = document.createElement("span");
+    title.textContent = w.title;
+    head.appendChild(title);
 
-  const badges = document.createElement("span");
-  badges.className = "tile-head-badges";
-  if (isAlert) {
-    const at = document.createElement("span");
-    at.className = "tile-alert-tag";
-    at.textContent = "ALERT";
-    badges.appendChild(at);
+    const badges = document.createElement("span");
+    badges.className = "tile-head-badges";
+    if (isAlert) {
+      const at = document.createElement("span");
+      at.className = "tile-alert-tag";
+      at.textContent = "ALERT";
+      badges.appendChild(at);
+    }
+    if (w.sticky) {
+      const pin = document.createElement("span");
+      pin.className = "tile-pin";
+      pin.textContent = "PIN";
+      badges.appendChild(pin);
+    }
+    if (badges.childNodes.length) head.appendChild(badges);
+    card.appendChild(head);
   }
-  if (w.sticky) {
-    const pin = document.createElement("span");
-    pin.className = "tile-pin";
-    pin.textContent = "PIN";
-    badges.appendChild(pin);
-  }
-  if (badges.childNodes.length) head.appendChild(badges);
-  card.appendChild(head);
 
   const body = document.createElement("div");
-  body.className = "tile-body";
+  const topAnchored = w.type === "feed" || w.type === "notes" || w.type === "files" || w.type === "mixer";
+  body.className = "tile-body" + (topAnchored ? " tile-body-top" : "");
 
   switch (w.type) {
     case "clock": {
@@ -687,7 +737,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       val.id = "val-" + w.id;
       val.textContent = Math.round(cur) + "%";
       const pk = document.createElement("span");
-      pk.className = "mono tag";
+      pk.className = "mono spark-peak";
       pk.id = "peak-" + w.id;
       pk.textContent = "PEAK " + peak + "%";
       topRow.appendChild(val);
@@ -707,19 +757,14 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       wrap.className = "gauge-wrap";
       const c = document.createElement("canvas");
       c.className = "gauge-canvas";
-      c.width = 160;
-      c.height = 144;
+      c.width = 180;
+      c.height = 160;
       c.id = "gauge-canvas-" + w.id;
       c.setAttribute("role", "meter");
       c.setAttribute("aria-valuemin", "0");
       c.setAttribute("aria-valuemax", "100");
       c.setAttribute("aria-label", w.title);
-      const sub = document.createElement("div");
-      sub.className = "gauge-sub";
-      sub.id = "gauge-sub-" + w.id;
-      sub.textContent = metric.toUpperCase() + " NOMINAL";
       wrap.appendChild(c);
-      wrap.appendChild(sub);
       body.appendChild(wrap);
       card.dataset.metric = metric;
       break;
@@ -746,8 +791,8 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       sRow.appendChild(sLine);
       if (st.badge) {
         const bg = document.createElement("span");
-        bg.className = "mono tag" + (isHot ? " tag-accent" : "");
-        bg.textContent = st.badge;
+        bg.className = "mono agent-badge-text" + (isHot ? " hot" : "");
+        bg.textContent = "// " + st.badge;
         sRow.appendChild(bg);
       }
       const msg = document.createElement("div");
@@ -771,8 +816,8 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       top.className = "media-top";
       const vinyl = document.createElement("canvas");
       vinyl.className = "vinyl-canvas";
-      vinyl.width = 84;
-      vinyl.height = 84;
+      vinyl.width = 104;
+      vinyl.height = 104;
       vinyl.dataset.role = "vinyl-canvas";
       const meta = document.createElement("div");
       meta.className = "media-meta";
@@ -889,35 +934,6 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         }
       }
       body.appendChild(list);
-      break;
-    }
-    case "button":
-    case "toggle": {
-      const isMuteToggle = w.type === "toggle";
-      const isActiveDanger = isMuteToggle && Boolean(audioState.masterMuted);
-      const isPlayAction = w.action && w.action.target === "media_play_pause";
-      const iconName = isMuteToggle
-        ? (audioState.masterMuted ? "mute" : "volume")
-        : isPlayAction
-          ? (isMediaPlaying() ? "pause" : "play")
-          : "play";
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn qs-btn" + (isActiveDanger ? " qs-danger" : isPlayAction && isMediaPlaying() ? " qs-active" : "");
-      if (isMuteToggle) b.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
-      b.appendChild(createIcon(iconName, 22));
-      const lbl = document.createElement("span");
-      lbl.textContent = isMuteToggle && audioState.masterMuted ? "MUTED" : w.title;
-      b.appendChild(lbl);
-      b.onclick = () => {
-        if (w.action && w.action.kind === "macro") {
-          client.sendCommand("macro.exec", w.action.target, {}, (err) => {
-            if (err) showToast("Action failed: " + err.message, "error");
-            else showToast(w.title + " sent", "ok");
-          });
-        }
-      };
-      body.appendChild(b);
       break;
     }
     case "touchpad": {
@@ -1202,14 +1218,14 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     }
     case "files": {
       const upLabel = document.createElement("label");
-      upLabel.className = "btn btn-pill";
+      upLabel.className = "btn btn-pill file-upload-btn";
       upLabel.appendChild(createIcon("upload", 15));
       const uTxt = document.createElement("span");
       uTxt.textContent = isUploading ? "UPLOADING..." : "UPLOAD FILE";
       upLabel.appendChild(uTxt);
       const up = document.createElement("input");
       up.type = "file";
-      up.className = "sr-only";
+      up.className = "file-overlay";
       up.disabled = isUploading;
       up.setAttribute("aria-label", "Upload file to Cyberdeck drop folder");
       up.onchange = () => {
@@ -1319,14 +1335,10 @@ function updateLiveMeters(): void {
       else val = telemetry.cpuPercent || 0;
       const cv = document.getElementById("gauge-canvas-" + w.id) as HTMLCanvasElement | null;
       if (cv) {
-        drawRadialGauge(cv, val, pal.fg, pal.dim, pal.accent, 85, shape);
+        const shortLabel = metric === "mem" ? "MEM" : metric === "disk" ? "DSK" : metric.toUpperCase();
+        drawRadialGauge(cv, val, pal.fg, pal.dim, pal.accent, 85, shape, shortLabel);
         cv.setAttribute("aria-valuenow", String(Math.round(val)));
-      }
-      const sub = document.getElementById("gauge-sub-" + w.id);
-      if (sub) {
-        const hot = Math.round(val) >= 85;
-        sub.textContent = hot ? "HIGH // " + Math.round(val) + "%" : "NOMINAL";
-        sub.classList.toggle("hot", hot);
+        cardAlertSync(w.id, Math.round(val) >= 85);
       }
     }
   }
@@ -1347,6 +1359,11 @@ function updateLiveMeters(): void {
   }
 }
 
+function cardAlertSync(widgetId: string, hot: boolean): void {
+  const elCard = document.querySelector(`.tile[data-id="${widgetId}"]`);
+  if (elCard) elCard.classList.toggle("alert", hot);
+}
+
 function renderClocks(): void {
   const now = new Date();
   const pal = getPalette();
@@ -1357,7 +1374,7 @@ function renderClocks(): void {
 
   const canvases = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="clock-canvas"]');
   for (let i = 0; i < canvases.length; i++) {
-    drawDotClock(canvases[i], timeStr, pal.fg, pal.clockDim, { shape, colonColor: colonCol });
+    drawDotClock(canvases[i], timeStr, pal.fg, "transparent", { shape, colonColor: colonCol });
   }
   const dates = document.querySelectorAll<HTMLElement>('[data-role="clock-date"]');
   for (let i = 0; i < dates.length; i++) {
