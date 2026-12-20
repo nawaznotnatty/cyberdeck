@@ -17,6 +17,8 @@ Every release or milestone change must pass all automated checks before acceptan
 | **Pure-Go `CGO_ENABLED=0` Cross-Compile** | `./scripts/verify.sh` (`[5/6]`) | Clean `CGO_ENABLED=0` builds for `linux/amd64`, `linux/arm64` (`-tags osusergo,netgo`), `windows/amd64`, `windows/arm64`, `darwin/amd64`, `darwin/arm64`, plus `cmd/cyberdeck-satellite` (`linux/arm` GOARM=7, `linux/arm64`). |
 | **Live End-to-End Smoke Suite** | `./scripts/smoke_e2e.sh <bin>` | Verifies `0600` `launch.secret`, `401`/`404` listener isolation, QR/PIN pairing + one-time replay rejection, owner vs guest least-privilege scopes, `ARMED` interlock, e-ink PNG `<= 90 KB` + `nosniff`, and live MCP -> WS/SSE/XHR propagation. |
 | **Extended Feature Verification Suite** | `./scripts/verify_features.sh` | Verifies `?profile=`, `GET /admin/v1/deck`, `GET /api/v1/approvals`, `GET /api/v1/mirror/displays`, multi-step macros + transitive `ARMED`, clipboard bounds, new MCP tools, E-Ink `hud\|focus\|agent\|radar` + `ETag`/`304`, `--emit-mcp-config`, and `/app/` + `/legacy/` serving. |
+| **Dependency & Vulnerability Audits (CI)** | `govulncheck ./cmd/... ./internal/...` & `npm --prefix web audit --audit-level=high` | Zero known reachable Go vulnerabilities (`go 1.27.5` in `go.mod`) and zero high/critical npm vulnerabilities. |
+| **Android Kiosk APK Build & Signature Verify** | `./clients/android/build.sh` (or Docker) + `apksigner verify --verbose` | Compiles against `platforms;android-35` / `build-tools;35.0.0` (`minSdk 19`, `targetSdk 35`, zero AndroidX) with verified v1/v2/v3 APK signatures. |
 
 ---
 

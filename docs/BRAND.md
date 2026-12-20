@@ -32,7 +32,7 @@ Generated deterministically by [gen_brand_assets.py](../scripts/gen_brand_assets
 | Open Graph Card | `assets/brand/social-og.svg` | `1200×630` social share preview card. |
 
 ### Construction & Clear Space
-- **Geometry:** 13 circular dots arranged along a `276°` arc (`42° → 318°`) opening right, paired with one solid `#D71921` crimson live dot offset `+0.22 × R` toward the opening mouth. At `<= 32px` (favicon, 24×24 tray), dot count drops to 9 for optical clarity.
+- **Geometry:** 13 circular dots arranged along a `276°` arc (`42° → 318°`) opening right, paired with one solid `#D71921` crimson live dot offset `+0.22 × R` toward the opening mouth. At `<= 32px` (favicon, `24×24` system tray icon), dot count drops to 9 for optical clarity. The Android Kiosk launcher icon (`clients/android/build.sh`) renders the same N-Dot C-arc at `96×96` PNG.
 - **Clear space:** Maintain at least `0.25 × mark width` on all four sides.
 - **Do not:** Rotate the mark, recolor the crimson dot to blue/purple/green, add drop shadows or gradients, or outline the dots.
 
@@ -44,8 +44,8 @@ Every theme is user-selectable inside the Cyberdeck UI (`/app/` theme menu and `
 
 | Theme ID | Name | Inspired By | Canvas | Surface | Ink | Corner Radius | Dot Shape | Rule Style |
 |---|---|---|---|---|---|---|---|---|
-| `dark` | Nothing OS Dark | Nothing OS 2.x/3.x | `#0A0A0A` (dot grid) | `#141414` | `#F4F4F4` | `20px` / pill | Circle | `1px dashed` |
-| `light` | Nothing OS Light | Nothing OS Bone Paper | `#EFEFEC` (dot grid) | `#FFFFFF` | `#0A0A0A` | `20px` / pill | Circle | `1px dashed` |
+| `dark` | Nothing OS Dark | Nothing OS 2.x/3.x | `#000000` OLED (dot grid, `#0A0A0A` inset) | `#141414` | `#F4F4F4` | `26px` / pill | Circle | Borderless / spacing |
+| `light` | Nothing OS Light | Nothing OS Bone Paper | `#EFEFEC` (dot grid, `#E6E6E1` inset) | `#FFFFFF` | `#0A0A0A` | `26px` / pill | Circle | Borderless / spacing |
 | `braun` | Braun Brutalism | Dieter Rams / T3 / ET66 | `#E3E4DF` (flat) | `#F4F4F1` | `#111110` | `2px` sharp | Square | `1px solid` |
 | `field` | Field Instrument | Teenage Engineering | `#161614` (cross dots) | `#22221F` | `#F0EFEA` | `6px` chamfer | Square | `1px solid` |
 | `eink` | E-Ink Paper | High-contrast e-paper | `#FFFFFF` (flat) | `#FFFFFF` | `#000000` | `12px` / crisp | Square | `1.5px solid` |

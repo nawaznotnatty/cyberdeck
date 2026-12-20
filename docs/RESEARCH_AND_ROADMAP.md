@@ -1,6 +1,8 @@
 # Cyberdeck Ecosystem Research, Best Practices & Roadmap
 
-> **Purpose:** Competitive analysis across all five Cyberdeck product pillars, engineering and UX best practices distilled from comparable open-source and commercial tools, milestone-mapped improvements (`M2`–`M5`), future roadmap ideas, and an explicit record of out-of-scope / invariant-conflicting concepts rejected under [`AGENTS.md`](../AGENTS.md).
+> **Purpose:** Competitive analysis across all five Cyberdeck product pillars, engineering and UX best practices distilled from comparable open-source and commercial tools, milestone-mapped improvements (`M2`–`M5`, **shipped in `v1.1.0`**), future roadmap ideas, and an explicit record of out-of-scope / invariant-conflicting concepts rejected under [`AGENTS.md`](../AGENTS.md).
+>
+> **Status (`v1.1.0`):** Every improvement listed in Section 2 is implemented on `main`, verified by `./scripts/verify.sh`, `./scripts/verify_features.sh`, and GitHub Actions CI, and released in [`v1.1.0`](https://github.com/nawaznotnatty/cyberdeck/releases/tag/v1.1.0).
 
 ---
 
