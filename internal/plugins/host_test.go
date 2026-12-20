@@ -2,6 +2,10 @@ package plugins
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,5 +73,34 @@ func TestSafeModeBypassesPlugins(t *testing.T) {
 	}
 	if len(h.List()) != 0 {
 		t.Fatal("expected empty plugin list in safe mode")
+	}
+}
+
+func TestPluginHandlerJSONEscapingAndBodyLimit(t *testing.T) {
+	t.Parallel()
+	h := NewHost(false)
+	defer h.Close()
+
+	// Special quotes in protocol error must still emit valid JSON with application/json content-type.
+	req := httptest.NewRequest("POST", "/plugin/v1/register", strings.NewReader(`{"id":"p1","minProtocol":"bad\"proto\nline"}`))
+	rec := httptest.NewRecorder()
+	h.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/json") {
+		t.Fatalf("expected application/json, got %q", ct)
+	}
+	var parsed map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil || parsed["error"] == "" {
+		t.Fatalf("invalid error JSON %q: %v", rec.Body.String(), err)
+	}
+
+	// Oversized payload (> 256 KiB) must be rejected cleanly.
+	big := `{"id":"` + strings.Repeat("a", 300*1024) + `"}`
+	recBig := httptest.NewRecorder()
+	h.Handler().ServeHTTP(recBig, httptest.NewRequest("POST", "/plugin/v1/register", strings.NewReader(big)))
+	if recBig.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on oversized plugin manifest, got %d", recBig.Code)
 	}
 }

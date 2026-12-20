@@ -18,6 +18,7 @@ var ErrPairingRateLimited = errors.New("too many failed pairing attempts; try ag
 const (
 	maxFailuresPerIP     = 5
 	maxFailuresGlobal    = 15
+	maxTrackedIPFails    = 1024
 	pairingLockoutPeriod = 30 * time.Second
 )
 
@@ -156,6 +157,16 @@ func (pm *PairManager) recordFailureLocked(remoteIP string, now time.Time) {
 	if remoteIP != "" {
 		st, exists := pm.ipFails[remoteIP]
 		if !exists {
+			if len(pm.ipFails) >= maxTrackedIPFails {
+				for ip, entry := range pm.ipFails {
+					if !now.Before(entry.lockedUntil) && entry.count == 0 {
+						delete(pm.ipFails, ip)
+					}
+				}
+				if len(pm.ipFails) >= maxTrackedIPFails {
+					return
+				}
+			}
 			st = &ipFailState{}
 			pm.ipFails[remoteIP] = st
 		}

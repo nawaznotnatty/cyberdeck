@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -38,10 +39,10 @@ type Manifest struct {
 
 // QueuedMessage is buffered in PLUGIN_QUEUES until a plugin finishes registering.
 type QueuedMessage struct {
-	Context   InvokeContext  `json:"context"`
-	Action    string         `json:"action"`
-	Params    map[string]any `json:"params,omitempty"`
-	QueuedAt  time.Time      `json:"queuedAt"`
+	Context  InvokeContext  `json:"context"`
+	Action   string         `json:"action"`
+	Params   map[string]any `json:"params,omitempty"`
+	QueuedAt time.Time      `json:"queuedAt"`
 }
 
 type pluginEntry struct {
@@ -261,28 +262,27 @@ func (h *Host) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /plugin/v1/register", func(w http.ResponseWriter, r *http.Request) {
 		var m Manifest
-		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
-			http.Error(w, `{"error":"invalid manifest"}`, http.StatusBadRequest)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&m); err != nil {
+			writePluginJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid manifest"})
 			return
 		}
 		if err := h.Register(context.Background(), m); err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusForbidden)
+			writePluginJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "registered", "protocol": ProtocolVersion, "pluginId": m.ID})
+		writePluginJSON(w, http.StatusOK, map[string]any{"status": "registered", "protocol": ProtocolVersion, "pluginId": m.ID})
 	})
 	mux.HandleFunc("POST /plugin/v1/events", func(w http.ResponseWriter, r *http.Request) {
 		if h.safeMode {
-			http.Error(w, `{"error":"safe mode enabled"}`, http.StatusForbidden)
+			writePluginJSON(w, http.StatusForbidden, map[string]any{"error": "safe mode enabled"})
 			return
 		}
 		var body struct {
 			PluginID string         `json:"pluginId"`
 			Payload  map[string]any `json:"payload"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, `{"error":"invalid event"}`, http.StatusBadRequest)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&body); err != nil {
+			writePluginJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid event"})
 			return
 		}
 		h.mu.RLock()
@@ -291,10 +291,15 @@ func (h *Host) Handler() http.Handler {
 		if fn != nil {
 			fn(body.PluginID, body.Payload)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"accepted": true})
+		writePluginJSON(w, http.StatusOK, map[string]any{"accepted": true})
 	})
 	return mux
+}
+
+func writePluginJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 func containsString(list []string, target string) bool {

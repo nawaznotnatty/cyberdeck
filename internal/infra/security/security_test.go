@@ -206,4 +206,16 @@ func TestTokenExtractorsAndPendingApprovalLifecycle(t *testing.T) {
 	if _, err := pm.Resolve(req.ID, true, nil); err == nil {
 		t.Fatal("expected double resolve to fail")
 	}
+
+	// Rotating source IPs cannot grow ipFails beyond maxTrackedIPFails.
+	pm.mu.Lock()
+	now := time.Now()
+	for i := 0; i < maxTrackedIPFails+50; i++ {
+		pm.recordFailureLocked("10.0.0."+string(rune('0'+(i%10)))+"-"+time.Duration(i).String(), now)
+	}
+	count := len(pm.ipFails)
+	pm.mu.Unlock()
+	if count > maxTrackedIPFails {
+		t.Fatalf("ipFails exceeded cap: %d > %d", count, maxTrackedIPFails)
+	}
 }
