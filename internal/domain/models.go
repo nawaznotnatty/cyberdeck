@@ -486,6 +486,17 @@ func isValidProbeTarget(target string) bool {
 	return false
 }
 
+// MacroIndex returns a map of non-empty macro IDs to their MacroDef.
+func (d Deck) MacroIndex() map[string]MacroDef {
+	idx := make(map[string]MacroDef, len(d.Macros))
+	for _, m := range d.Macros {
+		if m.ID != "" {
+			idx[m.ID] = m
+		}
+	}
+	return idx
+}
+
 func validateMacroGraph(id string, depth int, visiting map[string]bool, macroMap map[string]MacroDef) error {
 	if depth > 4 {
 		return fmt.Errorf("macro %q exceeds max nesting depth 4", id)

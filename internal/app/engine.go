@@ -17,7 +17,6 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
-	"github.com/nawaznotnatty/cyberdeck/internal/providers/feeds"
 	"github.com/nawaznotnatty/cyberdeck/internal/transport"
 )
 
@@ -73,10 +72,10 @@ func (e *Engine) SyncServiceProbes(probes []domain.ServiceProbe) {
 		fn(cp)
 		return
 	}
-	if setter, ok := e.bundle.Feeds.(interface{ SetServiceProbes([]feeds.ServiceProbe) }); ok {
-		fp := make([]feeds.ServiceProbe, 0, len(cp))
+	if setter, ok := e.bundle.Feeds.(providers.ServiceProbeSetter); ok {
+		fp := make([]providers.ServiceProbe, 0, len(cp))
 		for _, sp := range cp {
-			fp = append(fp, feeds.ServiceProbe{Name: sp.Name, Target: sp.Target})
+			fp = append(fp, providers.ServiceProbe{Name: sp.Name, Target: sp.Target})
 		}
 		setter.SetServiceProbes(fp)
 	}
@@ -697,15 +696,20 @@ func (e *Engine) ExecuteAllowlistedAction(ctx context.Context, actionID string) 
 	return e.runMacroByID(ctx, deck, actionID)
 }
 
-func (e *Engine) runMacroByID(ctx context.Context, deck domain.Deck, macroID string) (string, error) {
-	macroMap := make(map[string]domain.MacroDef, len(deck.Macros))
-	for _, m := range deck.Macros {
-		if m.ID != "" {
-			macroMap[m.ID] = m
-		}
+func (e *Engine) addNoteAndPublish(text string) (domain.NoteEntry, error) {
+	entry, err := e.store.AddNote(text)
+	if err != nil {
+		return domain.NoteEntry{}, err
 	}
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
+	}
+	return entry, nil
+}
+
+func (e *Engine) runMacroByID(ctx context.Context, deck domain.Deck, macroID string) (string, error) {
 	budget := 10 * time.Second
-	return e.runMacroByIDWithGuard(ctx, macroMap, macroID, 0, make(map[string]bool), &budget)
+	return e.runMacroByIDWithGuard(ctx, deck.MacroIndex(), macroID, 0, make(map[string]bool), &budget)
 }
 
 func macroRequiresArm(macroID string, depth int, visiting map[string]bool, macroMap map[string]domain.MacroDef) (bool, error) {
@@ -785,12 +789,9 @@ func (e *Engine) runMacroByIDWithGuard(ctx context.Context, macroMap map[string]
 				}
 				outputs = append(outputs, "audio:"+step.Target)
 			case "note":
-				entry, err := e.store.AddNote(step.Target)
+				entry, err := e.addNoteAndPublish(step.Target)
 				if err != nil {
 					return "", err
-				}
-				if e.hub != nil {
-					e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
 				}
 				outputs = append(outputs, "note:"+entry.ID)
 			case "delay":
@@ -842,12 +843,9 @@ func (e *Engine) runMacroByIDWithGuard(ctx context.Context, macroMap map[string]
 		}
 	}
 	if strings.HasPrefix(m.Command, "internal:note:") {
-		entry, err := e.store.AddNote(strings.TrimPrefix(m.Command, "internal:note:"))
+		entry, err := e.addNoteAndPublish(strings.TrimPrefix(m.Command, "internal:note:"))
 		if err != nil {
 			return "", err
-		}
-		if e.hub != nil {
-			e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
 		}
 		return "note:" + entry.ID, nil
 	}
@@ -962,13 +960,7 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
 		}
 		deck := e.store.GetDeck()
-		macroMap := make(map[string]domain.MacroDef, len(deck.Macros))
-		for _, m := range deck.Macros {
-			if m.ID != "" {
-				macroMap[m.ID] = m
-			}
-		}
-		highRisk, hrErr := macroRequiresArm(req.Target, 0, make(map[string]bool), macroMap)
+		highRisk, hrErr := macroRequiresArm(req.Target, 0, make(map[string]bool), deck.MacroIndex())
 		if highRisk {
 			e.mu.RLock()
 			verify := e.onArmVerify
@@ -1230,11 +1222,10 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
 		}
 		text, _ := req.Params["text"].(string)
-		entry, err := e.store.AddNote(text)
+		entry, err := e.addNoteAndPublish(text)
 		if err != nil {
 			return nil, http.StatusBadRequest, err
 		}
-		e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
 		return entry, http.StatusOK, nil
 
 	case "state.sync":
