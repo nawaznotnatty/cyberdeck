@@ -1385,8 +1385,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = writeWSJSON(ctx, conn, hello)
 
+	// LIFO defer order guarantees cancel() -> wg.Wait() -> conn.Close().
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
+
 	// Keepalive ping loop enforcing idle read deadline = ping_interval + pong_timeout.
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		pingTicker := time.NewTicker(s.cfg.PingInterval)
 		defer pingTicker.Stop()
 		for {
@@ -1414,7 +1421,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// Writer goroutine draining hub outbound queue.
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():

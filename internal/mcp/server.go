@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/app"
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
@@ -60,7 +62,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	var req rpcRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
 		return
 	}
@@ -204,12 +206,8 @@ func (s *Server) handleToolCall(w http.ResponseWriter, ctx context.Context, req 
 			toolErr = fmt.Errorf("message is required")
 			break
 		}
-		if len(message) > 512 {
-			message = message[:512]
-		}
-		if len(title) > 120 {
-			title = title[:120]
-		}
+		message = truncateUTF8(message, 512)
+		title = truncateUTF8(title, 120)
 		if level == "" {
 			level = "info"
 		}
@@ -322,6 +320,17 @@ func (s *Server) handleToolCall(w http.ResponseWriter, ctx context.Context, req 
 func writeRPC(w http.ResponseWriter, resp rpcResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 func toolDefinitions() []map[string]any {

@@ -513,7 +513,9 @@ func main() {
 	hostname, _ := os.Hostname()
 	_, pubPortStr, _ := net.SplitHostPort(*publicAddr)
 	pubPort := 9443
-	fmt.Sscanf(pubPortStr, "%d", &pubPort)
+	if parsed, err := strconv.Atoi(pubPortStr); err == nil && parsed > 0 {
+		pubPort = parsed
+	}
 	adv := discovery.NewAdvertiser(discovery.Announcement{
 		HostID:   id.HostID,
 		Hostname: hostname,

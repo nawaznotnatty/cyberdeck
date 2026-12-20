@@ -76,10 +76,25 @@ func (s *idempotencyStore) claim(key, reqHash string) (idemState, int, []byte) {
 		return idemCompleted, existing.status, cp
 	}
 
-	if len(s.entries) >= s.maxSize && len(s.order) > 0 {
-		evict := s.order[0]
-		s.order = s.order[1:]
-		delete(s.entries, evict)
+	for len(s.entries) >= s.maxSize && len(s.order) > 0 {
+		evictIdx := -1
+		for i, k := range s.order {
+			e, ok := s.entries[k]
+			if !ok {
+				evictIdx = i
+				break
+			}
+			if !e.inFlight {
+				evictIdx = i
+				break
+			}
+		}
+		if evictIdx < 0 {
+			return idemInFlight, 0, nil
+		}
+		evictKey := s.order[evictIdx]
+		s.order = append(s.order[:evictIdx], s.order[evictIdx+1:]...)
+		delete(s.entries, evictKey)
 	}
 	s.entries[key] = &idemEntry{
 		reqHash:   reqHash,
@@ -106,6 +121,12 @@ func (s *idempotencyStore) release(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.entries, key)
+	for i, k := range s.order {
+		if k == key {
+			s.order = append(s.order[:i], s.order[i+1:]...)
+			break
+		}
+	}
 }
 
 func (s *idempotencyStore) pruneLocked(now time.Time) {
@@ -133,6 +154,11 @@ func normalizeIdempotencyKey(raw string) (string, bool) {
 	k := strings.TrimSpace(raw)
 	if len(k) > maxIdempotencyKeyLen {
 		return "", false
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] < 0x20 || k[i] == 0x7f {
+			return "", false
+		}
 	}
 	return k, true
 }

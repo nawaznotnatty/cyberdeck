@@ -32,12 +32,18 @@ func ServePTYWS(ptyProv providers.PTYProvider, pingInterval, pongTimeout time.Du
 		_ = conn.Write(ctx, websocket.MessageText, MarshalEnvelope(Envelope{Type: "error", TS: time.Now().UnixMilli(), Payload: map[string]string{"error": err.Error()}}))
 		return
 	}
-	defer sess.Close()
 
 	idleTimeout := IdleReadDeadline(pingInterval, pongTimeout)
 
-	// PTY -> WebSocket reader goroutine.
+	// PTY -> WebSocket reader goroutine; wait for exit after closing sess so conn is never written after Close.
+	done := make(chan struct{})
+	defer func() {
+		cancel()
+		_ = sess.Close()
+		<-done
+	}()
 	go func() {
+		defer close(done)
 		buf := make([]byte, 4096)
 		for {
 			n, err := sess.Read(buf)

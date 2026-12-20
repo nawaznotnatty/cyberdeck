@@ -687,12 +687,20 @@ func TestErrorCodesETagIfMatchAndIdempotency(t *testing.T) {
 		t.Fatalf("expected 400 on oversized Idempotency-Key, got %d", rLong.StatusCode)
 	}
 
-	// Atomic in-flight conflict check on idempotencyStore.
+	// Atomic in-flight conflict check + release compaction + control-char key rejection + in-flight eviction guard.
+	if _, ok := normalizeIdempotencyKey("bad\nkey"); ok {
+		t.Fatal("expected control character in Idempotency-Key to be rejected")
+	}
 	is := newIdempotencyStore()
+	is.maxSize = 1
 	st1, _, _ := is.claim("k-flight", "h1")
 	st2, _, _ := is.claim("k-flight", "h1")
-	if st1 != idemNew || st2 != idemInFlight {
-		t.Fatalf("expected idemNew then idemInFlight, got %v %v", st1, st2)
+	st3, _, _ := is.claim("k-other", "h2")
+	if st1 != idemNew || st2 != idemInFlight || st3 != idemInFlight {
+		t.Fatalf("expected idemNew/idemInFlight/idemInFlight, got %v %v %v", st1, st2, st3)
 	}
 	is.release("k-flight")
+	if len(is.order) != 0 {
+		t.Fatalf("expected release to compact order slice, got %v", is.order)
+	}
 }

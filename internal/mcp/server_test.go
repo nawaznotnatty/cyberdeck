@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/app"
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
@@ -227,6 +228,9 @@ func TestMCPExtendedTools(t *testing.T) {
 	}
 	if !sawNotify || !sawCleared {
 		t.Fatalf("expected notify=%v and agent.cleared=%v in hub events", sawNotify, sawCleared)
+	}
+	if cut := truncateUTF8(strings.Repeat("é", 400), 512); !utf8.ValidString(cut) || len(cut) > 512 {
+		t.Fatalf("truncateUTF8 produced invalid UTF-8 or exceeded cap: valid=%v len=%d", utf8.ValidString(cut), len(cut))
 	}
 }
 
