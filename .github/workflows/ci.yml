@@ -9,9 +9,73 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  web-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Type-check, build, ES5 check, and legacy CSS check
+        run: npm --prefix web run verify
+
+      - name: Report bundle sizes
+        run: |
+          {
+            echo "### Web Bundle Sizes"
+            echo '```text'
+            du -sh web/dist/modern web/dist/legacy
+            ls -lh web/dist/modern web/dist/legacy
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Audit web dependencies (high+)
+        run: npm --prefix web audit --audit-level=high
+
+  security-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./cmd/... ./internal/...
+
+  goreleaser-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate GoReleaser configuration
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: check
+
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -32,8 +96,27 @@ jobs:
       - name: Run master Cyberdeck verification gate
         run: ./scripts/verify.sh
 
+      - name: Generate Go coverage summary
+        run: |
+          go test -race -count=1 -coverprofile=coverage.out ./cmd/... ./internal/...
+          {
+            echo "### Go Coverage Summary"
+            echo '```text'
+            go tool cover -func=coverage.out | tail -n 1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 14
+
   android-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -41,8 +124,13 @@ jobs:
         run: |
           docker build -t cyberdeck-android-builder clients/android
           docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder
+          test -s clients/android/cyberdeck-kiosk.apk
+          (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)
 
       - uses: actions/upload-artifact@v4
         with:
           name: cyberdeck-kiosk-apk
-          path: clients/android/cyberdeck-kiosk.apk
+          path: |
+            clients/android/cyberdeck-kiosk.apk
+            clients/android/cyberdeck-kiosk.apk.sha256
+          retention-days: 14

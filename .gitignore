@@ -10,6 +10,7 @@
 *.out
 /cyberdeck
 /cyberdeck-satellite
+cmd/cyberdeck/rsrc_windows_*.syso
 
 # Node / Web
 web/node_modules/
@@ -31,6 +32,7 @@ launch.secret
 # Android
 clients/android/build/
 clients/android/*.apk
+clients/android/*.apk.sha256
 clients/android/*.idsig
 clients/android/*.keystore
 clients/android/*.jks

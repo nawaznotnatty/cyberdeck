@@ -9,9 +9,14 @@ permissions:
   contents: write
   id-token: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,15 +35,18 @@ jobs:
 
       - uses: sigstore/cosign-installer@v3
 
-      - name: Verify before release
+      - name: Verify and audit before release
         run: |
           npm --prefix web ci
+          npm --prefix web audit --audit-level=high
           ./scripts/verify.sh
 
-      - name: Build Android Kiosk APK
+      - name: Build Android Kiosk APK and checksum
         run: |
           docker build -t cyberdeck-android-builder clients/android
           docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder
+          test -s clients/android/cyberdeck-kiosk.apk
+          (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)
 
       - name: Run GoReleaser (no binary packing, SHA-256 checksums)
         uses: goreleaser/goreleaser-action@v6
@@ -48,7 +56,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload APK to GitHub Release
+      - name: Upload APK and checksum to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" clients/android/cyberdeck-kiosk.apk --clobber
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release upload "$TAG" \
+            clients/android/cyberdeck-kiosk.apk \
+            clients/android/cyberdeck-kiosk.apk.sha256 \
+            --clobber
+          {
+            echo "### Release Artifacts (${TAG})"
+            echo '```text'
+            cat clients/android/cyberdeck-kiosk.apk.sha256
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

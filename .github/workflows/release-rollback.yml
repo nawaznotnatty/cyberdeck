@@ -1,0 +1,44 @@
+name: Release Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      bad_tag:
+        description: "Release tag to mark as prerelease (e.g. v1.0.2)"
+        required: true
+        type: string
+      fallback_tag:
+        description: "Previous healthy release tag to mark as latest (e.g. v1.0.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Mark bad release as prerelease and restore fallback as latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BAD_TAG: ${{ inputs.bad_tag }}
+          FALLBACK_TAG: ${{ inputs.fallback_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! gh release view "$BAD_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "ERROR: bad_tag release not found: $BAD_TAG"
+            exit 1
+          fi
+          if ! gh release view "$FALLBACK_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "ERROR: fallback_tag release not found: $FALLBACK_TAG"
+            exit 1
+          fi
+          gh release edit "$BAD_TAG" --repo "$REPO" --prerelease --latest=false
+          gh release edit "$FALLBACK_TAG" --repo "$REPO" --prerelease=false --latest
+          {
+            echo "### Release Rollback Completed"
+            echo "- Marked \`${BAD_TAG}\` as prerelease (no longer latest)."
+            echo "- Promoted \`${FALLBACK_TAG}\` as latest release."
+          } >> "$GITHUB_STEP_SUMMARY"
