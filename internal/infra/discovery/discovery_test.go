@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"bytes"
+	"image/png"
 	"net"
 	"testing"
 )
@@ -77,12 +78,20 @@ func TestQRRendering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodePairQRJSON: %v", err)
 	}
-	png, err := RenderQRPNG(payload, 256)
+	pngBytes, err := RenderQRPNG(payload, 256)
 	if err != nil {
 		t.Fatalf("RenderQRPNG: %v", err)
 	}
-	if !bytes.HasPrefix(png, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+	if !bytes.HasPrefix(pngBytes, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
 		t.Fatal("QR output is not a valid PNG")
+	}
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("png.Decode QR: %v", err)
+	}
+	r, g, b, _ := img.At(0, 0).RGBA()
+	if r != 0xffff || g != 0xffff || b != 0xffff {
+		t.Fatalf("QR quiet-zone corner pixel expected pure white, got rgba=(%x,%x,%x)", r, g, b)
 	}
 	term, err := RenderQRTerminal(payload)
 	if err != nil || len(term) < 50 {

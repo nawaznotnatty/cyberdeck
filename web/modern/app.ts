@@ -284,14 +284,22 @@ function respondApproval(approved: boolean): void {
   });
 }
 
+function resetArmUI(): void {
+  armToken = "";
+  if (armTimer !== null) {
+    window.clearTimeout(armTimer);
+    armTimer = null;
+  }
+  const btn = el("btn-arm");
+  btn.textContent = "LOCKED";
+  btn.classList.remove("armed");
+}
+
 function toggleArm(): void {
   const btn = el("btn-arm");
   if (armToken) {
     client.requestJSON("POST", "/api/v1/interlock/lock", {}, () => {
-      armToken = "";
-      if (armTimer !== null) window.clearTimeout(armTimer);
-      btn.textContent = "LOCKED";
-      btn.classList.remove("armed");
+      resetArmUI();
     });
     return;
   }
@@ -300,7 +308,9 @@ function toggleArm(): void {
   client.requestJSON("POST", "/api/v1/interlock/arm", { scope }, (err, _st, data) => {
     if (err || !data || !data.armToken) {
       btn.textContent = "DENIED";
-      window.setTimeout(() => (btn.textContent = "LOCKED"), 1200);
+      window.setTimeout(() => {
+        if (!armToken) btn.textContent = "LOCKED";
+      }, 1200);
       return;
     }
     armToken = data.armToken;
@@ -308,9 +318,7 @@ function toggleArm(): void {
     btn.classList.add("armed");
     if (armTimer !== null) window.clearTimeout(armTimer);
     armTimer = window.setTimeout(() => {
-      armToken = "";
-      btn.textContent = "LOCKED";
-      btn.classList.remove("armed");
+      resetArmUI();
     }, 28000);
   });
 }
@@ -624,6 +632,8 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         }
         const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
         const url = proto + window.location.host + "/api/v1/pty/ws?token=" + encodeURIComponent(client.getToken()) + "&armToken=" + encodeURIComponent(armToken);
+        // Single-use armToken is consumed during upgrade; reset UI immediately to LOCKED.
+        resetArmUI();
         ptyWS = new WebSocket(url);
         ptyWS.onmessage = (ev) => {
           try {
@@ -869,9 +879,11 @@ function saveDeck(): void {
   if (!deck) return;
   const msg = el("editor-msg");
   const headers: Record<string, string> = {};
+  const hadArm = Boolean(armToken);
   if (armToken) headers["X-Cyberdeck-Arm-Token"] = armToken;
   client.requestJSON("PUT", "/api/v1/deck", deck, (err) => {
-    msg.textContent = err ? "Save failed: " + err.message : "Deck saved atomically.";
+    if (hadArm) resetArmUI();
+    msg.textContent = err ? "Save failed: " + err.message : "Deck saved atomically. Interlock reset to LOCKED.";
   }, headers);
 }
 

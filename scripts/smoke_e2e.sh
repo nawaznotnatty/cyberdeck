@@ -63,14 +63,17 @@ if [[ "$PERM" != "600" ]]; then
   exit 1
 fi
 
-# 1. Admin rejects missing secret (401) and accepts valid secret (200).
+# 1. Admin rejects missing secret (401) and accepts valid secret (200), including /admin/v1/ui.
 CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}/admin/v1/status")"
 [[ "$CODE" == "401" ]] || { echo "FAIL: expected admin 401 without secret, got $CODE"; exit 1; }
+CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}/admin/v1/ui")"
+[[ "$CODE" == "401" ]] || { echo "FAIL: expected admin UI 401 without secret, got $CODE"; exit 1; }
 CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}/admin/v1/status")"
 [[ "$CODE" == "200" ]] || { echo "FAIL: expected admin 200 with secret, got $CODE"; exit 1; }
+curl -sf -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}/admin/v1/ui" | grep -q 'btn-dt-rotate' || { echo "FAIL: admin UI missing display token controls"; exit 1; }
 
 # 2. Public listener blocks unpaired requests (401) and never exposes admin/mcp (404).
-for p in /admin/v1/status /mcp; do
+for p in /admin/v1/status /admin/v1/ui /mcp; do
   CODE="$(curl -s -o /dev/null -w '%{http_code}' "${PUB_URL}${p}")"
   [[ "$CODE" == "404" ]] || { echo "FAIL: expected public $p -> 404, got $CODE"; exit 1; }
 done
@@ -78,9 +81,20 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' "${PUB_URL}/api/v1/deck")"
 [[ "$CODE" == "401" ]] || { echo "FAIL: expected public unpaired /api/v1/deck -> 401, got $CODE"; exit 1; }
 
 # 3. Full pairing flow: owner + non-owner least-privilege check.
-PAIR_TOKEN="$(curl -sf -X POST "${ADMIN_URL}/admin/v1/pairing/open" \
+PAIR_OPEN_JSON="$(curl -sf -X POST "${ADMIN_URL}/admin/v1/pairing/open" \
   -H "X-Cyberdeck-Launch-Secret: $SECRET" \
-  -H "Content-Type: application/json" -d '{}' | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).token)')"
+  -H "Content-Type: application/json" -d '{}')"
+PAIR_TOKEN="$(printf '%s' "$PAIR_OPEN_JSON" | node -e '
+const d = JSON.parse(require("fs").readFileSync(0,"utf8"));
+const qr = JSON.parse(d.qrPayload);
+for (const h of (qr.hosts || [])) {
+  if (h.startsWith("0.0.0.0:") || h.startsWith("127.0.0.1:")) {
+    console.error("FAIL: QR payload contains non-routable host:", h);
+    process.exit(1);
+  }
+}
+console.log(d.token);
+')"
 
 OWNER_JSON="$(curl -sf -X POST "${PUB_URL}/api/v1/pair/request" \
   -H "Content-Type: application/json" \

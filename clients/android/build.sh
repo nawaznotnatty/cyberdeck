@@ -52,16 +52,38 @@ javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -classpath "$ANDROID_JAR
 
 "${BUILD_TOOLS}/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
 
-KEYSTORE="$OUT/debug.keystore"
-if [[ ! -f "$KEYSTORE" ]]; then
-  keytool -genkeypair -v -keystore "$KEYSTORE" -storepass android -alias cyberdeck \
-    -keypass android -keyalg RSA -keysize 2048 -validity 3650 \
-    -dname "CN=Cyberdeck Kiosk,O=Cyberdeck,C=US" >/dev/null 2>&1
+# Support persistent release keystore via env vars; fall back to debug keystore for local builds.
+if [[ -n "${KEYSTORE_PATH:-}" ]]; then
+  if [[ ! -f "$KEYSTORE_PATH" ]]; then
+    echo "ERROR: KEYSTORE_PATH=${KEYSTORE_PATH} does not exist"
+    exit 1
+  fi
+  if [[ -z "${KEYSTORE_PASS:-}" || -z "${KEY_ALIAS:-}" ]]; then
+    echo "ERROR: KEYSTORE_PASS and KEY_ALIAS are required when KEYSTORE_PATH is set"
+    exit 1
+  fi
+  KS_FILE="$KEYSTORE_PATH"
+  KS_PASS="$KEYSTORE_PASS"
+  KS_ALIAS="$KEY_ALIAS"
+  KS_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
+  SIGN_MODE="release"
+else
+  KS_FILE="$OUT/debug.keystore"
+  KS_PASS="android"
+  KS_ALIAS="cyberdeck"
+  KS_KEY_PASS="android"
+  SIGN_MODE="debug"
+  if [[ ! -f "$KS_FILE" ]]; then
+    keytool -genkeypair -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KS_ALIAS" \
+      -keypass "$KS_KEY_PASS" -keyalg RSA -keysize 2048 -validity 3650 \
+      -dname "CN=Cyberdeck Kiosk,O=Cyberdeck,C=US" >/dev/null 2>&1
+  fi
 fi
 
 "${BUILD_TOOLS}/apksigner" sign \
-  --ks "$KEYSTORE" --ks-pass pass:android --key-pass pass:android \
+  --ks "$KS_FILE" --ks-key-alias "$KS_ALIAS" \
+  --ks-pass "pass:${KS_PASS}" --key-pass "pass:${KS_KEY_PASS}" \
   --out "$ROOT/cyberdeck-kiosk.apk" "$OUT/aligned.apk"
 
-echo "Built signed APK: $ROOT/cyberdeck-kiosk.apk"
+echo "Built signed (${SIGN_MODE}) APK: $ROOT/cyberdeck-kiosk.apk"
 ls -lh "$ROOT/cyberdeck-kiosk.apk"

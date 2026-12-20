@@ -1,0 +1,157 @@
+package transport
+
+import "net/http"
+
+// adminConsoleHTML is mounted strictly on the Loopback Admin Listener at GET /admin/v1/ui
+// behind X-Cyberdeck-Launch-Secret. No secret is ever embedded in this markup; the operator
+// enters launch.secret into browser memory for subsequent admin calls.
+const adminConsoleHTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CYBERDECK // LOOPBACK ADMIN</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0A0A0A; color: #F4F4F4; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 20px; }
+    h1 { font-size: 18px; letter-spacing: 0.14em; margin: 0 0 16px; display: flex; align-items: center; gap: 10px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #D71921; display: inline-block; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; max-width: 1200px; }
+    .card { background: #141414; border: 1px solid #2A2A2A; padding: 16px; }
+    .label { font-size: 11px; color: #8E8E8E; letter-spacing: 0.1em; margin-bottom: 8px; display: block; }
+    .input { width: 100%; min-height: 48px; background: #0A0A0A; color: #F4F4F4; border: 1px solid #2A2A2A; padding: 8px 10px; font-family: inherit; margin-bottom: 8px; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn { min-height: 48px; min-width: 48px; padding: 0 14px; background: #141414; color: #F4F4F4; border: 1px solid #2A2A2A; font-family: inherit; font-weight: 600; cursor: pointer; text-transform: uppercase; }
+    .btn:hover { border-color: #F4F4F4; }
+    .btn-crimson { background: #D71921; border-color: #D71921; }
+    .qr-box { background: #FFFFFF; padding: 12px; display: inline-block; margin-top: 10px; }
+    .qr-box img { display: block; width: 220px; height: 220px; }
+    .mono-out { word-break: break-all; font-size: 12px; background: #0A0A0A; border: 1px solid #2A2A2A; padding: 8px; margin-top: 8px; min-height: 36px; }
+    .muted { color: #8E8E8E; font-size: 12px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <h1><span class="dot"></span> CYBERDECK // LOOPBACK ADMIN</h1>
+  <div class="grid">
+    <section class="card">
+      <span class="label">LAUNCH SECRET (MEMORY ONLY)</span>
+      <input id="sec" class="input" type="password" placeholder="Paste contents of launch.secret" />
+      <div class="row">
+        <button id="btn-refresh" class="btn btn-crimson" type="button">LOAD STATUS</button>
+      </div>
+      <div id="status-out" class="mono-out muted">Awaiting launch secret...</div>
+    </section>
+
+    <section class="card">
+      <span class="label">E-INK DISPLAY TOKEN (/api/v1/render/frame.png)</span>
+      <p class="muted">Read-only revocable token for ESP32 / TRMNL panels.</p>
+      <div class="row">
+        <button id="btn-dt-rotate" class="btn btn-crimson" type="button">ROTATE TOKEN</button>
+        <button id="btn-dt-copy" class="btn" type="button">COPY FRAME URL</button>
+        <button id="btn-dt-revoke" class="btn" type="button">REVOKE</button>
+      </div>
+      <div id="dt-url" class="mono-out muted">No token rotated in this session.</div>
+    </section>
+
+    <section class="card">
+      <span class="label">PAIRING WINDOW (ONE-TIME QR + 6-DIGIT PIN)</span>
+      <div class="row">
+        <button id="btn-pair-open" class="btn btn-crimson" type="button">OPEN PAIRING</button>
+      </div>
+      <div id="pair-out" class="mono-out muted">Pairing closed.</div>
+      <div id="qr-wrap" class="qr-box hidden"><img id="qr-img" alt="Pairing QR code" /></div>
+    </section>
+
+    <section class="card">
+      <span class="label">PAIRED DEVICES</span>
+      <div id="devices-out" class="mono-out muted">Load status to inspect devices.</div>
+    </section>
+  </div>
+
+  <script>
+    var publicOrigin = "";
+    var activeDisplayUrl = "";
+
+    function sec() { return document.getElementById("sec").value.trim(); }
+    function hdrs() { return { "Content-Type": "application/json", "X-Cyberdeck-Launch-Secret": sec() }; }
+
+    async function api(method, path, body) {
+      var res = await fetch(path, { method: method, headers: hdrs(), body: body ? JSON.stringify(body) : undefined });
+      var txt = await res.text();
+      if (!res.ok) throw new Error(res.status + " " + txt);
+      return txt ? JSON.parse(txt) : null;
+    }
+
+    document.getElementById("btn-refresh").onclick = async function () {
+      try {
+        var st = await api("GET", "/admin/v1/status");
+        var scheme = st.legacyHttpEnabled ? "http://" : "https://";
+        var port = (st.publicAddr || ":9443").split(":").pop();
+        publicOrigin = scheme + (st.advertisedHosts && st.advertisedHosts[0] ? st.advertisedHosts[0] : "127.0.0.1:" + port);
+        document.getElementById("status-out").textContent =
+          "Host: " + st.hostId.slice(0, 12) + " | FP: " + st.certFp.slice(0, 16) +
+          " | Devices: " + st.deviceCount + " | Public: " + publicOrigin;
+        var devs = await api("GET", "/admin/v1/devices");
+        document.getElementById("devices-out").textContent = JSON.stringify(devs.devices || [], null, 2);
+      } catch (e) {
+        document.getElementById("status-out").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-dt-rotate").onclick = async function () {
+      try {
+        if (!publicOrigin) await document.getElementById("btn-refresh").onclick();
+        var data = await api("POST", "/admin/v1/display-token/rotate");
+        activeDisplayUrl = publicOrigin + "/api/v1/render/frame.png?w=800&h=480&displayToken=" + encodeURIComponent(data.displayToken);
+        document.getElementById("dt-url").textContent = activeDisplayUrl;
+      } catch (e) {
+        document.getElementById("dt-url").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-dt-copy").onclick = async function () {
+      if (!activeDisplayUrl) return;
+      try {
+        await navigator.clipboard.writeText(activeDisplayUrl);
+        document.getElementById("btn-dt-copy").textContent = "COPIED";
+        setTimeout(function () { document.getElementById("btn-dt-copy").textContent = "COPY FRAME URL"; }, 1200);
+      } catch (_e) {
+        window.prompt("Copy E-Ink Frame URL:", activeDisplayUrl);
+      }
+    };
+
+    document.getElementById("btn-dt-revoke").onclick = async function () {
+      try {
+        await api("DELETE", "/admin/v1/display-token");
+        activeDisplayUrl = "";
+        document.getElementById("dt-url").textContent = "Display token revoked.";
+      } catch (e) {
+        document.getElementById("dt-url").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-pair-open").onclick = async function () {
+      try {
+        var data = await api("POST", "/admin/v1/pairing/open", { ttlSeconds: 120 });
+        document.getElementById("pair-out").textContent = "PIN: " + data.pin + " | Payload: " + data.qrPayload;
+        var qrRes = await fetch("/admin/v1/pairing/qr.png", { headers: hdrs() });
+        if (qrRes.ok) {
+          var blob = await qrRes.blob();
+          document.getElementById("qr-img").src = URL.createObjectURL(blob);
+          document.getElementById("qr-wrap").classList.remove("hidden");
+        }
+      } catch (e) {
+        document.getElementById("pair-out").textContent = "Error: " + e.message;
+      }
+    };
+  </script>
+</body>
+</html>`
+
+func handleAdminUI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(adminConsoleHTML))
+}

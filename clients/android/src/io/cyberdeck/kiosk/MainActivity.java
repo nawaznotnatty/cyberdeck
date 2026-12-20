@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.net.http.SslCertificate;
+import android.net.http.SslError;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
@@ -21,6 +23,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -29,9 +32,14 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.ByteArrayInputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
+import java.security.MessageDigest;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
 import org.json.JSONObject;
@@ -46,6 +54,7 @@ import org.json.JSONObject;
 public class MainActivity extends Activity {
     private static final String PREFS = "cyberdeck_kiosk";
     private static final String KEY_HOST = "active_host";
+    private static final String KEY_PINNED_FP = "pinned_cert_fp";
     private static final String KEY_PROFILES = "saved_profiles";
     private static final String SERVICE_TYPE = "_cyberdeck._tcp.";
     private static final int REQ_LOCAL_NETWORK = 401;
@@ -55,6 +64,7 @@ public class MainActivity extends Activity {
     private LinearLayout setupContainer;
     private TextView discoveryLog;
     private EditText hostInput;
+    private EditText fpInput;
     private SharedPreferences prefs;
 
     private NsdManager nsdManager;
@@ -65,6 +75,7 @@ public class MainActivity extends Activity {
     private String pinnedScheme = "";
     private String pinnedHost = "";
     private int pinnedPort = -1;
+    private String pinnedCertFp = "";
     private long lastCornerTapMs = 0L;
     private boolean volDownHeld = false;
 
@@ -77,6 +88,7 @@ public class MainActivity extends Activity {
         buildUI();
         applyImmersive(true);
 
+        pinnedCertFp = prefs.getString(KEY_PINNED_FP, "").trim().toLowerCase();
         String savedHost = prefs.getString(KEY_HOST, "");
         if (!savedHost.isEmpty()) {
             openHost(savedHost);
@@ -117,11 +129,28 @@ public class MainActivity extends Activity {
         hostInput.setText(prefs.getString(KEY_HOST, "http://127.0.0.1:9443"));
         setupContainer.addView(hostInput);
 
+        fpInput = new EditText(this);
+        fpInput.setHint("Optional TOFU TLS SHA-256 cert fingerprint (64 hex)");
+        fpInput.setTextColor(0xFFF4F4F4);
+        fpInput.setHintTextColor(0xFF666666);
+        fpInput.setBackgroundColor(0xFF141414);
+        fpInput.setPadding(20, 24, 20, 24);
+        LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        fpLp.topMargin = 12;
+        fpInput.setLayoutParams(fpLp);
+        fpInput.setText(prefs.getString(KEY_PINNED_FP, ""));
+        setupContainer.addView(fpInput);
+
         Button connectBtn = makeButton("CONNECT HOST", 0xFFD71921);
         connectBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 String target = hostInput.getText().toString().trim();
+                String fp = fpInput.getText().toString().trim().toLowerCase();
+                prefs.edit().putString(KEY_PINNED_FP, fp).apply();
+                pinnedCertFp = fp;
                 if (!target.isEmpty()) {
                     saveProfile(target);
                     openHost(target);
@@ -189,6 +218,25 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 return true;
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                // Strictly refuse blanket SSL bypass: only proceed when the failing URL matches
+                // the paired host origin AND the peer leaf certificate SHA-256 matches pinnedCertFp
+                // in constant time.
+                if (error != null && isPinnedOrigin(error.getUrl()) && matchesPinnedCert(error.getCertificate())) {
+                    handler.proceed();
+                    return;
+                }
+                handler.cancel();
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        showSetup();
+                        discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
+                    }
+                });
             }
         });
         webView.setOnTouchListener(new View.OnTouchListener() {
@@ -277,6 +325,60 @@ public class MainActivity extends Activity {
         String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
         int port = effectivePort(scheme, uri.getPort());
         return pinnedScheme.equals(scheme) && pinnedHost.equals(host) && pinnedPort == port;
+    }
+
+    private boolean matchesPinnedCert(SslCertificate sslCert) {
+        if (sslCert == null || pinnedCertFp == null || pinnedCertFp.length() != 64) {
+            return false;
+        }
+        byte[] expected = hexToBytes(pinnedCertFp);
+        if (expected == null || expected.length != 32) {
+            return false;
+        }
+        try {
+            byte[] der = null;
+            if (Build.VERSION.SDK_INT >= 29) {
+                X509Certificate x509 = sslCert.getX509Certificate();
+                if (x509 != null) {
+                    der = x509.getEncoded();
+                }
+            }
+            if (der == null) {
+                Bundle bundle = SslCertificate.saveState(sslCert);
+                if (bundle != null) {
+                    byte[] raw = bundle.getByteArray("x509-certificate");
+                    if (raw != null && raw.length > 0) {
+                        Certificate cert = CertificateFactory.getInstance("X.509")
+                                .generateCertificate(new ByteArrayInputStream(raw));
+                        der = cert.getEncoded();
+                    }
+                }
+            }
+            if (der == null) {
+                return false;
+            }
+            byte[] actual = MessageDigest.getInstance("SHA-256").digest(der);
+            return MessageDigest.isEqual(expected, actual);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static byte[] hexToBytes(String hex) {
+        if (hex == null || hex.length() % 2 != 0) {
+            return null;
+        }
+        int len = hex.length();
+        byte[] out = new byte[len / 2];
+        for (int i = 0; i < len; i += 2) {
+            int hi = Character.digit(hex.charAt(i), 16);
+            int lo = Character.digit(hex.charAt(i + 1), 16);
+            if (hi < 0 || lo < 0) {
+                return null;
+            }
+            out[i / 2] = (byte) ((hi << 4) + lo);
+        }
+        return out;
     }
 
     private void saveProfile(String target) {

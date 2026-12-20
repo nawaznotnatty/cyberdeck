@@ -348,24 +348,30 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// advertisedHosts returns reachable LAN and Tailscale host:port entries (never 0.0.0.0 or 127.0.0.1).
+func (s *Server) advertisedHosts() []string {
+	netInfo := discovery.DetectNetworks()
+	port := s.PublicPort()
+	if port == 0 {
+		port = 9443
+	}
+	hosts := make([]string, 0, len(netInfo.LANIPs)+len(netInfo.TailscaleIPs))
+	for _, ip := range netInfo.AllAdvertisedIPs() {
+		if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+			continue
+		}
+		hosts = append(hosts, fmt.Sprintf("%s:%d", ip.String(), port))
+	}
+	return hosts
+}
+
 // OpenPairingWindow opens a short-lived pairing window programmatically (e.g., from CLI/tray).
 func (s *Server) OpenPairingWindow(ttl time.Duration) (security.PairingWindow, string, error) {
 	w, err := s.pairing.Open(ttl)
 	if err != nil {
 		return security.PairingWindow{}, "", err
 	}
-	netInfo := discovery.DetectNetworks()
-	port := s.PublicPort()
-	if port == 0 {
-		port = 9443
-	}
-	var hosts []string
-	for _, ip := range netInfo.AllAdvertisedIPs() {
-		hosts = append(hosts, fmt.Sprintf("%s:%d", ip.String(), port))
-	}
-	if len(hosts) == 0 {
-		hosts = append(hosts, fmt.Sprintf("127.0.0.1:%d", port))
-	}
+	hosts := s.advertisedHosts()
 	payload, err := discovery.EncodePairQRJSON(discovery.PairQRPayload{
 		V:         1,
 		HostID:    s.identity.HostID,
@@ -384,6 +390,7 @@ func (s *Server) OpenPairingWindow(ttl time.Duration) (security.PairingWindow, s
 
 func (s *Server) registerAdminRoutes() {
 	m := s.adminMux
+	m.HandleFunc("GET /admin/v1/ui", handleAdminUI)
 	m.HandleFunc("GET /admin/v1/status", func(w http.ResponseWriter, r *http.Request) {
 		win, winOpen := s.pairing.ActiveWindow()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -392,6 +399,7 @@ func (s *Server) registerAdminRoutes() {
 			"certFp":            s.identity.CertFP,
 			"adminAddr":         s.AdminAddr(),
 			"publicAddr":        s.PublicAddr(),
+			"advertisedHosts":   s.advertisedHosts(),
 			"legacyHttpEnabled": s.cfg.AllowLegacyHTTP,
 			"safeMode":          s.cfg.SafeMode,
 			"paused":            s.IsPaused(),
@@ -430,14 +438,10 @@ func (s *Server) registerAdminRoutes() {
 			writeError(w, http.StatusNotFound, "no active pairing window")
 			return
 		}
-		netInfo := discovery.DetectNetworks()
-		port := s.PublicPort()
-		var hosts []string
-		for _, ip := range netInfo.AllAdvertisedIPs() {
-			hosts = append(hosts, fmt.Sprintf("%s:%d", ip.String(), port))
-		}
+		hosts := s.advertisedHosts()
 		if len(hosts) == 0 {
-			hosts = []string{fmt.Sprintf("127.0.0.1:%d", port)}
+			writeError(w, http.StatusServiceUnavailable, "no reachable LAN or Tailscale IP detected for pairing QR")
+			return
 		}
 		payload, err := discovery.EncodePairQRJSON(discovery.PairQRPayload{
 			V: 1, HostID: s.identity.HostID, CertFP: s.identity.CertFP,

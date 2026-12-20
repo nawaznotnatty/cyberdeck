@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"encoding/json"
+	"image/color"
 	"strings"
 
 	qrcode "github.com/skip2/go-qrcode"
@@ -28,12 +29,19 @@ func EncodePairQRJSON(p PairQRPayload) (string, error) {
 	return string(b), nil
 }
 
-// RenderQRPNG encodes payload as a crisp monochrome PNG QR image.
+// RenderQRPNG encodes payload as a high-contrast monochrome PNG QR image with an explicit white quiet zone.
 func RenderQRPNG(payload string, size int) ([]byte, error) {
 	if size <= 0 {
 		size = 256
 	}
-	return qrcode.Encode(payload, qrcode.Medium, size)
+	qr, err := qrcode.New(payload, qrcode.Medium)
+	if err != nil {
+		return nil, err
+	}
+	qr.DisableBorder = false
+	qr.BackgroundColor = color.RGBA{R: 255, G: 255, B: 255, A: 255}
+	qr.ForegroundColor = color.RGBA{R: 0, G: 0, B: 0, A: 255}
+	return qr.PNG(size)
 }
 
 // RenderQRTerminal renders a compact ASCII QR block representation for CLI/terminal display.
