@@ -286,6 +286,9 @@ func (e *Engine) lookupCachedIdent(ident string) any {
 
 // ResolvePageWidgets returns merged sticky widgets + page widgets with responsive profile placement applied.
 func ResolvePageWidgets(deck domain.Deck, pageID, profile string) (domain.Page, []domain.MultiSpanWidget) {
+	if profile != "" && profile != "default" {
+		deck = deck.ProjectProfile(profile)
+	}
 	var target domain.Page
 	found := false
 	for _, p := range deck.Pages {
@@ -299,27 +302,8 @@ func ResolvePageWidgets(deck domain.Deck, pageID, profile string) (domain.Page, 
 		target = deck.Pages[0]
 	}
 	combined := make([]domain.MultiSpanWidget, 0, len(deck.StickyWidgets)+len(target.Widgets))
-	applyProfile := func(w domain.MultiSpanWidget) (domain.MultiSpanWidget, bool) {
-		if profile != "" && w.ProfileOverrides != nil {
-			if ov, ok := w.ProfileOverrides[profile]; ok {
-				if ov.Hidden {
-					return w, false
-				}
-				w.Col, w.Row, w.ColSpan, w.RowSpan = ov.Col, ov.Row, ov.ColSpan, ov.RowSpan
-			}
-		}
-		return w, true
-	}
-	for _, sw := range deck.StickyWidgets {
-		if out, keep := applyProfile(sw); keep {
-			combined = append(combined, out)
-		}
-	}
-	for _, w := range target.Widgets {
-		if out, keep := applyProfile(w); keep {
-			combined = append(combined, out)
-		}
-	}
+	combined = append(combined, deck.StickyWidgets...)
+	combined = append(combined, target.Widgets...)
 	return target, combined
 }
 

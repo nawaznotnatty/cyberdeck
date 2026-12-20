@@ -129,6 +129,47 @@ func (s *idempotencyStore) release(key string) {
 	}
 }
 
+// run executes fn with optional Idempotency-Key claiming, replay, conflict, and release handling.
+// When fn returns ok=false it must have already written the error response; any claimed key is released.
+func (s *idempotencyStore) run(w http.ResponseWriter, r *http.Request, keyPrefix string, rawBody []byte, fn func() (any, bool)) {
+	idemKey, ok := normalizeIdempotencyKey(r.Header.Get(IdempotencyKeyHeader))
+	if !ok {
+		WriteError(w, http.StatusBadRequest, "invalid Idempotency-Key header")
+		return
+	}
+	scopedKey := ""
+	if idemKey != "" {
+		scopedKey = keyPrefix + idemKey
+		state, cachedStatus, cachedBody := s.claim(scopedKey, hashRequestBody(rawBody))
+		switch state {
+		case idemConflictPayload:
+			WriteErrorCode(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", "idempotency key reused with a different payload")
+			return
+		case idemInFlight:
+			WriteErrorCode(w, http.StatusConflict, "IDEMPOTENCY_IN_FLIGHT", "request with this idempotency key is already in progress")
+			return
+		case idemCompleted:
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Idempotency-Replayed", "true")
+			w.WriteHeader(cachedStatus)
+			_, _ = w.Write(cachedBody)
+			return
+		}
+	}
+	resp, ok := fn()
+	if !ok {
+		if scopedKey != "" {
+			s.release(scopedKey)
+		}
+		return
+	}
+	if scopedKey != "" {
+		raw, _ := json.Marshal(resp)
+		s.complete(scopedKey, http.StatusOK, raw)
+	}
+	WriteJSON(w, http.StatusOK, resp)
+}
+
 func (s *idempotencyStore) pruneLocked(now time.Time) {
 	kept := s.order[:0]
 	for _, k := range s.order {

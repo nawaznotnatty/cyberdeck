@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -92,16 +93,16 @@ func NormalizeScopes(in []Scope) ([]Scope, error) {
 
 // Deck is the authoritative configuration model persisted atomically.
 type Deck struct {
-	Version        int                `json:"version"`
-	Name           string             `json:"name"`
-	Theme          string             `json:"theme"` // dark | light | eink
-	ClockMode      string             `json:"clockMode"` // dotmatrix | mono | off
-	Columns        int                `json:"columns"`
-	Rows           int                `json:"rows"`
-	ActivePageID   string             `json:"activePageId"`
-	StickyWidgets  []MultiSpanWidget  `json:"stickyWidgets"`
-	Pages          []Page             `json:"pages"`
-	Expressions    []ExpressionVar    `json:"expressions"`
+	Version        int                 `json:"version"`
+	Name           string              `json:"name"`
+	Theme          string              `json:"theme"`     // dark | light | eink
+	ClockMode      string              `json:"clockMode"` // dotmatrix | mono | off
+	Columns        int                 `json:"columns"`
+	Rows           int                 `json:"rows"`
+	ActivePageID   string              `json:"activePageId"`
+	StickyWidgets  []MultiSpanWidget   `json:"stickyWidgets"`
+	Pages          []Page              `json:"pages"`
+	Expressions    []ExpressionVar     `json:"expressions"`
 	Collections    []TriggerCollection `json:"collections"`
 	Macros         []MacroDef          `json:"macros"`
 	AllowlistedMCP []string            `json:"allowlistedMcpActions"`
@@ -168,7 +169,7 @@ type Feedback struct {
 	Kind        string `json:"kind"` // boolean | advanced
 	Metric      string `json:"metric,omitempty"`
 	Expression  string `json:"expression"`
-	TrueStyle   string `json:"trueStyle,omitempty"`   // active | alert | muted | ok
+	TrueStyle   string `json:"trueStyle,omitempty"` // active | alert | muted | ok
 	FalseStyle  string `json:"falseStyle,omitempty"`
 	LabelFormat string `json:"labelFormat,omitempty"`
 	PluginID    string `json:"pluginId,omitempty"`
@@ -353,12 +354,12 @@ type TelemetrySnapshot struct {
 
 // CapabilityManifest summarizes advertised host features and listener policy.
 type CapabilityManifest struct {
-	HostID          string         `json:"hostId"`
-	Version         string         `json:"version"`
-	LegacyHTTPEnable bool          `json:"legacyHttpEnabled"`
-	SafeMode        bool           `json:"safeMode"`
-	Providers       map[string]any `json:"providers"`
-	HostState       string         `json:"hostState"`
+	HostID           string         `json:"hostId"`
+	Version          string         `json:"version"`
+	LegacyHTTPEnable bool           `json:"legacyHttpEnabled"`
+	SafeMode         bool           `json:"safeMode"`
+	Providers        map[string]any `json:"providers"`
+	HostState        string         `json:"hostState"`
 }
 
 // NoteEntry is a quick Markdown inbox note.
@@ -532,4 +533,77 @@ func validateWidget(w MultiSpanWidget, cols, rows int, seen map[string]bool) err
 		return fmt.Errorf("invalid scope %q", w.Scope)
 	}
 	return nil
+}
+
+// ProjectProfile returns a deep-copied Deck with responsive profile overrides
+// and grid-bounds clamping applied without mutating the canonical Deck.
+func (d Deck) ProjectProfile(profile string) Deck {
+	if profile != "phone" && profile != "tablet" && profile != "desktop" {
+		return d
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return d
+	}
+	var out Deck
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return d
+	}
+	apply := func(list []MultiSpanWidget, cols, rows int) []MultiSpanWidget {
+		if cols < 1 {
+			cols = 6
+		}
+		if rows < 1 {
+			rows = 6
+		}
+		res := make([]MultiSpanWidget, 0, len(list))
+		for _, w := range list {
+			if w.ProfileOverrides != nil {
+				if ov, ok := w.ProfileOverrides[profile]; ok {
+					if ov.Hidden {
+						continue
+					}
+					w.Col, w.Row, w.ColSpan, w.RowSpan = ov.Col, ov.Row, ov.ColSpan, ov.RowSpan
+				}
+			}
+			if w.ColSpan < 1 {
+				w.ColSpan = 1
+			}
+			if w.RowSpan < 1 {
+				w.RowSpan = 1
+			}
+			if w.ColSpan > cols {
+				w.ColSpan = cols
+			}
+			if w.RowSpan > rows {
+				w.RowSpan = rows
+			}
+			if w.Col < 0 {
+				w.Col = 0
+			}
+			if w.Row < 0 {
+				w.Row = 0
+			}
+			if w.Col+w.ColSpan > cols {
+				w.Col = cols - w.ColSpan
+			}
+			if w.Row+w.RowSpan > rows {
+				w.Row = rows - w.RowSpan
+			}
+			res = append(res, w)
+		}
+		return res
+	}
+	out.StickyWidgets = apply(out.StickyWidgets, 6, 6)
+	for i := range out.Pages {
+		cols, rows := out.Pages[i].Columns, out.Pages[i].Rows
+		if cols < 1 {
+			cols = 6
+		}
+		if rows < 1 {
+			rows = 6
+		}
+		out.Pages[i].Widgets = apply(out.Pages[i].Widgets, cols, rows)
+	}
+	return out
 }

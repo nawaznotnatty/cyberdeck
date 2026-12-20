@@ -14,7 +14,7 @@ import (
 // guaranteeing process-tree cleanup on disconnect and idle read deadline = ping_interval + pong_timeout.
 func ServePTYWS(ptyProv providers.PTYProvider, pingInterval, pongTimeout time.Duration, w http.ResponseWriter, r *http.Request) {
 	if ptyProv == nil || !ptyProv.Capability().Available {
-		writeError(w, http.StatusServiceUnavailable, "PTY provider unavailable")
+		WriteError(w, http.StatusServiceUnavailable, "PTY provider unavailable")
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)
