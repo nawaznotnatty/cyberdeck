@@ -11,7 +11,8 @@ export interface ClientOptions {
 
 /**
  * Framework-free three-tier transport negotiator (WebSocket -> SSE -> XHR polling)
- * with jittered exponential backoff. Compatible down to Android 4.4 / iOS 9 once transpiled.
+ * with single-shot fallback guards, cancellable retry timers, and jittered backoff.
+ * Compatible down to Android 4.4 / iOS 9 once transpiled to ES5.
  */
 export class CyberdeckClient {
   private token: string;
@@ -21,9 +22,11 @@ export class CyberdeckClient {
   private ws: WebSocket | null = null;
   private sse: EventSource | null = null;
   private pollTimer: number | null = null;
+  private retryTimer: number | null = null;
   private closed = false;
   private seq = 0;
   private retries = 0;
+  private pollFailures = 0;
 
   constructor(opts: ClientOptions) {
     this.token = opts.token || "";
@@ -44,7 +47,13 @@ export class CyberdeckClient {
     return this.token ? "?token=" + encodeURIComponent(this.token) : "";
   }
 
-  public requestJSON(method: string, path: string, body: unknown, cb: (err: Error | null, status: number, data: any) => void, extraHeaders?: Record<string, string>): void {
+  public requestJSON(
+    method: string,
+    path: string,
+    body: unknown,
+    cb: (err: Error | null, status: number, data: any) => void,
+    extraHeaders?: Record<string, string>
+  ): void {
     const xhr = new XMLHttpRequest();
     xhr.open(method, path, true);
     xhr.setRequestHeader("Content-Type", "application/json");
@@ -72,20 +81,27 @@ export class CyberdeckClient {
       if (xhr.status >= 200 && xhr.status < 300) {
         cb(null, xhr.status, parsed);
       } else {
-        const msg = parsed && parsed.error ? String(parsed.error) : "HTTP " + xhr.status;
+        const msg = parsed && parsed.error ? String(parsed.error) : xhr.status === 0 ? "network error" : "HTTP " + xhr.status;
         cb(new Error(msg), xhr.status, parsed);
       }
     };
-    xhr.onerror = () => cb(new Error("network error"), 0, null);
     xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
   }
 
-  public sendCommand(action: string, target: string, params?: Record<string, unknown>, cb?: (err: Error | null, data: any) => void): void {
+  /**
+   * Sends a command. When a response callback is provided, always routes via HTTP POST
+   * so callers reliably receive the server JSON payload instead of a synthetic { via: "ws" } ack.
+   */
+  public sendCommand(
+    action: string,
+    target: string,
+    params?: Record<string, unknown>,
+    cb?: (err: Error | null, data: any) => void
+  ): void {
     const payload = { id: String(Date.now()), action, target, params: params || {} };
-    if (this.ws && this.ws.readyState === 1) {
+    if (!cb && this.ws && this.ws.readyState === 1) {
       try {
         this.ws.send(JSON.stringify(payload));
-        if (cb) cb(null, { via: "ws" });
         return;
       } catch (_e) {
         // Fallback to HTTP POST.
@@ -97,29 +113,58 @@ export class CyberdeckClient {
   }
 
   public start(): void {
+    this.cleanup();
     this.closed = false;
+    this.pollFailures = 0;
     this.tryWebSocket();
   }
 
   public stop(): void {
     this.closed = true;
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch (_e) {}
-      this.ws = null;
-    }
-    if (this.sse) {
-      try {
-        this.sse.close();
-      } catch (_e) {}
-      this.sse = null;
+    this.cleanup();
+    this.onTransport("offline");
+  }
+
+  private cleanup(): void {
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
     }
     if (this.pollTimer !== null) {
       window.clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
-    this.onTransport("offline");
+    if (this.ws) {
+      const w = this.ws;
+      this.ws = null;
+      w.onopen = null;
+      w.onmessage = null;
+      w.onerror = null;
+      w.onclose = null;
+      try {
+        w.close();
+      } catch (_e) {}
+    }
+    if (this.sse) {
+      const s = this.sse;
+      this.sse = null;
+      s.onopen = null;
+      s.onerror = null;
+      try {
+        s.close();
+      } catch (_e) {}
+    }
+  }
+
+  private scheduleRetry(fn: () => void): void {
+    if (this.closed) return;
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+    }
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = null;
+      fn();
+    }, this.backoffDelay());
   }
 
   private backoffDelay(): number {
@@ -137,15 +182,19 @@ export class CyberdeckClient {
     const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
     const url = proto + window.location.host + "/api/v1/ws" + this.authQuery();
     let opened = false;
+    let settled = false;
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
       ws.onopen = () => {
+        if (this.ws !== ws || this.closed) return;
         opened = true;
         this.retries = 0;
+        this.pollFailures = 0;
         this.onTransport("ws");
       };
       ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
         try {
           const env = JSON.parse(String(ev.data)) as WireEnvelope;
           if (env.seq && env.seq > this.seq) this.seq = env.seq;
@@ -153,23 +202,30 @@ export class CyberdeckClient {
         } catch (_e) {}
       };
       ws.onerror = () => {
-        if (!opened) {
-          this.ws = null;
-          this.trySSE();
-        }
+        if (this.ws !== ws || settled || opened) return;
+        settled = true;
+        this.ws = null;
+        try {
+          ws.close();
+        } catch (_e) {}
+        this.trySSE();
       };
       ws.onclose = () => {
-        if (this.closed) return;
-        this.ws = null;
+        if (this.closed || settled) return;
+        if (this.ws === ws) this.ws = null;
+        settled = true;
         if (opened) {
-          const delay = this.backoffDelay();
-          window.setTimeout(() => this.tryWebSocket(), delay);
+          this.onTransport("offline");
+          this.scheduleRetry(() => this.tryWebSocket());
         } else {
           this.trySSE();
         }
       };
     } catch (_e) {
-      this.trySSE();
+      if (!settled) {
+        settled = true;
+        this.trySSE();
+      }
     }
   }
 
@@ -181,15 +237,19 @@ export class CyberdeckClient {
     }
     const url = "/api/v1/events" + this.authQuery();
     let opened = false;
+    let settled = false;
     try {
       const sse = new EventSource(url);
       this.sse = sse;
       sse.onopen = () => {
+        if (this.sse !== sse || this.closed) return;
         opened = true;
         this.retries = 0;
+        this.pollFailures = 0;
         this.onTransport("sse");
       };
       sse.addEventListener("cyberdeck", (ev: any) => {
+        if (this.sse !== sse) return;
         try {
           const env = JSON.parse(String(ev.data)) as WireEnvelope;
           if (env.seq && env.seq > this.seq) this.seq = env.seq;
@@ -197,6 +257,8 @@ export class CyberdeckClient {
         } catch (_e) {}
       });
       sse.onerror = () => {
+        if (this.sse !== sse || settled) return;
+        settled = true;
         try {
           sse.close();
         } catch (_e) {}
@@ -204,11 +266,15 @@ export class CyberdeckClient {
         if (!opened) {
           this.startPolling();
         } else if (!this.closed) {
-          window.setTimeout(() => this.tryWebSocket(), this.backoffDelay());
+          this.onTransport("offline");
+          this.scheduleRetry(() => this.tryWebSocket());
         }
       };
     } catch (_e) {
-      this.startPolling();
+      if (!settled) {
+        settled = true;
+        this.startPolling();
+      }
     }
   }
 
@@ -218,7 +284,10 @@ export class CyberdeckClient {
     const tick = () => {
       if (this.closed) return;
       this.requestJSON("GET", "/api/v1/poll?since=" + this.seq + "&timeout=3000", null, (err, _st, data) => {
+        if (this.closed) return;
         if (!err && data) {
+          if (this.pollFailures > 0) this.onTransport("xhr");
+          this.pollFailures = 0;
           if (typeof data.seq === "number" && data.seq > this.seq) {
             this.seq = data.seq;
           }
@@ -228,6 +297,9 @@ export class CyberdeckClient {
             }
           }
           this.retries = 0;
+        } else {
+          this.pollFailures++;
+          if (this.pollFailures >= 2) this.onTransport("offline");
         }
         if (!this.closed) {
           this.pollTimer = window.setTimeout(tick, err ? this.backoffDelay() : 1200);

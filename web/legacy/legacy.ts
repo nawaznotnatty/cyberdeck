@@ -204,6 +204,16 @@ function start(): void {
     byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
     byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
   };
+  byId("l-mirror").onerror = function () {
+    if (!streaming) return;
+    streaming = false;
+    byId("l-mirror").removeAttribute("src");
+    byId("l-mirror").className = "l-mirror hidden";
+    byId("l-mirror-idle").className = "l-muted";
+    byId("l-mirror-idle").textContent = "Stream unavailable. Check mirror:view permission or --doctor.";
+    byId("l-mirror-btn").textContent = "START STREAM";
+    byId("l-mirror-btn").className = "l-btn";
+  };
   byId("l-mirror-btn").onclick = function () {
     streaming = !streaming;
     if (streaming) {
@@ -214,17 +224,25 @@ function start(): void {
       byId("l-mirror-btn").textContent = "STOP STREAM";
       byId("l-mirror-btn").className = "l-btn l-btn-accent";
     } else {
-      byId("l-mirror").src = "";
+      byId("l-mirror").removeAttribute("src");
       byId("l-mirror").className = "l-mirror hidden";
       byId("l-mirror-idle").className = "l-muted";
+      byId("l-mirror-idle").textContent = "Stream standby. Press START STREAM to begin MJPEG feed.";
       byId("l-mirror-btn").textContent = "START STREAM";
       byId("l-mirror-btn").className = "l-btn";
     }
   };
   byId("l-pair-btn").onclick = function () {
-    var pin = byId("l-pin").value || "";
-    var pairToken = byId("l-token").value || "";
+    var pin = (byId("l-pin").value || "").replace(/^\s+|\s+$/g, "");
+    var pairToken = (byId("l-token").value || "").replace(/^\s+|\s+$/g, "");
+    if (!pin && !pairToken) {
+      byId("l-pair-msg").textContent = "Enter a 6-digit PIN or paste a QR pair token.";
+      return;
+    }
+    byId("l-pair-btn").disabled = true;
+    byId("l-pair-msg").textContent = "Pairing...";
     client.requestJSON("POST", "/api/v1/pair/request", { deviceName: "Legacy Tablet", deviceType: "tablet", pin: pin, pairToken: pairToken }, function (err, status, d) {
+      byId("l-pair-btn").disabled = false;
       if (err) {
         byId("l-pair-msg").textContent = "Error: " + err.message;
         return;

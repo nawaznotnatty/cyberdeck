@@ -22,6 +22,7 @@ import {
   sanitizeWidget,
 } from "../runtime/types";
 import { createDotWordmark, createIcon } from "./icons";
+import { createEmptyState, showToast } from "./ui";
 
 const TOKEN_KEY = "cyberdeck_token";
 const THEME_KEY = "cyberdeck_theme";
@@ -48,6 +49,12 @@ let ptyWS: WebSocket | null = null;
 let ptyBuffer = "";
 let vinylAngle = 0;
 let vinylRAF: number | null = null;
+let noteDraft = "";
+let cmdDraft = "";
+let uploadStatus = "";
+let mirrorError = "";
+let lastFocusedBeforeAOD: HTMLElement | null = null;
+let isUploading = false;
 
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -162,15 +169,30 @@ function bootstrap(): void {
   };
 
   el("btn-oled").onclick = () => {
-    el("oled-screen").classList.remove("hidden");
+    lastFocusedBeforeAOD = document.activeElement as HTMLElement | null;
+    const screen = el("oled-screen");
+    screen.classList.remove("hidden");
     document.body.classList.add("aod-open");
+    screen.focus();
     renderClocks();
   };
   const closeAOD = () => {
     el("oled-screen").classList.add("hidden");
     document.body.classList.remove("aod-open");
+    if (lastFocusedBeforeAOD && typeof lastFocusedBeforeAOD.focus === "function") {
+      lastFocusedBeforeAOD.focus();
+    } else {
+      el("btn-oled").focus();
+    }
+    lastFocusedBeforeAOD = null;
   };
   el("oled-screen").onclick = closeAOD;
+  el("oled-screen").onkeydown = (ev) => {
+    if (ev.key === "Escape" || ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      closeAOD();
+    }
+  };
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !el("oled-screen").classList.contains("hidden")) {
       closeAOD();
@@ -220,13 +242,36 @@ function bootstrap(): void {
 }
 
 function submitPairing(): void {
-  const name = (el<HTMLInputElement>("pair-name").value || "Deck").trim();
-  const pin = (el<HTMLInputElement>("pair-pin").value || "").trim();
-  const pairToken = (el<HTMLInputElement>("pair-token").value || "").trim();
+  const nameInput = el<HTMLInputElement>("pair-name");
+  const pinInput = el<HTMLInputElement>("pair-pin");
+  const tokInput = el<HTMLInputElement>("pair-token");
+  const submitBtn = el<HTMLButtonElement>("btn-pair-submit");
+  const name = (nameInput.value || "Deck").trim();
+  const pin = (pinInput.value || "").trim();
+  const pairToken = (tokInput.value || "").trim();
+  pinInput.removeAttribute("aria-invalid");
+  tokInput.removeAttribute("aria-invalid");
+  if (!pin && !pairToken) {
+    pinInput.setAttribute("aria-invalid", "true");
+    tokInput.setAttribute("aria-invalid", "true");
+    el("pair-status").textContent = "Enter a 6-digit PIN or paste a QR pair token.";
+    pinInput.focus();
+    return;
+  }
+  if (pin && !/^\d{6}$/.test(pin)) {
+    pinInput.setAttribute("aria-invalid", "true");
+    el("pair-status").textContent = "PIN must be exactly 6 digits.";
+    pinInput.focus();
+    return;
+  }
+  submitBtn.disabled = true;
   el("pair-status").textContent = "Pairing...";
   client.requestJSON("POST", "/api/v1/pair/request", { deviceName: name, deviceType: "desktop", pin, pairToken }, (err, status, data) => {
+    submitBtn.disabled = false;
     if (err) {
       el("pair-status").textContent = "Error: " + err.message;
+      pinInput.setAttribute("aria-invalid", "true");
+      pinInput.focus();
       return;
     }
     if (status === 202) {
@@ -420,18 +465,42 @@ function toggleArm(): void {
 
 function renderDeck(): void {
   if (!deck) return;
+  const activeEl = document.activeElement as HTMLElement | null;
+  const focusId = activeEl && activeEl.id ? activeEl.id : "";
   const tabs = el("page-tabs");
   tabs.innerHTML = "";
-  for (const p of deck.pages) {
+  const pages = deck.pages;
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "btn tab-btn" + (p.id === activePageId ? " active" : "");
-    if (p.id === activePageId) b.setAttribute("aria-current", "page");
+    b.id = "tab-" + p.id;
+    b.setAttribute("role", "tab");
+    const isActive = p.id === activePageId;
+    b.setAttribute("aria-selected", isActive ? "true" : "false");
+    b.setAttribute("tabindex", isActive ? "0" : "-1");
+    b.className = "btn tab-btn" + (isActive ? " active" : "");
     b.textContent = p.title;
     b.onclick = () => {
       activePageId = p.id;
       renderDeck();
       client.sendCommand("subscribe", p.id, { metrics: ["cpu", "mem", "disk", "gpu"] });
+      const nextTab = document.getElementById("tab-" + p.id);
+      if (nextTab) nextTab.focus();
+    };
+    b.onkeydown = (ev) => {
+      if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft" && ev.key !== "Home" && ev.key !== "End") return;
+      ev.preventDefault();
+      let nextIdx = i;
+      if (ev.key === "ArrowRight") nextIdx = (i + 1) % pages.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (i - 1 + pages.length) % pages.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = pages.length - 1;
+      const targetPage = pages[nextIdx];
+      activePageId = targetPage.id;
+      renderDeck();
+      const nextTab = document.getElementById("tab-" + targetPage.id);
+      if (nextTab) nextTab.focus();
     };
     tabs.appendChild(b);
   }
@@ -447,6 +516,12 @@ function renderDeck(): void {
   renderClocks();
   updateLiveMeters();
   syncVinylAnimation();
+  if (focusId) {
+    const restore = document.getElementById(focusId);
+    if (restore && typeof restore.focus === "function" && !restore.id.startsWith("tab-")) {
+      restore.focus();
+    }
+  }
 }
 
 function buildTile(w: MultiSpanWidget): HTMLElement {
@@ -630,7 +705,11 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         b.className = "btn btn-circle" + (cmd === "PlayPause" ? " btn-crimson" : "");
         b.setAttribute("aria-label", aria);
         b.appendChild(createIcon(icon, 18));
-        b.onclick = () => client.sendCommand("media.cmd", cmd, {}, (_e, st) => {
+        b.onclick = () => client.sendCommand("media.cmd", cmd, {}, (err, st) => {
+          if (err) {
+            showToast("Media failed: " + err.message, "error");
+            return;
+          }
           if (st) {
             mediaState = st;
             renderDeck();
@@ -658,7 +737,9 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         read.textContent = slider.value + "%";
       };
       slider.onchange = () => {
-        client.sendCommand("audio.set", "master", { volume: Number(slider.value) / 100 });
+        client.sendCommand("audio.set", "master", { volume: Number(slider.value) / 100 }, (err) => {
+          if (err) showToast("Volume failed: " + err.message, "error");
+        });
       };
       const muteBtn = document.createElement("button");
       muteBtn.type = "button";
@@ -667,9 +748,14 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       setBtnContent(muteBtn, audioState.masterMuted ? "mute" : "volume", audioState.masterMuted ? "MUTED" : "MUTE");
       muteBtn.onclick = () => {
         const next = !audioState.masterMuted;
-        audioState.masterMuted = next;
-        client.sendCommand("audio.set", "master", { muted: next });
-        renderDeck();
+        client.sendCommand("audio.set", "master", { muted: next }, (err) => {
+          if (err) {
+            showToast("Mute failed: " + err.message, "error");
+            return;
+          }
+          audioState.masterMuted = next;
+          renderDeck();
+        });
       };
       row.appendChild(slider);
       row.appendChild(read);
@@ -682,10 +768,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       list.className = "list-tight";
       const apps: any[] = audioState.apps || [];
       if (!apps.length) {
-        const empty = document.createElement("span");
-        empty.className = "mono tiny muted";
-        empty.textContent = capabilities.audio?.available ? "No active per-app streams" : "Audio backend offline";
-        list.appendChild(empty);
+        list.appendChild(createEmptyState(capabilities.audio?.available ? "No active per-app audio streams." : "Audio backend offline (check --doctor)."));
       } else {
         for (const app of apps) {
           const row = document.createElement("div");
@@ -733,7 +816,10 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       b.appendChild(lbl);
       b.onclick = () => {
         if (w.action && w.action.kind === "macro") {
-          client.sendCommand("macro.exec", w.action.target);
+          client.sendCommand("macro.exec", w.action.target, {}, (err) => {
+            if (err) showToast("Action failed: " + err.message, "error");
+            else showToast(w.title + " sent", "ok");
+          });
         }
       };
       body.appendChild(b);
@@ -752,7 +838,12 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       let lx = 0;
       let ly = 0;
       let down = false;
-      pad.onpointerdown = (ev) => { down = true; lx = ev.clientX; ly = ev.clientY; };
+      pad.onpointerdown = (ev) => {
+        down = true;
+        lx = ev.clientX;
+        ly = ev.clientY;
+        try { pad.setPointerCapture(ev.pointerId); } catch (_e) {}
+      };
       pad.onpointermove = (ev) => {
         if (!down) return;
         const dx = Math.round(ev.clientX - lx);
@@ -761,7 +852,9 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         ly = ev.clientY;
         if (dx || dy) client.sendCommand("input.pointer", "", { kind: "move", dx, dy });
       };
-      pad.onpointerup = () => { down = false; };
+      const release = () => { down = false; };
+      pad.onpointerup = release;
+      pad.onpointercancel = release;
       const clicks = document.createElement("div");
       clicks.className = "media-controls";
       for (const btn of ["left", "right"]) {
@@ -782,7 +875,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       placeholder.style.minHeight = "128px";
       placeholder.appendChild(createIcon("mirror", 28));
       const pTxt = document.createElement("span");
-      pTxt.textContent = "MIRROR STANDBY // PRESS START";
+      pTxt.textContent = mirrorError || "MIRROR STANDBY // PRESS START";
       placeholder.appendChild(pTxt);
       const img = document.createElement("img");
       img.className = "mirror-img hidden";
@@ -792,20 +885,32 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       ctrl.className = "btn btn-pill";
       ctrl.textContent = "START MJPEG STREAM";
       let streaming = false;
+      const stopMirror = (errMsg?: string) => {
+        streaming = false;
+        img.removeAttribute("src");
+        img.classList.add("hidden");
+        placeholder.classList.remove("hidden");
+        pTxt.textContent = errMsg || "MIRROR STANDBY // PRESS START";
+        ctrl.className = "btn btn-pill";
+        ctrl.textContent = "START MJPEG STREAM";
+      };
+      img.onerror = () => {
+        if (!streaming) return;
+        mirrorError = "STREAM UNAVAILABLE // CHECK mirror:view SCOPE OR --doctor";
+        stopMirror(mirrorError);
+        showToast("Mirror stream unavailable", "error");
+      };
       ctrl.onclick = () => {
-        streaming = !streaming;
-        if (streaming) {
+        if (!streaming) {
+          streaming = true;
+          mirrorError = "";
           placeholder.classList.add("hidden");
           img.classList.remove("hidden");
           img.src = "/api/v1/mirror/stream" + client.authQuery() + (client.authQuery() ? "&" : "?") + "w=800&fps=4";
           ctrl.className = "btn btn-pill btn-crimson";
           ctrl.textContent = "STOP STREAM";
         } else {
-          img.removeAttribute("src");
-          img.classList.add("hidden");
-          placeholder.classList.remove("hidden");
-          ctrl.className = "btn btn-pill";
-          ctrl.textContent = "START MJPEG STREAM";
+          stopMirror();
         }
       };
       body.appendChild(placeholder);
@@ -837,12 +942,16 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       const row = document.createElement("div");
       row.className = "fader-row";
       const inp = document.createElement("input");
+      inp.id = "pty-cmd-input";
       inp.className = "input mono";
       inp.placeholder = "command...";
+      inp.value = cmdDraft;
       inp.setAttribute("aria-label", "Terminal command");
+      inp.oninput = () => { cmdDraft = inp.value; };
       inp.onkeydown = (ev) => {
         if (ev.key === "Enter" && ptyWS && ptyWS.readyState === 1) {
           ptyWS.send(JSON.stringify({ type: "pty.data", data: inp.value + "\n" }));
+          cmdDraft = "";
           inp.value = "";
         }
       };
@@ -927,10 +1036,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         list.appendChild(row);
       }
       if (!svcs.length && !hn.length) {
-        const empty = document.createElement("span");
-        empty.className = "mono tiny muted";
-        empty.textContent = "Awaiting radar & feed sync...";
-        list.appendChild(empty);
+        list.appendChild(createEmptyState("Awaiting radar probes & feed sync..."));
       }
       body.appendChild(list);
       break;
@@ -939,17 +1045,35 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       const form = document.createElement("div");
       form.className = "fader-row";
       const inp = document.createElement("input");
+      inp.id = "note-draft-input";
       inp.className = "input mono";
       inp.placeholder = "Quick note...";
+      inp.value = noteDraft;
       inp.setAttribute("aria-label", "Quick note");
+      inp.oninput = () => { noteDraft = inp.value; };
       const save = document.createElement("button");
       save.type = "button";
       save.className = "btn btn-pill";
       setBtnContent(save, "plus", "ADD");
       const submitNote = () => {
-        if (!inp.value.trim()) return;
-        client.sendCommand("note.create", "", { text: inp.value.trim() });
-        inp.value = "";
+        const text = inp.value.trim();
+        if (!text) {
+          inp.setAttribute("aria-invalid", "true");
+          inp.focus();
+          return;
+        }
+        inp.removeAttribute("aria-invalid");
+        save.disabled = true;
+        client.sendCommand("note.create", "", { text }, (err) => {
+          save.disabled = false;
+          if (err) {
+            showToast("Note failed: " + err.message, "error");
+            return;
+          }
+          noteDraft = "";
+          inp.value = "";
+          showToast("Note saved", "ok");
+        });
       };
       save.onclick = submitNote;
       inp.onkeydown = (ev) => { if (ev.key === "Enter") submitNote(); };
@@ -957,21 +1081,25 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       form.appendChild(save);
       const list = document.createElement("div");
       list.className = "list-tight";
-      for (const n of notes.slice(0, 5)) {
-        const r = document.createElement("div");
-        r.className = "list-row";
-        const left = document.createElement("span");
-        left.className = "list-row-left";
-        const d = document.createElement("span");
-        d.className = "list-dot muted-dot";
-        d.setAttribute("aria-hidden", "true");
-        const txt = document.createElement("span");
-        txt.className = "list-row-name";
-        txt.textContent = n.text;
-        left.appendChild(d);
-        left.appendChild(txt);
-        r.appendChild(left);
-        list.appendChild(r);
+      if (!notes.length) {
+        list.appendChild(createEmptyState("No notes yet — add one above."));
+      } else {
+        for (const n of notes.slice(0, 5)) {
+          const r = document.createElement("div");
+          r.className = "list-row";
+          const left = document.createElement("span");
+          left.className = "list-row-left";
+          const d = document.createElement("span");
+          d.className = "list-dot muted-dot";
+          d.setAttribute("aria-hidden", "true");
+          const txt = document.createElement("span");
+          txt.className = "list-row-name";
+          txt.textContent = n.text;
+          left.appendChild(d);
+          left.appendChild(txt);
+          r.appendChild(left);
+          list.appendChild(r);
+        }
       }
       body.appendChild(form);
       body.appendChild(list);
@@ -982,41 +1110,74 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       upLabel.className = "btn btn-pill";
       upLabel.appendChild(createIcon("upload", 15));
       const uTxt = document.createElement("span");
-      uTxt.textContent = "UPLOAD FILE";
+      uTxt.textContent = isUploading ? "UPLOADING..." : "UPLOAD FILE";
       upLabel.appendChild(uTxt);
       const up = document.createElement("input");
       up.type = "file";
-      up.className = "hidden";
+      up.className = "sr-only";
+      up.disabled = isUploading;
+      up.setAttribute("aria-label", "Upload file to Cyberdeck drop folder");
       up.onchange = () => {
         if (!up.files || !up.files[0]) return;
+        const chosen = up.files[0];
+        isUploading = true;
+        uploadStatus = "Uploading " + chosen.name + "...";
+        renderDeck();
         const fd = new FormData();
-        fd.append("file", up.files[0]);
+        fd.append("file", chosen);
         fetch("/api/v1/files/upload", {
           method: "POST",
           headers: client.getToken() ? { Authorization: "Bearer " + client.getToken() } : {},
           body: fd,
-        }).then(() => {
-          client.requestJSON("GET", "/api/v1/files", null, (_e, _s, d) => {
-            if (d && Array.isArray(d.files)) {
-              files = d.files;
-              renderDeck();
+        })
+          .then(async (res) => {
+            if (!res.ok) {
+              let detail = "HTTP " + res.status;
+              try {
+                const j = await res.json();
+                if (j && j.error) detail = String(j.error);
+              } catch (_e) {}
+              throw new Error(detail);
             }
+            isUploading = false;
+            uploadStatus = "";
+            showToast("Uploaded " + chosen.name, "ok");
+            client.requestJSON("GET", "/api/v1/files", null, (_e, _s, d) => {
+              if (d && Array.isArray(d.files)) files = d.files;
+              renderDeck();
+            });
+          })
+          .catch((err) => {
+            isUploading = false;
+            uploadStatus = "Upload failed: " + String(err && err.message ? err.message : "network error");
+            showToast(uploadStatus, "error");
+            renderDeck();
           });
-        });
       };
       upLabel.appendChild(up);
       const list = document.createElement("div");
       list.className = "list-tight";
-      for (const f of files.slice(0, 4)) {
-        const a = document.createElement("a");
-        a.href = "/api/v1/files/download/" + encodeURIComponent(f.name) + client.authQuery();
-        a.className = "mono tiny list-link";
-        a.appendChild(createIcon("file", 13));
-        const fn = document.createElement("span");
-        fn.className = "list-row-name";
-        fn.textContent = f.name + " (" + Math.ceil(f.size / 1024) + "KB)";
-        a.appendChild(fn);
-        list.appendChild(a);
+      if (uploadStatus) {
+        const st = document.createElement("div");
+        st.className = "mono tiny muted";
+        st.setAttribute("role", "status");
+        st.textContent = uploadStatus;
+        list.appendChild(st);
+      }
+      if (!files.length) {
+        list.appendChild(createEmptyState("No dropped files yet."));
+      } else {
+        for (const f of files.slice(0, 4)) {
+          const a = document.createElement("a");
+          a.href = "/api/v1/files/download/" + encodeURIComponent(f.name) + client.authQuery();
+          a.className = "mono tiny list-link";
+          a.appendChild(createIcon("file", 13));
+          const fn = document.createElement("span");
+          fn.className = "list-row-name";
+          fn.textContent = f.name + " (" + Math.ceil(f.size / 1024) + "KB)";
+          a.appendChild(fn);
+          list.appendChild(a);
+        }
       }
       body.appendChild(upLabel);
       body.appendChild(list);
@@ -1214,9 +1375,15 @@ function renderEditor(): void {
     b.className = "btn btn-pill" + (col.enabled ? " btn-crimson" : "");
     b.textContent = `TRIGGER: ${col.name} (${col.enabled ? "ON" : "OFF"})`;
     b.onclick = () => {
-      col.enabled = !col.enabled;
-      client.sendCommand("trigger.toggle", col.id, { enabled: col.enabled });
-      renderEditor();
+      const next = !col.enabled;
+      client.sendCommand("trigger.toggle", col.id, { enabled: next }, (err) => {
+        if (err) {
+          showToast("Toggle failed: " + err.message, "error");
+          return;
+        }
+        col.enabled = next;
+        renderEditor();
+      });
     };
     cols.appendChild(b);
   }

@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/app/styles.css" />
 </head>
 <body>
+  <a href="#deck-grid" class="skip-link mono tiny">Skip to deck controls</a>
   <div id="approval-banner" class="approval-banner hidden" role="alert">
     <div class="approval-info">
       <span class="badge-crimson"><span class="live-dot live-dot-inv" aria-hidden="true"></span>MCP APPROVAL</span>
@@ -26,6 +27,7 @@
         <span class="crimson-dot" aria-hidden="true"></span>
       </div>
       <div class="brand-row">
+        <h1 class="sr-only">Cyberdeck Host Pairing</h1>
         <div id="pair-wordmark" class="wordmark-slot">CYBERDECK</div>
         <span class="mono tag tag-accent">PAIRING</span>
       </div>
@@ -48,11 +50,12 @@
   <div id="shell" class="shell hidden">
     <header class="topbar">
       <div class="topbar-left">
+        <h1 class="sr-only">Cyberdeck Control Deck</h1>
         <span class="crimson-dot" id="conn-dot" aria-hidden="true"></span>
         <span id="brand-wordmark" class="wordmark-slot">CYBERDECK</span>
-        <span id="conn-badge" class="mono tag">OFFLINE</span>
+        <span id="conn-badge" class="mono tag" role="status" aria-live="polite">OFFLINE</span>
       </div>
-      <nav id="page-tabs" class="tabs" aria-label="Deck pages"></nav>
+      <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
       <div class="topbar-right">
         <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
         <button id="btn-theme" class="btn btn-pill" type="button" aria-label="Cycle theme">DARK</button>
@@ -62,7 +65,7 @@
       </div>
     </header>
 
-    <main id="deck-grid" class="deck-grid" aria-live="polite"></main>
+    <main id="deck-grid" class="deck-grid" tabindex="-1"></main>
 
     <aside id="editor-panel" class="editor-panel hidden" aria-label="Visual Deck Editor">
       <div class="editor-head">
@@ -79,7 +82,9 @@
     </aside>
   </div>
 
-  <div id="oled-screen" class="oled-screen hidden" role="dialog" aria-modal="true" aria-label="Ambient dot-matrix clock">
+  <div id="hud-toast" class="hud-toast mono tiny hidden" role="status" aria-live="polite"></div>
+
+  <div id="oled-screen" class="oled-screen hidden" role="dialog" aria-modal="true" aria-label="Ambient dot-matrix clock" tabindex="-1">
     <canvas id="oled-clock" width="420" height="420" class="glyph-dial-canvas"></canvas>
     <p class="mono tiny muted aod-hint">TAP ANYWHERE TO WAKE</p>
   </div>
