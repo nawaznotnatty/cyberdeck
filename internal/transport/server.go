@@ -244,11 +244,20 @@ func (s *Server) ConsumeArmToken(token, deviceID string, scope domain.Scope) boo
 	return s.arm.Consume(token, deviceID, scope)
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+const (
+	publicCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+	adminCSP  = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+)
+
+func securityHeaders(csp string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "geolocation=(), camera=(), microphone=(), payment=(), usb=()")
+		if csp != "" {
+			w.Header().Set("Content-Security-Policy", csp)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -280,13 +289,13 @@ func (s *Server) Start(ctx context.Context) error {
 	s.mu.Unlock()
 
 	s.adminSrv = &http.Server{
-		Handler:           securityHeaders(s.secret.Middleware(s.adminMux)),
+		Handler:           securityHeaders(adminCSP, s.secret.Middleware(s.adminMux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
 	s.publicSrv = &http.Server{
-		Handler:           securityHeaders(s.publicMux),
+		Handler:           securityHeaders(publicCSP, s.publicMux),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
@@ -414,10 +423,13 @@ func (s *Server) registerAdminRoutes() {
 		var body struct {
 			TTLSeconds int `json:"ttlSeconds"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
 		ttl := time.Duration(body.TTLSeconds) * time.Second
 		if ttl <= 0 {
 			ttl = 2 * time.Minute
+		}
+		if ttl > 15*time.Minute {
+			ttl = 15 * time.Minute
 		}
 		win, qrJSON, err := s.OpenPairingWindow(ttl)
 		if err != nil {
@@ -475,7 +487,7 @@ func (s *Server) registerAdminRoutes() {
 			Scopes    []domain.Scope `json:"scopes"`
 			Owner     *bool          `json:"owner"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 			WriteError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -512,7 +524,7 @@ func (s *Server) registerAdminRoutes() {
 		var body struct {
 			RequestID string `json:"requestId"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 			WriteError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -532,7 +544,7 @@ func (s *Server) registerAdminRoutes() {
 		var body struct {
 			Scopes []domain.Scope `json:"scopes"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 			WriteError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -582,7 +594,7 @@ func (s *Server) registerAdminRoutes() {
 		var body struct {
 			Name string `json:"name"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
 			WriteError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
@@ -1203,7 +1215,7 @@ func (s *Server) handleArm(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Scope domain.Scope `json:"scope"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Scope == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil || body.Scope == "" {
 		WriteError(w, http.StatusBadRequest, "scope is required")
 		return
 	}

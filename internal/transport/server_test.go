@@ -117,7 +117,11 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with launch secret, got %d", resp.StatusCode)
 	}
-	if resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Frame-Options") != "DENY" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		resp.Header.Get("X-Frame-Options") != "DENY" ||
+		resp.Header.Get("Referrer-Policy") != "no-referrer" ||
+		resp.Header.Get("Permissions-Policy") == "" ||
+		!strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("missing security headers: %v", resp.Header)
 	}
 
@@ -130,6 +134,9 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 		r.Body.Close()
 		if r.StatusCode != http.StatusNotFound {
 			t.Fatalf("expected 404 on public %s, got %d", p, r.StatusCode)
+		}
+		if csp := r.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'self';") || strings.Contains(csp, "script-src 'self' 'unsafe-inline'") {
+			t.Fatalf("expected strict script-src 'self' CSP on public listener, got %q", csp)
 		}
 	}
 	for _, p := range []string{"/api/v1/deck", "/api/v1/telemetry", "/api/v1/render/frame.png", "/api/v1/display"} {
