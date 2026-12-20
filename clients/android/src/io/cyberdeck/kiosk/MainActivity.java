@@ -42,7 +42,6 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.SocketTimeoutException;
-import java.security.MessageDigest;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -117,22 +116,6 @@ public class MainActivity extends Activity {
     private String pinnedCertFp = "";
     private long lastCornerTapMs = 0L;
     private boolean volDownHeld = false;
-
-    private static final class DiscoveredHost {
-        final String url;
-        final String label;
-        final String certFp;
-        final boolean tls;
-        final String source;
-
-        DiscoveredHost(String url, String label, String certFp, boolean tls, String source) {
-            this.url = url;
-            this.label = label;
-            this.certFp = certFp;
-            this.tls = tls;
-            this.source = source;
-        }
-    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -418,18 +401,11 @@ public class MainActivity extends Activity {
     }
 
     private static int effectivePort(String scheme, int port) {
-        if (port > 0) return port;
-        if ("https".equals(scheme)) return 443;
-        if ("http".equals(scheme)) return 80;
-        return -1;
+        return OriginPin.effectivePort(scheme, port);
     }
 
     private static boolean isAllowedCleartextHost(String host) {
-        if (host == null) {
-            return false;
-        }
-        String h = host.trim().toLowerCase(Locale.US);
-        return "127.0.0.1".equals(h) || "localhost".equals(h) || "10.0.2.2".equals(h);
+        return OriginPin.isAllowedCleartextHost(host);
     }
 
     private String getCleartextWarningIfBlocked(String rawUrl) {
@@ -455,15 +431,7 @@ public class MainActivity extends Activity {
     }
 
     private void openHost(String rawUrl) {
-        String normalized = rawUrl != null ? rawUrl.trim() : "";
-        String lower = normalized.toLowerCase(Locale.US);
-        if (lower.startsWith("http://")) {
-            normalized = "http://" + normalized.substring(7);
-        } else if (lower.startsWith("https://")) {
-            normalized = "https://" + normalized.substring(8);
-        } else {
-            normalized = "https://" + normalized;
-        }
+        String normalized = OriginPin.normalizeHostUrl(rawUrl);
         Uri uri = Uri.parse(normalized);
         String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
         String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
@@ -490,25 +458,18 @@ public class MainActivity extends Activity {
     }
 
     private boolean isPinnedOrigin(String url) {
-        if (pinnedHost.isEmpty() || pinnedScheme.isEmpty() || url == null) {
+        if (url == null) {
             return false;
         }
         Uri uri = Uri.parse(url);
-        if (uri == null || uri.getUserInfo() != null) {
+        if (uri == null) {
             return false;
         }
-        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
-        String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
-        int port = effectivePort(scheme, uri.getPort());
-        return pinnedScheme.equals(scheme) && pinnedHost.equals(host) && pinnedPort == port;
+        return OriginPin.isSameOrigin(pinnedScheme, pinnedHost, pinnedPort, uri.getScheme(), uri.getHost(), uri.getPort(), uri.getUserInfo());
     }
 
     private boolean matchesPinnedCert(SslCertificate sslCert) {
-        if (sslCert == null || !isValidSha256Hex(pinnedCertFp)) {
-            return false;
-        }
-        byte[] expected = hexToBytes(pinnedCertFp);
-        if (expected == null || expected.length != 32) {
+        if (sslCert == null || !OriginPin.isValidSha256Hex(pinnedCertFp)) {
             return false;
         }
         try {
@@ -530,35 +491,14 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-            if (der == null) {
-                return false;
-            }
-            byte[] actual = MessageDigest.getInstance("SHA-256").digest(der);
-            return MessageDigest.isEqual(expected, actual);
+            return OriginPin.matchesDerSha256(pinnedCertFp, der);
         } catch (Throwable ignored) {
             return false;
         }
     }
 
     private static boolean isValidSha256Hex(String hex) {
-        return hex != null && hex.length() == 64 && hexToBytes(hex) != null;
-    }
-
-    private static byte[] hexToBytes(String hex) {
-        if (hex == null || hex.length() % 2 != 0) {
-            return null;
-        }
-        int len = hex.length();
-        byte[] out = new byte[len / 2];
-        for (int i = 0; i < len; i += 2) {
-            int hi = Character.digit(hex.charAt(i), 16);
-            int lo = Character.digit(hex.charAt(i + 1), 16);
-            if (hi < 0 || lo < 0) {
-                return null;
-            }
-            out[i / 2] = (byte) ((hi << 4) + lo);
-        }
-        return out;
+        return OriginPin.isValidSha256Hex(hex);
     }
 
     private List<String> loadSavedProfiles() {
@@ -640,15 +580,11 @@ public class MainActivity extends Activity {
         }
         DiscoveredHost existing = discoveredHosts.get(host.url);
         if (existing != null) {
-            boolean upgradeFp = !isValidSha256Hex(existing.certFp) && isValidSha256Hex(host.certFp);
-            boolean upgradeLabel = !"BEACON".equals(existing.source) && "BEACON".equals(host.source);
-            if (!upgradeFp && !upgradeLabel) {
+            DiscoveredHost merged = existing.mergeWith(host);
+            if (merged == null) {
                 return;
             }
-            String mergedFp = isValidSha256Hex(host.certFp) ? host.certFp : existing.certFp;
-            String mergedLabel = upgradeLabel ? host.label : existing.label;
-            String mergedSource = upgradeLabel ? host.source : existing.source;
-            discoveredHosts.put(host.url, new DiscoveredHost(host.url, mergedLabel, mergedFp, host.tls, mergedSource));
+            discoveredHosts.put(host.url, merged);
         } else {
             discoveredHosts.put(host.url, host);
         }
@@ -941,13 +877,7 @@ public class MainActivity extends Activity {
             String displayName = !hostname.isEmpty() ? hostname : (!hostId.isEmpty() ? hostId : "Cyberdeck");
             final List<DiscoveredHost> parsed = new ArrayList<DiscoveredHost>();
             for (int i = 0; i < targets.size(); i++) {
-                String addr = targets.get(i);
-                String addrLower = addr.toLowerCase(Locale.US);
-                if (addrLower.startsWith("http://")) {
-                    addr = addr.substring(7);
-                } else if (addrLower.startsWith("https://")) {
-                    addr = addr.substring(8);
-                }
+                String addr = OriginPin.stripHttpScheme(targets.get(i));
                 if (addr.isEmpty()) {
                     continue;
                 }
