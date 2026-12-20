@@ -146,11 +146,14 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 		return err
 	}
 	defer pc.Close()
+	rCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go func() {
-		<-ctx.Done()
+		<-rCtx.Done()
 		_ = pc.Close()
 	}()
 	logger.Info("dns sinkhole listening", "addr", listenAddr, "upstream", s.upstream)
+	sem := make(chan struct{}, 64)
 	buf := make([]byte, 1500)
 	for {
 		n, remote, err := pc.ReadFrom(buf)
@@ -161,7 +164,13 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 			continue
 		}
 		q := append([]byte(nil), buf[:n]...)
+		select {
+		case sem <- struct{}{}:
+		default:
+			continue // Drop excess DNS queries when worker pool is saturated.
+		}
 		go func() {
+			defer func() { <-sem }()
 			qname := ParseDNSQuestionName(q)
 			if qname != "" && s.IsBlocked(qname) {
 				if nx := BuildNXDomain(q); nx != nil {
@@ -198,8 +207,10 @@ func watchHWKeys(ctx context.Context, devPath string, logger *slog.Logger) {
 		return
 	}
 	defer f.Close()
+	wCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go func() {
-		<-ctx.Done()
+		<-wCtx.Done()
 		_ = f.Close()
 	}()
 	var ev [24]byte // Linux 64-bit input_event (on 32-bit ARM input_event is 16B; check header cleanly)

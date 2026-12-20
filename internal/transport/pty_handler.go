@@ -87,7 +87,9 @@ func ServePTYWS(ptyProv providers.PTYProvider, pingInterval, pongTimeout time.Du
 		case "pty.data":
 			_, _ = sess.Write([]byte(msg.Data))
 		case "ping":
-			_ = conn.Write(ctx, websocket.MessageText, MarshalEnvelope(Envelope{Type: "pong", TS: time.Now().UnixMilli()}))
+			wCtx, wCancel := context.WithTimeout(ctx, 5*time.Second)
+			_ = conn.Write(wCtx, websocket.MessageText, MarshalEnvelope(Envelope{Type: "pong", TS: time.Now().UnixMilli()}))
+			wCancel()
 		}
 	}
 }

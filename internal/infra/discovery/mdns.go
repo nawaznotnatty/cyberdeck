@@ -209,9 +209,10 @@ func (adv *Advertiser) runBeacon(ctx context.Context, netInfo NetworkInfo) {
 		return
 	}
 	defer conn.Close()
-
+	bCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go func() {
-		<-ctx.Done()
+		<-bCtx.Done()
 		_ = conn.Close()
 	}()
 

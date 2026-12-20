@@ -90,12 +90,13 @@ func (p *Provider) Capability() providers.CapabilityInfo {
 
 func (p *Provider) Inject(ctx context.Context, ev providers.InputEvent) error {
 	p.mu.Lock()
-	f := p.uinput
+	if p.uinput != nil {
+		err := writeUinputEvent(p.uinput, ev)
+		p.mu.Unlock()
+		return err
+	}
 	p.mu.Unlock()
 
-	if f != nil {
-		return writeUinputEvent(f, ev)
-	}
 	if p.backend == "xdotool" {
 		return runXdotool(ctx, ev)
 	}
@@ -103,6 +104,18 @@ func (p *Provider) Inject(ctx context.Context, ev providers.InputEvent) error {
 		return runYdotool(ctx, ev)
 	}
 	return fmt.Errorf("input injection unavailable (%s): %s", p.backend, p.detail)
+}
+
+// Close releases the /dev/uinput descriptor if opened.
+func (p *Provider) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.uinput == nil {
+		return nil
+	}
+	err := p.uinput.Close()
+	p.uinput = nil
+	return err
 }
 
 func writeUinputEvent(f *os.File, ev providers.InputEvent) error {

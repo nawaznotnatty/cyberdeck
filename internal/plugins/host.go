@@ -45,11 +45,11 @@ type QueuedMessage struct {
 }
 
 type pluginEntry struct {
-	manifest Manifest
-	queue    []QueuedMessage
-	inbox    chan QueuedMessage
-	cancel   context.CancelFunc
-	handled  []QueuedMessage
+	manifest     Manifest
+	queue        []QueuedMessage
+	inbox        chan QueuedMessage
+	cancel       context.CancelFunc
+	handledCount int
 }
 
 // Host manages versioned /plugin/v1 local HTTP/WS plugins with per-plugin goroutines
@@ -136,7 +136,7 @@ func (h *Host) runWorker(ctx context.Context, pluginID string, entry *pluginEntr
 			return
 		case msg := <-entry.inbox:
 			h.mu.Lock()
-			entry.handled = append(entry.handled, msg)
+			entry.handledCount++
 			fn := h.handler
 			h.mu.Unlock()
 			if fn != nil {
@@ -240,7 +240,7 @@ func (h *Host) HandledCount(id string) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if e, ok := h.plugins[id]; ok {
-		return len(e.handled)
+		return e.handledCount
 	}
 	return 0
 }

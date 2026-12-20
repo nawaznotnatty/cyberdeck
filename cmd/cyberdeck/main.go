@@ -384,18 +384,21 @@ func main() {
 	collectOnce()
 
 	go func() {
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
 		for {
-			wait := 2 * time.Second
-			if srv.IsPaused() || (hub.Count() == 0 && !engine.Tracker().IsActive("cpu")) {
-				wait = 10 * time.Second
-			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(wait):
+			case <-timer.C:
 				if !srv.IsPaused() {
 					collectOnce()
 				}
+				wait := 2 * time.Second
+				if srv.IsPaused() || (hub.Count() == 0 && !engine.Tracker().IsActive("cpu")) {
+					wait = 10 * time.Second
+				}
+				timer.Reset(wait)
 			}
 		}
 	}()

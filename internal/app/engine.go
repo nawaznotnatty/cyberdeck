@@ -426,6 +426,13 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 	}
 	promptCopy := w.prompt
 	e.mu.Lock()
+	// Prune resolved approval prompts older than 5 minutes to prevent unbounded map growth.
+	cutoff := now.Add(-5 * time.Minute)
+	for k, existing := range e.approvals {
+		if existing.prompt.Status != "pending" && existing.prompt.ExpiresAt.Before(cutoff) {
+			delete(e.approvals, k)
+		}
+	}
 	e.approvals[promptCopy.ID] = w
 	e.mu.Unlock()
 

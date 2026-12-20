@@ -132,8 +132,10 @@ func (p *Provider) Watch(ctx context.Context, out chan<- providers.WindowEvent) 
 			return nil
 		}
 		defer conn.Close()
+		wCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		go func() {
-			<-ctx.Done()
+			<-wCtx.Done()
 			_ = conn.Close()
 		}()
 		sc := bufio.NewScanner(conn)
@@ -178,9 +180,17 @@ func watchLogindLock(ctx context.Context, out chan<- providers.WindowEvent) {
 			}
 			switch sig.Name {
 			case "org.freedesktop.login1.Session.Lock":
-				out <- providers.WindowEvent{Kind: "lock"}
+				select {
+				case out <- providers.WindowEvent{Kind: "lock"}:
+				case <-ctx.Done():
+					return
+				}
 			case "org.freedesktop.login1.Session.Unlock":
-				out <- providers.WindowEvent{Kind: "unlock"}
+				select {
+				case out <- providers.WindowEvent{Kind: "unlock"}:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 	}
