@@ -421,3 +421,144 @@ func TestLegacyUserAgentAndHubPollScopeFilter(t *testing.T) {
 		t.Fatalf("PollSince scope filter leaked events to hud:view client: %+v", hudOnly)
 	}
 }
+
+func TestProfileProjectionApprovalsMirrorDisplaysAndAdminDeck(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+	srv.OnMirrorDisplays = func() []string { return []string{"DP-1", "HDMI-A-1"} }
+	srv.OnListApproval = func() any {
+		return map[string]any{"approvals": []map[string]any{{"id": "ap1", "status": "pending"}}}
+	}
+
+	// Prepare deck with profile override (including hidden + zero span normalization).
+	deck := srv.store.GetDeck()
+	if len(deck.Pages) > 0 && len(deck.Pages[0].Widgets) >= 2 {
+		deck.Pages[0].Widgets[0].ProfileOverrides = map[string]domain.GridPlacement{
+			"phone": {Col: 0, Row: 0, ColSpan: 0, RowSpan: 0},
+		}
+		deck.Pages[0].Widgets[1].ProfileOverrides = map[string]domain.GridPlacement{
+			"phone": {Hidden: true},
+		}
+		if err := srv.store.SaveDeck(deck); err != nil {
+			t.Fatalf("SaveDeck: %v", err)
+		}
+	}
+	origCount := len(srv.store.GetDeck().Pages[0].Widgets)
+
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Admin GET /admin/v1/deck requires launch secret and is blocked (404) on public listener.
+	rNoSec, _ := client.Get(adminBase + "/admin/v1/deck")
+	rNoSec.Body.Close()
+	if rNoSec.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on /admin/v1/deck without secret, got %d", rNoSec.StatusCode)
+	}
+	rPub, _ := client.Get(pubBase + "/admin/v1/deck")
+	rPub.Body.Close()
+	if rPub.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on public /admin/v1/deck, got %d", rPub.StatusCode)
+	}
+	reqDeck, _ := http.NewRequest("GET", adminBase+"/admin/v1/deck", nil)
+	reqDeck.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rAdmDeck, err := client.Do(reqDeck)
+	if err != nil || rAdmDeck.StatusCode != http.StatusOK {
+		t.Fatalf("admin deck failed: %v %v", rAdmDeck, err)
+	}
+	rAdmDeck.Body.Close()
+
+	// Admin UI renders new management controls.
+	reqUI, _ := http.NewRequest("GET", adminBase+"/admin/v1/ui", nil)
+	reqUI.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rUI, err := client.Do(reqUI)
+	if err != nil || rUI.StatusCode != http.StatusOK {
+		t.Fatalf("admin ui failed: %v %v", rUI, err)
+	}
+	var uiBuf bytes.Buffer
+	_, _ = uiBuf.ReadFrom(rUI.Body)
+	rUI.Body.Close()
+	for _, needle := range []string{"pending-out", "backups-list", "plugins-list", "probes-list", "btn-export", "btn-probe-save"} {
+		if !strings.Contains(uiBuf.String(), needle) {
+			t.Fatalf("admin UI missing %q", needle)
+		}
+	}
+
+	// Pair an owner device first, then a non-owner guest device (strictly hud:view + telemetry:read).
+	openPair := func() string {
+		reqOpen, _ := http.NewRequest("POST", adminBase+"/admin/v1/pairing/open", bytes.NewReader([]byte(`{}`)))
+		reqOpen.Header.Set(security.LaunchSecretHeader, sec.Hex)
+		rOpen, _ := client.Do(reqOpen)
+		var openRes struct {
+			Token string `json:"token"`
+		}
+		_ = json.NewDecoder(rOpen.Body).Decode(&openRes)
+		rOpen.Body.Close()
+		return openRes.Token
+	}
+	pair := func(name, tok string) security.PairResult {
+		pairBody, _ := json.Marshal(map[string]any{"deviceName": name, "pairToken": tok})
+		rPair, _ := client.Post(pubBase+"/api/v1/pair/request", "application/json", bytes.NewReader(pairBody))
+		var out security.PairResult
+		_ = json.NewDecoder(rPair.Body).Decode(&out)
+		rPair.Body.Close()
+		return out
+	}
+	_ = pair("Owner", openPair())
+	dev := pair("Guest Phone", openPair())
+
+	// GET /api/v1/deck?profile=phone omits hidden widget, normalizes 0-span to 1, and does NOT mutate store.
+	reqProf, _ := http.NewRequest("GET", pubBase+"/api/v1/deck?profile=phone", nil)
+	reqProf.Header.Set("Authorization", "Bearer "+dev.LegacySessionToken)
+	rProf, err := client.Do(reqProf)
+	if err != nil || rProf.StatusCode != http.StatusOK {
+		t.Fatalf("profile deck failed: %v %v", rProf, err)
+	}
+	var proj domain.Deck
+	_ = json.NewDecoder(rProf.Body).Decode(&proj)
+	rProf.Body.Close()
+	if len(proj.Pages[0].Widgets) != origCount-1 {
+		t.Fatalf("expected %d projected widgets, got %d", origCount-1, len(proj.Pages[0].Widgets))
+	}
+	if proj.Pages[0].Widgets[0].ColSpan < 1 || proj.Pages[0].Widgets[0].RowSpan < 1 {
+		t.Fatalf("expected zero span normalized to >= 1, got %+v", proj.Pages[0].Widgets[0])
+	}
+	if len(srv.store.GetDeck().Pages[0].Widgets) != origCount {
+		t.Fatal("profile projection mutated canonical stored deck!")
+	}
+
+	// GET /api/v1/approvals succeeds with hud:view.
+	reqApr, _ := http.NewRequest("GET", pubBase+"/api/v1/approvals", nil)
+	reqApr.Header.Set("Authorization", "Bearer "+dev.LegacySessionToken)
+	rApr, err := client.Do(reqApr)
+	if err != nil || rApr.StatusCode != http.StatusOK {
+		t.Fatalf("approvals endpoint failed: %v %v", rApr, err)
+	}
+	rApr.Body.Close()
+
+	// GET /api/v1/mirror/displays denied (403) without mirror:view, allowed after grant.
+	reqMD, _ := http.NewRequest("GET", pubBase+"/api/v1/mirror/displays", nil)
+	reqMD.Header.Set("Authorization", "Bearer "+dev.LegacySessionToken)
+	rMD, _ := client.Do(reqMD)
+	rMD.Body.Close()
+	if rMD.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on /api/v1/mirror/displays without scope, got %d", rMD.StatusCode)
+	}
+	grantJSON, _ := json.Marshal(map[string]any{"scopes": []domain.Scope{domain.ScopeHUDView, domain.ScopeMirrorView}})
+	reqGrant, _ := http.NewRequest("POST", adminBase+"/admin/v1/devices/"+dev.DeviceID+"/scopes", bytes.NewReader(grantJSON))
+	reqGrant.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rG, _ := client.Do(reqGrant)
+	rG.Body.Close()
+	reqMD2, _ := http.NewRequest("GET", pubBase+"/api/v1/mirror/displays", nil)
+	reqMD2.Header.Set("Authorization", "Bearer "+dev.LegacySessionToken)
+	rMD2, _ := client.Do(reqMD2)
+	var mdOut struct {
+		Displays []string `json:"displays"`
+	}
+	_ = json.NewDecoder(rMD2.Body).Decode(&mdOut)
+	rMD2.Body.Close()
+	if rMD2.StatusCode != http.StatusOK || len(mdOut.Displays) != 2 {
+		t.Fatalf("expected 200 with 2 displays, got code=%d out=%+v", rMD2.StatusCode, mdOut)
+	}
+}

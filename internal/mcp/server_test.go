@@ -125,6 +125,111 @@ func TestMCPToolsAndApprovalTimeout(t *testing.T) {
 	}
 }
 
+func TestMCPExtendedTools(t *testing.T) {
+	t.Parallel()
+	st, err := store.New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	hub := transport.NewHub(32)
+	eng := app.NewEngine(st, nil, hub, providers.Bundle{}, nil)
+	eng.UpdateTelemetry(context.Background(), domain.TelemetrySnapshot{
+		CPUPercent: 44.5,
+		NetRxBps:   12345,
+		NetTxBps:   6789,
+		FanRPM:     1400,
+		GPUName:    "RTX Test",
+		Containers: 3,
+		UptimeSec:  7200,
+		Load1:      0.8,
+		TopProcs:   []domain.ProcessStat{{PID: 42, Name: "go", CPUPct: 21.0, MemMB: 128}},
+	})
+	h := NewServer(eng, st).Handler()
+
+	// tools/list exposes all new tools.
+	listRaw := string(mustJSON(callMCP(t, h, map[string]any{"jsonrpc": "2.0", "id": 10, "method": "tools/list"}).Result))
+	for _, name := range []string{"cyberdeck_report_step", "cyberdeck_list_tiles", "cyberdeck_clear_tile", "cyberdeck_send_notification"} {
+		if !strings.Contains(listRaw, name) {
+			t.Fatalf("tools/list missing %s", name)
+		}
+	}
+
+	// Extended telemetry fields present.
+	telRaw := string(mustJSON(callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_get_telemetry"},
+	}).Result))
+	for _, key := range []string{`"netRxBps":12345`, `"netTxBps":6789`, `"fanRpm":1400`, `"gpuName":"RTX Test"`, `"containers":3`, `"uptimeSec":7200`, `"topProcs"`} {
+		if !strings.Contains(telRaw, key) {
+			t.Fatalf("cyberdeck_get_telemetry missing %s in %s", key, telRaw)
+		}
+	}
+
+	// Rich agent tile fields + 5-step ring cap.
+	callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+		"params": map[string]any{
+			"name": "cyberdeck_set_tile_status",
+			"arguments": map[string]any{
+				"tileId": "fleet-1", "state": "running", "progress": 50,
+				"agentName": "Reviewer", "model": "gemini-4-carbon", "repo": "cyberdeck", "branch": "main",
+				"currentTool": "go test", "tokensUsed": 12000, "tokenLimit": 100000, "costUsd": 0.42,
+			},
+		},
+	})
+	for i := 1; i <= 7; i++ {
+		callMCP(t, h, map[string]any{
+			"jsonrpc": "2.0", "id": 20 + i, "method": "tools/call",
+			"params": map[string]any{
+				"name":      "cyberdeck_report_step",
+				"arguments": map[string]any{"tileId": "fleet-1", "label": "step", "status": "done"},
+			},
+		})
+	}
+	listTiles := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 30, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_list_tiles", "arguments": map[string]any{"includeStale": true}},
+	})
+	tilesRaw := string(mustJSON(listTiles.Result))
+	if !strings.Contains(tilesRaw, `"agentName":"Reviewer"`) || !strings.Contains(tilesRaw, `"model":"gemini-4-carbon"`) {
+		t.Fatalf("expected rich agent metadata in %s", tilesRaw)
+	}
+	if got := len(eng.AgentTiles()["fleet-1"].Steps); got != 5 {
+		t.Fatalf("expected 5-step cap, got %d", got)
+	}
+
+	// Send notification broadcasts notify envelope.
+	notif := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 31, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_send_notification", "arguments": map[string]any{"title": "CI", "message": "Green", "level": "ok"}},
+	})
+	if !strings.Contains(string(mustJSON(notif.Result)), `"sent":true`) {
+		t.Fatalf("expected sent=true, got %+v", notif.Result)
+	}
+
+	// Clear tile removes tile and emits agent.cleared.
+	clr := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 32, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_clear_tile", "arguments": map[string]any{"tileId": "fleet-1"}},
+	})
+	if !strings.Contains(string(mustJSON(clr.Result)), `"cleared":true`) {
+		t.Fatalf("expected cleared=true, got %+v", clr.Result)
+	}
+	_, evs := hub.PollSince(context.Background(), 0, domain.AllScopes(), 0)
+	sawNotify, sawCleared := false, false
+	for _, ev := range evs {
+		if ev.Type == "notify" {
+			sawNotify = true
+		}
+		if ev.Type == "agent.cleared" {
+			sawCleared = true
+		}
+	}
+	if !sawNotify || !sawCleared {
+		t.Fatalf("expected notify=%v and agent.cleared=%v in hub events", sawNotify, sawCleared)
+	}
+}
+
 func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b

@@ -2,12 +2,15 @@ package feeds
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
@@ -91,4 +94,96 @@ func TestRunMacroAndServiceProbes(t *testing.T) {
 	if err != nil || out != "safe-arg" {
 		t.Fatalf("RunMacro got %q err=%v", out, err)
 	}
+}
+
+type localOnlyTransport struct {
+	base http.RoundTripper
+}
+
+func (l localOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
+		return nil, errors.New("offline test transport")
+	}
+	return l.base.RoundTrip(req)
+}
+
+func TestSetServiceProbesAndCached(t *testing.T) {
+	t.Parallel()
+	ts1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ts1.Close()
+
+	ts2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer ts2.Close()
+
+	p, err := New(Config{
+		DropDir:  t.TempDir(),
+		Services: []ServiceProbe{{Name: "First", Target: ts1.URL}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	p.client = &http.Client{Timeout: 2 * time.Second, Transport: localOnlyTransport{base: http.DefaultTransport}}
+
+	// Cached starts empty before any Fetch.
+	if c := p.Cached(); len(c.Services) != 0 || !c.UpdatedAt.IsZero() {
+		t.Fatalf("expected empty initial Cached(), got %+v", c)
+	}
+
+	snap1, err := p.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch 1: %v", err)
+	}
+	if len(snap1.Services) != 1 || snap1.Services[0].Name != "First" || !snap1.Services[0].Up {
+		t.Fatalf("unexpected snap1 services: %+v", snap1.Services)
+	}
+	cached1 := p.Cached()
+	if len(cached1.Services) != 1 || cached1.Services[0].Name != "First" {
+		t.Fatalf("Cached() did not reflect Fetch 1: %+v", cached1)
+	}
+
+	// SetServiceProbes must replace targets and reset cache immediately.
+	p.SetServiceProbes([]ServiceProbe{{Name: "Second", Target: ts2.URL}})
+	snap2, err := p.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch 2: %v", err)
+	}
+	if len(snap2.Services) != 1 || snap2.Services[0].Name != "Second" || snap2.Services[0].Up {
+		t.Fatalf("expected Second probe (down 503) immediately after SetServiceProbes, got %+v", snap2.Services)
+	}
+
+	// Empty probes falls back to Local DNS.
+	p.SetServiceProbes(nil)
+	p.mu.Lock()
+	gotServices := append([]ServiceProbe(nil), p.cfg.Services...)
+	fetchedZero := p.fetched.IsZero()
+	p.mu.Unlock()
+	if !fetchedZero {
+		t.Fatal("expected fetched timestamp reset after SetServiceProbes")
+	}
+	if len(gotServices) != 1 || gotServices[0].Name != "Local DNS" || gotServices[0].Target != "tcp://127.0.0.1:53" {
+		t.Fatalf("expected Local DNS fallback, got %+v", gotServices)
+	}
+
+	// Concurrent SetServiceProbes + Fetch + Cached under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if idx%2 == 0 {
+					p.SetServiceProbes([]ServiceProbe{{Name: "First", Target: ts1.URL}})
+				} else {
+					_, _ = p.Fetch(context.Background())
+					_ = p.Cached()
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
 }

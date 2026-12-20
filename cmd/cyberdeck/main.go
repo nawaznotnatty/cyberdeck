@@ -14,6 +14,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -82,11 +85,16 @@ func main() {
 		allowLegacyHTTP = flag.Bool("allow-legacy-http", false, "Opt-in HTTP fallback for legacy Android 4.4 / iOS 9 WebViews (still requires HMAC token)")
 		allowRoot       = flag.Bool("allow-root", false, "Explicitly permit running as UID 0 on Unix")
 		sensorBridgeURL = flag.String("sensor-bridge-url", "", "Optional read-only HTTP JSON bridge for user-installed PawnIO LibreHardwareMonitor/HWiNFO")
+		emitMCPConfig   = flag.Bool("emit-mcp-config", false, "Print a zero-secret MCP client configuration snippet and exit")
 	)
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("cyberdeck %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	if *emitMCPConfig {
+		printMCPConfig(*adminAddr)
 		return
 	}
 	if err := checkRoot(*allowRoot); err != nil {
@@ -151,14 +159,24 @@ func main() {
 	}
 
 	hub := transport.NewHub(256)
-	st.SetDeckUpdateHook(func(d domain.Deck) {
-		hub.Publish(transport.Envelope{Type: "deck.updated", Payload: d}, domain.ScopeHUDView)
-	})
-
 	pluginHost := plugins.NewHost(*safeMode)
 	defer pluginHost.Close()
 
 	engine := app.NewEngine(st, ms, hub, bundle, logger)
+	if fp, ok := bundle.Feeds.(*feeds.Provider); ok && fp != nil {
+		engine.SetProbeSyncer(func(probes []domain.ServiceProbe) {
+			converted := make([]feeds.ServiceProbe, 0, len(probes))
+			for _, p := range probes {
+				converted = append(converted, feeds.ServiceProbe{Name: p.Name, Target: p.Target})
+			}
+			fp.SetServiceProbes(converted)
+		})
+	}
+	engine.SyncServiceProbes(st.GetDeck().ServiceProbes)
+	st.SetDeckUpdateHook(func(d domain.Deck) {
+		hub.Publish(transport.Envelope{Type: "deck.updated", Payload: d}, domain.ScopeHUDView)
+		engine.SyncServiceProbes(d.ServiceProbes)
+	})
 	engine.SetPluginInvoker(func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error) {
 		return pluginHost.Invoke(ctx, pluginID, action, plugins.InvokeContext{
 			Device: device, Page: page, WidgetID: widgetID,
@@ -223,6 +241,7 @@ func main() {
 	srv.OnMirrorFrame = func(ctx context.Context, maxW, quality int) ([]byte, error) {
 		return bundle.Mirror.CaptureJPEG(ctx, maxW, quality)
 	}
+	srv.OnMirrorDisplays = bundle.Mirror.Displays
 	srv.OnMirrorStream = func(w http.ResponseWriter, r *http.Request) {
 		mirror.StreamMJPEG(bundle.Mirror, w, r)
 	}
@@ -279,7 +298,13 @@ func main() {
 		}
 	}
 
-	srv.OnRenderPNG = func(w http.ResponseWriter, r *http.Request) {
+	var (
+		einkFrameCount atomic.Uint64
+		einkMu         sync.Mutex
+		lastEinkHash   string
+		lastEinkState  string
+	)
+	buildEInkOpts := func(r *http.Request) (transport.EInkOptions, int, int, string, string) {
 		width, _ := strconv.Atoi(r.URL.Query().Get("w"))
 		if width <= 0 {
 			width = 800
@@ -292,10 +317,18 @@ func main() {
 		if theme == "" {
 			theme = "eink"
 		}
+		layout := transport.NormalizeEInkLayout(r.URL.Query().Get("layout"))
 		tiles := engine.AgentTiles()
 		var activeTile domain.AgentTileStatus
 		if t, ok := tiles["agent-1"]; ok {
 			activeTile = t
+		}
+		var svcs []transport.EInkServiceStatus
+		if fp, ok := bundle.Feeds.(*feeds.Provider); ok && fp != nil {
+			cached := fp.Cached()
+			for _, s := range cached.Services {
+				svcs = append(svcs, transport.EInkServiceStatus{Name: s.Name, Up: s.Up, LatencyMs: s.LatencyMs})
+			}
 		}
 		mediaTitle := ""
 		if bundle.Media != nil {
@@ -308,34 +341,72 @@ func main() {
 			}
 			cancel()
 		}
-		pngBytes, err := transport.RenderEInkPNG(transport.EInkOptions{
+		opts := transport.EInkOptions{
 			Width:      width,
 			Height:     height,
 			Theme:      theme,
+			Layout:     layout,
 			HostState:  engine.HostState(),
 			Now:        time.Now(),
 			Telemetry:  engine.LatestTelemetry(),
 			AgentTile:  activeTile,
+			Tiles:      tiles,
+			Approvals:  engine.ListApprovals(),
+			Services:   svcs,
 			MediaTitle: mediaTitle,
-		})
+		}
+		return opts, width, height, theme, layout
+	}
+	srv.OnRenderPNG = func(w http.ResponseWriter, r *http.Request) {
+		opts, _, _, _, _ := buildEInkOpts(r)
+		pngBytes, etag, _, err := transport.RenderEInkFrameWithMeta(opts)
 		if err != nil {
 			http.Error(w, `{"error":"render failed"}`, http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		if transport.ETagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(pngBytes)
 	}
 	srv.OnDisplayJSON = func(w http.ResponseWriter, r *http.Request) {
-		hostState := engine.HostState()
-		refresh := transport.ComputeRefreshRate(time.Now(), hostState)
+		opts, width, height, theme, layout := buildEInkOpts(r)
+		_, etag, shortHash, err := transport.RenderEInkFrameWithMeta(opts)
+		if err != nil {
+			http.Error(w, `{"error":"render failed"}`, http.StatusInternalServerError)
+			return
+		}
+		hostState := opts.HostState
+		refresh := transport.ComputeRefreshRate(opts.Now, hostState)
+		fullRefresh := false
+		einkMu.Lock()
+		stateChanged := lastEinkState != "" && lastEinkState != hostState
+		if shortHash != lastEinkHash {
+			lastEinkHash = shortHash
+			n := einkFrameCount.Add(1)
+			if n%10 == 0 {
+				fullRefresh = true
+			}
+		}
+		if stateChanged {
+			fullRefresh = true
+		}
+		lastEinkState = hostState
+		einkMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"filename":        "cyberdeck-frame.png",
-			"image_url":       "/api/v1/render/frame.png?w=800&h=480",
+			"filename":        "cyberdeck-" + shortHash + ".png",
+			"image_url":       fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=%d&theme=%s&layout=%s", width, height, theme, layout),
 			"refresh_rate":    refresh,
 			"host_state":      hostState,
+			"etag":            etag,
+			"full_refresh":    fullRefresh,
 			"reset_firmware":  false,
 			"update_firmware": false,
 		})
@@ -356,9 +427,19 @@ func main() {
 		if err != nil {
 			return
 		}
+		topProcs := make([]domain.ProcessStat, 0, len(data.TopProcs))
+		for _, p := range data.TopProcs {
+			topProcs = append(topProcs, domain.ProcessStat{
+				PID:    p.PID,
+				Name:   p.Name,
+				CPUPct: p.CPUPct,
+				MemMB:  p.MemMB,
+			})
+		}
 		engine.UpdateTelemetry(tCtx, domain.TelemetrySnapshot{
 			Timestamp:     data.Timestamp,
 			CPUPercent:    data.CPUPercent,
+			CPUCores:      data.CPUCores,
 			CPUTempC:      data.CPUTempC,
 			MemPercent:    data.MemPercent,
 			MemUsedBytes:  data.MemUsedBytes,
@@ -377,6 +458,7 @@ func main() {
 			HasBattery:    data.HasBattery,
 			UptimeSec:     data.UptimeSec,
 			Load1:         data.Load1,
+			TopProcs:      topProcs,
 			Containers:    data.Containers,
 			Source:        data.Source,
 		})
@@ -486,6 +568,31 @@ func main() {
 		logger.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
+}
+
+func printMCPConfig(adminAddr string) {
+	url := "http://" + strings.TrimSpace(adminAddr) + "/mcp"
+	if strings.TrimSpace(adminAddr) == "" {
+		url = "http://127.0.0.1:9444/mcp"
+	}
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"cyberdeck": map[string]any{
+				"command": "./scripts/cyberdeck-mcp-bridge.sh",
+				"env": map[string]string{
+					"CYBERDECK_MCP_URL": url,
+				},
+			},
+		},
+		"httpEndpoint": map[string]any{
+			"url":        url,
+			"authHeader": security.LaunchSecretHeader,
+			"note":       "Read per-launch secret from <configDir>/launch.secret (mode 0600); never embed secrets in config files.",
+		},
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(cfg)
 }
 
 func capOrNA(f providers.FeedsProvider) providers.CapabilityInfo {

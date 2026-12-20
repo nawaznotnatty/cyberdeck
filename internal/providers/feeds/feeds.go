@@ -40,11 +40,12 @@ type Config struct {
 
 // Provider implements FeedsProvider (weather, HN, markets, Service Radar, Moonraker, clipboard, sandboxed file drop, macros).
 type Provider struct {
-	mu      sync.Mutex
-	cfg     Config
-	client  *http.Client
-	cached  providers.FeedSnapshot
-	fetched time.Time
+	mu       sync.Mutex
+	cfg      Config
+	client   *http.Client
+	cached   providers.FeedSnapshot
+	fetched  time.Time
+	probeGen uint64
 }
 
 // New creates a Feeds provider with a strict sandboxed drop directory.
@@ -75,32 +76,76 @@ func (p *Provider) Capability() providers.CapabilityInfo {
 	return providers.CapabilityInfo{Available: true, Backend: "pure-go-http+sandbox", Detail: p.cfg.DropDir}
 }
 
+// SetServiceProbes atomically replaces configured Service Radar probes and invalidates the feed cache.
+// If probes is empty, it falls back to the default Local DNS probe.
+func (p *Provider) SetServiceProbes(probes []ServiceProbe) {
+	p.mu.Lock()
+	if len(probes) == 0 {
+		p.cfg.Services = []ServiceProbe{
+			{Name: "Local DNS", Target: "tcp://127.0.0.1:53"},
+		}
+	} else {
+		cp := make([]ServiceProbe, len(probes))
+		copy(cp, probes)
+		p.cfg.Services = cp
+	}
+	p.fetched = time.Time{}
+	p.probeGen++
+	p.mu.Unlock()
+}
+
+// Cached returns the latest cached FeedSnapshot without blocking on network I/O.
+func (p *Provider) Cached() providers.FeedSnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return cloneFeedSnapshot(p.cached)
+}
+
+func cloneFeedSnapshot(in providers.FeedSnapshot) providers.FeedSnapshot {
+	out := in
+	if in.HN != nil {
+		out.HN = append([]providers.FeedItem(nil), in.HN...)
+	}
+	if in.Markets != nil {
+		out.Markets = append([]providers.MarketQuote(nil), in.Markets...)
+	}
+	if in.Services != nil {
+		out.Services = append([]providers.ServiceStatus(nil), in.Services...)
+	}
+	return out
+}
+
 func (p *Provider) Fetch(ctx context.Context) (providers.FeedSnapshot, error) {
 	p.mu.Lock()
 	if !p.fetched.IsZero() && time.Since(p.fetched) < 30*time.Second {
-		snap := p.cached
+		snap := cloneFeedSnapshot(p.cached)
 		p.mu.Unlock()
 		return snap, nil
 	}
+	services := append([]ServiceProbe(nil), p.cfg.Services...)
+	moonrakerURL := p.cfg.MoonrakerURL
+	lat := p.cfg.Latitude
+	lon := p.cfg.Longitude
+	gen := p.probeGen
 	p.mu.Unlock()
 
 	snap := providers.FeedSnapshot{UpdatedAt: time.Now().UTC()}
 
 	// Service Radar TCP/HTTP probes (local/fast).
-	for _, sp := range p.cfg.Services {
+	for _, sp := range services {
 		snap.Services = append(snap.Services, p.probeService(ctx, sp))
 	}
 
 	// Optional Moonraker 3D printer status.
-	if p.cfg.MoonrakerURL != "" {
-		if pr, err := p.fetchJSON(ctx, strings.TrimRight(p.cfg.MoonrakerURL, "/")+"/printer/objects/query?print_stats&extruder&heater_bed"); err == nil {
+	if moonrakerURL != "" {
+		if pr, err := p.fetchJSON(ctx, strings.TrimRight(moonrakerURL, "/")+"/printer/objects/query?print_stats&extruder&heater_bed"); err == nil {
 			snap.Printer = pr
 		}
 	}
 
 	// Open-Meteo weather (when coordinates provided).
-	if p.cfg.Latitude != 0 || p.cfg.Longitude != 0 {
-		u := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current_weather=true", p.cfg.Latitude, p.cfg.Longitude)
+	if lat != 0 || lon != 0 {
+		u := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current_weather=true", lat, lon)
 		if w, err := p.fetchJSON(ctx, u); err == nil {
 			snap.Weather = w
 		}
@@ -112,8 +157,10 @@ func (p *Provider) Fetch(ctx context.Context) (providers.FeedSnapshot, error) {
 	}
 
 	p.mu.Lock()
-	p.cached = snap
-	p.fetched = time.Now()
+	if p.probeGen == gen {
+		p.cached = cloneFeedSnapshot(snap)
+		p.fetched = time.Now()
+	}
 	p.mu.Unlock()
 	return snap, nil
 }

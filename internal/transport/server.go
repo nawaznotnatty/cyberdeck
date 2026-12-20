@@ -116,8 +116,9 @@ type Server struct {
 	OnListApproval func() any
 	OnHostState    func() string
 	OnSaveNote     func(text string) (domain.NoteEntry, error)
-	OnMirrorFrame  func(ctx context.Context, maxW, quality int) ([]byte, error)
-	OnMirrorStream func(w http.ResponseWriter, r *http.Request)
+	OnMirrorFrame    func(ctx context.Context, maxW, quality int) ([]byte, error)
+	OnMirrorDisplays func() []string
+	OnMirrorStream   func(w http.ResponseWriter, r *http.Request)
 	OnMirrorOffer  func(w http.ResponseWriter, r *http.Request)
 	OnPTY          func(w http.ResponseWriter, r *http.Request, dev DeviceContext)
 	OnFilesList    func(w http.ResponseWriter, r *http.Request)
@@ -620,6 +621,10 @@ func (s *Server) registerAdminRoutes() {
 		writeJSON(w, http.StatusOK, map[string]any{"recoveryKey": newKey})
 	})
 
+	m.HandleFunc("GET /admin/v1/deck", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.store.GetDeck())
+	})
+
 	m.HandleFunc("POST /admin/v1/deck", func(w http.ResponseWriter, r *http.Request) {
 		var deck domain.Deck
 		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&deck); err != nil {
@@ -737,7 +742,19 @@ func (s *Server) registerPublicRoutes() {
 	m.Handle("POST /api/v1/interlock/lock", s.requireAuth(http.HandlerFunc(s.handleLock)))
 	m.Handle("GET /api/v1/capabilities", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handleCapabilities)))
 	m.Handle("GET /api/v1/deck", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.store.GetDeck())
+		deck := s.store.GetDeck()
+		profile := strings.TrimSpace(r.URL.Query().Get("profile"))
+		if profile != "" && profile != "default" {
+			deck = projectDeckProfile(deck, profile)
+		}
+		writeJSON(w, http.StatusOK, deck)
+	})))
+	m.Handle("GET /api/v1/approvals", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.OnListApproval != nil {
+			writeJSON(w, http.StatusOK, s.OnListApproval())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"approvals": []any{}})
 	})))
 	m.Handle("PUT /api/v1/deck", s.requireArmedScope(domain.ScopeOpsAdmin, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var deck domain.Deck
@@ -801,11 +818,22 @@ func (s *Server) registerPublicRoutes() {
 	m.Handle("POST /api/v1/command", s.requireAuth(http.HandlerFunc(s.handleCommand)))
 
 	// Mirror, PTY, Files, and E-Ink hooks.
+	m.Handle("GET /api/v1/mirror/displays", s.requireScope(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var displays []string
+		if s.OnMirrorDisplays != nil {
+			displays = s.OnMirrorDisplays()
+		}
+		if displays == nil {
+			displays = []string{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"displays": displays})
+	})))
 	m.Handle("GET /api/v1/mirror/frame.jpg", s.requireScopeQuery(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnMirrorFrame == nil {
 			writeError(w, http.StatusNotImplemented, "mirror unavailable")
 			return
 		}
+		_ = r.URL.Query().Get("display") // accepted cleanly for display-aware backends
 		maxW, _ := strconv.Atoi(r.URL.Query().Get("w"))
 		if maxW <= 0 || maxW > 1920 {
 			maxW = 960
@@ -829,6 +857,7 @@ func (s *Server) registerPublicRoutes() {
 			writeError(w, http.StatusNotImplemented, "mirror unavailable")
 			return
 		}
+		_ = r.URL.Query().Get("display") // accepted cleanly for display-aware backends
 		s.OnMirrorStream(w, r)
 	})))
 	m.Handle("POST /api/v1/mirror/webrtc/offer", s.requireScope(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1415,4 +1444,80 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+// projectDeckProfile returns a deep-copied Deck with responsive profile overrides applied
+// without mutating the canonical stored Deck.
+func projectDeckProfile(src domain.Deck, profile string) domain.Deck {
+	if profile != "phone" && profile != "tablet" && profile != "desktop" {
+		return src
+	}
+	raw, err := json.Marshal(src)
+	if err != nil {
+		return src
+	}
+	var out domain.Deck
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return src
+	}
+	apply := func(list []domain.MultiSpanWidget, cols, rows int) []domain.MultiSpanWidget {
+		if cols < 1 {
+			cols = 6
+		}
+		if rows < 1 {
+			rows = 6
+		}
+		res := make([]domain.MultiSpanWidget, 0, len(list))
+		for _, w := range list {
+			if w.ProfileOverrides != nil {
+				if ov, ok := w.ProfileOverrides[profile]; ok {
+					if ov.Hidden {
+						continue
+					}
+					w.Col = ov.Col
+					w.Row = ov.Row
+					w.ColSpan = ov.ColSpan
+					w.RowSpan = ov.RowSpan
+				}
+			}
+			if w.ColSpan < 1 {
+				w.ColSpan = 1
+			}
+			if w.RowSpan < 1 {
+				w.RowSpan = 1
+			}
+			if w.ColSpan > cols {
+				w.ColSpan = cols
+			}
+			if w.RowSpan > rows {
+				w.RowSpan = rows
+			}
+			if w.Col < 0 {
+				w.Col = 0
+			}
+			if w.Row < 0 {
+				w.Row = 0
+			}
+			if w.Col+w.ColSpan > cols {
+				w.Col = cols - w.ColSpan
+			}
+			if w.Row+w.RowSpan > rows {
+				w.Row = rows - w.RowSpan
+			}
+			res = append(res, w)
+		}
+		return res
+	}
+	out.StickyWidgets = apply(out.StickyWidgets, 6, 6)
+	for i := range out.Pages {
+		cols, rows := out.Pages[i].Columns, out.Pages[i].Rows
+		if cols < 1 {
+			cols = 6
+		}
+		if rows < 1 {
+			rows = 6
+		}
+		out.Pages[i].Widgets = apply(out.Pages[i].Widgets, cols, rows)
+	}
+	return out
 }

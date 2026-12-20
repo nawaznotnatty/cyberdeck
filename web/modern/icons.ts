@@ -26,6 +26,9 @@ const SVG_PATHS: Record<string, string> = {
   mirror: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16.5" x2="12" y2="20"/>',
   terminal: '<polyline points="5,8 9.5,12 5,16"/><line x1="12" y1="16" x2="19" y2="16"/>',
   legacy: '<rect x="4" y="4" width="16" height="16" rx="2"/><line x1="4" y1="9" x2="20" y2="9"/><polyline points="8,14 10,16 14,12"/>',
+  flip: '<polyline points="7,7 3,12 7,17"/><polyline points="17,7 21,12 17,17"/><line x1="12" y1="4" x2="12" y2="20" stroke-dasharray="2 2"/>',
+  camera: '<path d="M4 8h4l2-2h4l2 2h4v11H4z"/><circle cx="12" cy="13.5" r="3"/>',
+  sync: '<polyline points="17,4 20,7 17,10"/><path d="M4 11V9a2 2 0 0 1 2-2h14"/><polyline points="7,20 4,17 7,14"/><path d="M20 13v2a2 2 0 0 1-2 2H4"/>',
 };
 
 export function createIcon(name: string, size = 18): SVGSVGElement {

@@ -8,11 +8,9 @@
   <link rel="stylesheet" href="/legacy/styles.css" />
 </head>
 <body class="theme-dark">
+  <div id="l-notify" class="l-notify hidden"></div>
   <div id="l-approval" class="l-banner hidden">
-    <span class="l-badge">APPROVAL</span>
-    <span id="l-apr-title"></span>
-    <button id="l-apr-yes" class="l-btn l-btn-accent" type="button">APPROVE</button>
-    <button id="l-apr-no" class="l-btn" type="button">DENY</button>
+    <div id="l-approval-list"></div>
   </div>
 
   <div id="l-pair" class="l-pair hidden">
@@ -89,11 +87,13 @@
       <div class="l-row">
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">AGENT STATUS</div>
+            <div class="l-card-head">AGENT STATUS <span id="l-agent-meta" class="l-head-right"></span></div>
             <div id="l-agent-state" class="l-big-sm"><span id="l-agent-dot" class="l-dot l-dot-off"></span> <span id="l-agent-txt">IDLE</span></div>
             <div id="l-agent-msg" class="l-muted">Ready</div>
+            <div id="l-agent-tokens" class="l-muted"></div>
             <div class="l-spacer"></div>
             <canvas id="l-agent-bar" width="300" height="16" class="l-canvas"></canvas>
+            <div id="l-agent-steps" class="l-steps"></div>
           </div>
         </div>
         <div class="l-col-half">
@@ -110,6 +110,41 @@
       </div>
 
       <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">SENSORS / NET / TOP PROCS</div>
+            <div id="l-sensors" class="l-muted">CPU --C | GPU --C | FAN -- RPM | RX 0K | TX 0K</div>
+            <div class="l-dashed-rule"></div>
+            <div id="l-procs" class="l-procs">Awaiting process telemetry...</div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">REMOTE INPUT &amp; CLIPBOARD</div>
+            <div class="l-btn-row">
+              <button id="l-click-l" class="l-btn" type="button">L-CLK</button>
+              <button id="l-click-m" class="l-btn" type="button">M-CLK</button>
+              <button id="l-click-r" class="l-btn" type="button">R-CLK</button>
+              <button id="l-scr-up" class="l-btn" type="button">SCR UP</button>
+              <button id="l-scr-dn" class="l-btn" type="button">SCR DN</button>
+            </div>
+            <div class="l-btn-row">
+              <button id="l-key-esc" class="l-btn" type="button">ESC</button>
+              <button id="l-key-tab" class="l-btn" type="button">TAB</button>
+              <button id="l-key-ret" class="l-btn" type="button">ENTER</button>
+            </div>
+            <div class="l-spacer"></div>
+            <input id="l-kbd-input" class="l-input" type="text" placeholder="Type text or clipboard payload" />
+            <div class="l-btn-row">
+              <button id="l-kbd-send" class="l-btn l-btn-accent" type="button">SEND TEXT</button>
+              <button id="l-clip-pull" class="l-btn" type="button">PULL CLIP</button>
+              <button id="l-clip-push" class="l-btn" type="button">PUSH CLIP</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
         <div class="l-col-full">
           <div class="l-card">
             <div class="l-card-head">MJPEG MIRROR</div>
@@ -117,6 +152,17 @@
             <div id="l-mirror-idle" class="l-muted">Stream standby. Press START STREAM to begin MJPEG feed.</div>
             <div class="l-spacer"></div>
             <button id="l-mirror-btn" class="l-btn" type="button">START STREAM</button>
+            <button id="l-mirror-flip" class="l-btn" type="button">FLIP H</button>
+            <select id="l-mirror-w" class="l-select" aria-label="Mirror width">
+              <option value="480">480PX</option>
+              <option value="640" selected="selected">640PX</option>
+              <option value="960">960PX</option>
+            </select>
+            <select id="l-mirror-fps" class="l-select" aria-label="Mirror FPS">
+              <option value="1">1 FPS</option>
+              <option value="2" selected="selected">2 FPS</option>
+              <option value="5">5 FPS</option>
+            </select>
           </div>
         </div>
       </div>

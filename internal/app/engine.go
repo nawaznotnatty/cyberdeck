@@ -7,14 +7,17 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/feeds"
 	"github.com/nawaznotnatty/cyberdeck/internal/transport"
 )
 
@@ -38,8 +41,10 @@ type Engine struct {
 	customVars   map[string]any
 	approvals    map[string]*approvalWaiter
 
-	onPluginInvoke func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error)
-	onArmVerify    func(token, deviceID string, scope domain.Scope) bool
+	onPluginInvoke   func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error)
+	onArmVerify      func(token, deviceID string, scope domain.Scope) bool
+	onProbeSync      func([]domain.ServiceProbe)
+	lastSyncedProbes []domain.ServiceProbe
 }
 
 // SetArmVerifier wires the single-use LOCKED -> ARMED interlock checker for high-risk macros.
@@ -47,6 +52,34 @@ func (e *Engine) SetArmVerifier(fn func(token, deviceID string, scope domain.Sco
 	e.mu.Lock()
 	e.onArmVerify = fn
 	e.mu.Unlock()
+}
+
+// SetProbeSyncer wires dynamic Service Radar probe synchronization with the feeds provider.
+func (e *Engine) SetProbeSyncer(fn func([]domain.ServiceProbe)) {
+	e.mu.Lock()
+	e.onProbeSync = fn
+	e.lastSyncedProbes = nil
+	e.mu.Unlock()
+}
+
+// SyncServiceProbes pushes updated Service Radar probes to the active syncer or feeds provider.
+func (e *Engine) SyncServiceProbes(probes []domain.ServiceProbe) {
+	cp := append([]domain.ServiceProbe(nil), probes...)
+	e.mu.Lock()
+	fn := e.onProbeSync
+	e.lastSyncedProbes = append([]domain.ServiceProbe(nil), cp...)
+	e.mu.Unlock()
+	if fn != nil {
+		fn(cp)
+		return
+	}
+	if setter, ok := e.bundle.Feeds.(interface{ SetServiceProbes([]feeds.ServiceProbe) }); ok {
+		fp := make([]feeds.ServiceProbe, 0, len(cp))
+		for _, sp := range cp {
+			fp = append(fp, feeds.ServiceProbe{Name: sp.Name, Target: sp.Target})
+		}
+		setter.SetServiceProbes(fp)
+	}
 }
 
 type approvalWaiter struct {
@@ -224,6 +257,16 @@ func (e *Engine) lookupCachedIdent(ident string) any {
 		return e.telemetry.BatteryPct
 	case "telemetry.load1":
 		return e.telemetry.Load1
+	case "telemetry.netRx":
+		return e.telemetry.NetRxBps
+	case "telemetry.netTx":
+		return e.telemetry.NetTxBps
+	case "telemetry.fanRpm":
+		return e.telemetry.FanRPM
+	case "telemetry.containers":
+		return e.telemetry.Containers
+	case "telemetry.uptimeSec":
+		return float64(e.telemetry.UptimeSec)
 	case "host.state":
 		return e.hostState
 	case "window.appId":
@@ -364,7 +407,32 @@ func (e *Engine) execTriggerStep(ctx context.Context, step domain.TriggerStep) {
 	}
 }
 
+// CachedFeedbacks returns a thread-safe snapshot of the latest evaluated widget feedbacks.
+func (e *Engine) CachedFeedbacks() map[string][]FeedbackResult {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[string][]FeedbackResult, len(e.feedbacks))
+	for k, list := range e.feedbacks {
+		cp := make([]FeedbackResult, len(list))
+		copy(cp, list)
+		out[k] = cp
+	}
+	return out
+}
+
+// CachedExprVars returns a thread-safe snapshot of the latest resolved global expression variables.
+func (e *Engine) CachedExprVars() map[string]any {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := make(map[string]any, len(e.exprVars))
+	for k, v := range e.exprVars {
+		out[k] = v
+	}
+	return out
+}
+
 // SetTileStatus updates an agent_status tile and broadcasts the delta to connected clients.
+// If status.Steps is empty and the tile already exists, existing Steps are preserved.
 func (e *Engine) SetTileStatus(status domain.AgentTileStatus) domain.AgentTileStatus {
 	if status.TileID == "" {
 		status.TileID = "agent-1"
@@ -380,12 +448,102 @@ func (e *Engine) SetTileStatus(status domain.AgentTileStatus) domain.AgentTileSt
 	}
 	status.UpdatedAt = time.Now().UTC()
 	e.mu.Lock()
+	if len(status.Steps) == 0 {
+		if prev, ok := e.agentTiles[status.TileID]; ok && len(prev.Steps) > 0 {
+			status.Steps = append([]domain.AgentStep(nil), prev.Steps...)
+		}
+	} else {
+		steps := append([]domain.AgentStep(nil), status.Steps...)
+		if len(steps) > 5 {
+			steps = steps[len(steps)-5:]
+		}
+		status.Steps = steps
+	}
 	e.agentTiles[status.TileID] = status
+	out := cloneAgentTile(status)
 	e.mu.Unlock()
 	if e.hub != nil {
-		e.hub.Publish(transport.Envelope{Type: "agent.status", Payload: status}, domain.ScopeHUDView)
+		e.hub.Publish(transport.Envelope{Type: "agent.status", Payload: out}, domain.ScopeHUDView)
 	}
-	return status
+	return out
+}
+
+// AppendTileStep appends a milestone step (max 5 ring) to an agent tile and broadcasts the update.
+func (e *Engine) AppendTileStep(tileID, label, stepStatus string) domain.AgentTileStatus {
+	if strings.TrimSpace(tileID) == "" {
+		tileID = "agent-1"
+	}
+	if strings.TrimSpace(stepStatus) == "" {
+		stepStatus = "done"
+	}
+	if utf8.RuneCountInString(label) > 120 {
+		runes := []rune(label)
+		label = string(runes[:120])
+	}
+	now := time.Now().UTC()
+	e.mu.Lock()
+	tile, ok := e.agentTiles[tileID]
+	if !ok {
+		tile = domain.AgentTileStatus{
+			TileID: tileID,
+			State:  "idle",
+		}
+	}
+	steps := append([]domain.AgentStep(nil), tile.Steps...)
+	steps = append(steps, domain.AgentStep{
+		At:     now,
+		Label:  label,
+		Status: stepStatus,
+	})
+	if len(steps) > 5 {
+		steps = steps[len(steps)-5:]
+	}
+	tile.Steps = steps
+	tile.UpdatedAt = now
+	e.agentTiles[tileID] = tile
+	out := cloneAgentTile(tile)
+	e.mu.Unlock()
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{Type: "agent.status", Payload: out}, domain.ScopeHUDView)
+	}
+	return out
+}
+
+// ClearTileStatus removes an agent tile and emits agent.cleared if it existed.
+func (e *Engine) ClearTileStatus(tileID string) bool {
+	e.mu.Lock()
+	_, ok := e.agentTiles[tileID]
+	if ok {
+		delete(e.agentTiles, tileID)
+	}
+	e.mu.Unlock()
+	if ok && e.hub != nil {
+		e.hub.Publish(transport.Envelope{
+			Type:    "agent.cleared",
+			Payload: map[string]string{"tileId": tileID},
+		}, domain.ScopeHUDView)
+	}
+	return ok
+}
+
+// SendNotification broadcasts a notification toast envelope to clients with hud:view.
+func (e *Engine) SendNotification(title, message, level string) {
+	if strings.TrimSpace(level) == "" {
+		level = "info"
+	}
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{
+			Type:    "notify",
+			Payload: map[string]any{"title": title, "message": message, "level": level},
+		}, domain.ScopeHUDView)
+	}
+}
+
+func cloneAgentTile(t domain.AgentTileStatus) domain.AgentTileStatus {
+	if len(t.Steps) > 0 {
+		t.Steps = append([]domain.AgentStep(nil), t.Steps...)
+	}
+	return t
 }
 
 // AgentTiles returns a snapshot of all live agent tile statuses.
@@ -394,7 +552,7 @@ func (e *Engine) AgentTiles() map[string]domain.AgentTileStatus {
 	defer e.mu.RUnlock()
 	out := make(map[string]domain.AgentTileStatus, len(e.agentTiles))
 	for k, v := range e.agentTiles {
-		out[k] = v
+		out[k] = cloneAgentTile(v)
 	}
 	return out
 }
@@ -523,49 +681,221 @@ func (e *Engine) ExecuteAllowlistedAction(ctx context.Context, actionID string) 
 }
 
 func (e *Engine) runMacroByID(ctx context.Context, deck domain.Deck, macroID string) (string, error) {
+	macroMap := make(map[string]domain.MacroDef, len(deck.Macros))
 	for _, m := range deck.Macros {
-		if m.ID != macroID {
-			continue
+		if m.ID != "" {
+			macroMap[m.ID] = m
 		}
-		if strings.HasPrefix(m.Command, "internal:media:") && e.bundle.Media != nil {
-			cmd := strings.TrimPrefix(m.Command, "internal:media:")
-			if err := e.bundle.Media.Command(ctx, cmd, 0); err != nil {
+	}
+	budget := 10 * time.Second
+	return e.runMacroByIDWithGuard(ctx, macroMap, macroID, 0, make(map[string]bool), &budget)
+}
+
+func macroRequiresArm(macroID string, depth int, visiting map[string]bool, macroMap map[string]domain.MacroDef) (bool, error) {
+	if depth > 4 {
+		return false, fmt.Errorf("macro %q exceeds max nesting depth 4", macroID)
+	}
+	if visiting[macroID] {
+		return false, fmt.Errorf("macro cycle detected at %q", macroID)
+	}
+	m, ok := macroMap[macroID]
+	if !ok {
+		return false, nil
+	}
+	if m.HighRisk {
+		return true, nil
+	}
+	visiting[macroID] = true
+	defer delete(visiting, macroID)
+	for _, step := range m.Steps {
+		if step.Kind == "macro" && step.Target != "" {
+			hr, err := macroRequiresArm(step.Target, depth+1, visiting, macroMap)
+			if err != nil {
+				return false, err
+			}
+			if hr {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (e *Engine) runMacroByIDWithGuard(ctx context.Context, macroMap map[string]domain.MacroDef, macroID string, depth int, visiting map[string]bool, remainingBudget *time.Duration) (string, error) {
+	if depth > 4 {
+		return "", fmt.Errorf("macro %q exceeds max nesting depth 4", macroID)
+	}
+	if visiting[macroID] {
+		return "", fmt.Errorf("macro cycle detected at %q", macroID)
+	}
+	m, ok := macroMap[macroID]
+	if !ok {
+		return "", fmt.Errorf("macro %q not found", macroID)
+	}
+	visiting[macroID] = true
+	defer delete(visiting, macroID)
+
+	if len(m.Steps) > 0 {
+		if len(m.Steps) > 16 {
+			return "", fmt.Errorf("macro %q steps count %d exceeds max 16", m.ID, len(m.Steps))
+		}
+		outputs := make([]string, 0, len(m.Steps))
+		for _, step := range m.Steps {
+			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			return "media:" + cmd, nil
-		}
-		if strings.HasPrefix(m.Command, "internal:audio:") && e.bundle.Audio != nil {
-			if strings.TrimPrefix(m.Command, "internal:audio:") == "ToggleMute" {
-				st, err := e.bundle.Audio.State(ctx)
+			switch step.Kind {
+			case "macro":
+				out, err := e.runMacroByIDWithGuard(ctx, macroMap, step.Target, depth+1, visiting, remainingBudget)
 				if err != nil {
 					return "", err
 				}
-				if err := e.bundle.Audio.SetMasterMute(ctx, !st.MasterMuted); err != nil {
+				outputs = append(outputs, out)
+			case "media":
+				if e.bundle.Media != nil {
+					val := 0.0
+					if len(step.Args) > 0 {
+						val, _ = strconv.ParseFloat(step.Args[0], 64)
+					}
+					if err := e.bundle.Media.Command(ctx, step.Target, val); err != nil {
+						return "", err
+					}
+				}
+				outputs = append(outputs, "media:"+step.Target)
+			case "audio":
+				if err := e.execMacroAudioStep(ctx, step); err != nil {
 					return "", err
 				}
-				return "audio:toggled", nil
+				outputs = append(outputs, "audio:"+step.Target)
+			case "note":
+				entry, err := e.store.AddNote(step.Target)
+				if err != nil {
+					return "", err
+				}
+				if e.hub != nil {
+					e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
+				}
+				outputs = append(outputs, "note:"+entry.ID)
+			case "delay":
+				d := time.Duration(step.DelayMs) * time.Millisecond
+				if d < 0 {
+					d = 0
+				}
+				if d > 5*time.Second {
+					d = 5 * time.Second
+				}
+				if d > *remainingBudget {
+					d = *remainingBudget
+				}
+				if d > 0 {
+					timer := time.NewTimer(d)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return "", ctx.Err()
+					case <-timer.C:
+						*remainingBudget -= d
+					}
+				}
+				outputs = append(outputs, fmt.Sprintf("delay:%dms", d.Milliseconds()))
+			default:
+				return "", fmt.Errorf("unknown macro step kind %q", step.Kind)
 			}
 		}
-		if strings.HasPrefix(m.Command, "internal:note:") {
-			entry, err := e.store.AddNote(strings.TrimPrefix(m.Command, "internal:note:"))
+		return strings.Join(outputs, ";"), nil
+	}
+
+	if strings.HasPrefix(m.Command, "internal:media:") && e.bundle.Media != nil {
+		cmd := strings.TrimPrefix(m.Command, "internal:media:")
+		if err := e.bundle.Media.Command(ctx, cmd, 0); err != nil {
+			return "", err
+		}
+		return "media:" + cmd, nil
+	}
+	if strings.HasPrefix(m.Command, "internal:audio:") && e.bundle.Audio != nil {
+		if strings.TrimPrefix(m.Command, "internal:audio:") == "ToggleMute" {
+			st, err := e.bundle.Audio.State(ctx)
 			if err != nil {
 				return "", err
 			}
-			e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
-			return "note:" + entry.ID, nil
+			if err := e.bundle.Audio.SetMasterMute(ctx, !st.MasterMuted); err != nil {
+				return "", err
+			}
+			return "audio:toggled", nil
 		}
-		if e.bundle.Feeds != nil {
-			return e.bundle.Feeds.RunMacro(ctx, providers.MacroAction{
-				ID:       m.ID,
-				Label:    m.Label,
-				Command:  m.Command,
-				Args:     m.Args,
-				HighRisk: m.HighRisk,
-			})
-		}
-		return "executed:" + m.ID, nil
 	}
-	return "", fmt.Errorf("macro %q not found", macroID)
+	if strings.HasPrefix(m.Command, "internal:note:") {
+		entry, err := e.store.AddNote(strings.TrimPrefix(m.Command, "internal:note:"))
+		if err != nil {
+			return "", err
+		}
+		if e.hub != nil {
+			e.hub.Publish(transport.Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
+		}
+		return "note:" + entry.ID, nil
+	}
+	if e.bundle.Feeds != nil {
+		return e.bundle.Feeds.RunMacro(ctx, providers.MacroAction{
+			ID:       m.ID,
+			Label:    m.Label,
+			Command:  m.Command,
+			Args:     m.Args,
+			HighRisk: m.HighRisk,
+		})
+	}
+	return "executed:" + m.ID, nil
+}
+
+func (e *Engine) execMacroAudioStep(ctx context.Context, step domain.MacroStep) error {
+	if e.bundle.Audio == nil {
+		return nil
+	}
+	switch step.Target {
+	case "ToggleMute":
+		st, err := e.bundle.Audio.State(ctx)
+		if err != nil {
+			return err
+		}
+		return e.bundle.Audio.SetMasterMute(ctx, !st.MasterMuted)
+	case "mute", "unmute":
+		muted := step.Target == "mute"
+		if len(step.Args) > 0 && step.Args[0] != "" && step.Args[0] != "master" {
+			return e.bundle.Audio.SetAppMute(ctx, step.Args[0], muted)
+		}
+		return e.bundle.Audio.SetMasterMute(ctx, muted)
+	case "volume":
+		if len(step.Args) == 0 {
+			return errors.New("audio volume step requires value argument")
+		}
+		vol, err := strconv.ParseFloat(step.Args[0], 64)
+		if err != nil {
+			return fmt.Errorf("invalid volume %q: %w", step.Args[0], err)
+		}
+		if vol < 0 {
+			vol = 0
+		} else if vol > 1 {
+			vol = 1
+		}
+		if len(step.Args) >= 2 && step.Args[1] != "" && step.Args[1] != "master" {
+			return e.bundle.Audio.SetAppVolume(ctx, step.Args[1], vol)
+		}
+		return e.bundle.Audio.SetMasterVolume(ctx, vol)
+	default:
+		if len(step.Args) > 0 {
+			if vol, err := strconv.ParseFloat(step.Args[0], 64); err == nil {
+				if vol < 0 {
+					vol = 0
+				} else if vol > 1 {
+					vol = 1
+				}
+				if step.Target == "" || step.Target == "master" {
+					return e.bundle.Audio.SetMasterVolume(ctx, vol)
+				}
+				return e.bundle.Audio.SetAppVolume(ctx, step.Target, vol)
+			}
+		}
+		return nil
+	}
 }
 
 // HandleCommand enforces per-action capability scopes and executes client commands.
@@ -615,16 +945,23 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
 		}
 		deck := e.store.GetDeck()
+		macroMap := make(map[string]domain.MacroDef, len(deck.Macros))
 		for _, m := range deck.Macros {
-			if m.ID == req.Target && m.HighRisk {
-				e.mu.RLock()
-				verify := e.onArmVerify
-				e.mu.RUnlock()
-				if verify == nil || !verify(req.ArmToken, dev.Device.ID, domain.ScopeOpsAdmin) {
-					return nil, http.StatusForbidden, errors.New("high-risk macro requires ARMED interlock for ops:admin")
-				}
-				break
+			if m.ID != "" {
+				macroMap[m.ID] = m
 			}
+		}
+		highRisk, hrErr := macroRequiresArm(req.Target, 0, make(map[string]bool), macroMap)
+		if highRisk {
+			e.mu.RLock()
+			verify := e.onArmVerify
+			e.mu.RUnlock()
+			if verify == nil || !verify(req.ArmToken, dev.Device.ID, domain.ScopeOpsAdmin) {
+				return nil, http.StatusForbidden, errors.New("high-risk macro requires ARMED interlock for ops:admin")
+			}
+		}
+		if hrErr != nil {
+			return nil, http.StatusBadRequest, hrErr
 		}
 		out, err := e.runMacroByID(ctx, deck, req.Target)
 		if err != nil {
@@ -718,7 +1055,25 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		if kind == "" {
 			kind = "move"
 		}
-		if err := e.bundle.Input.Inject(ctx, providers.InputEvent{Kind: kind, DX: int(dx), DY: int(dy), Button: btn}); err != nil {
+		switch kind {
+		case "move", "click", "scroll":
+		default:
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid pointer kind %q", kind)
+		}
+		switch btn {
+		case "", "left", "right", "middle":
+		default:
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid pointer button %q", btn)
+		}
+		idx, idy := int(dx), int(dy)
+		if kind == "scroll" {
+			idx = clampInt(idx, -50, 50)
+			idy = clampInt(idy, -50, 50)
+		} else {
+			idx = clampInt(idx, -500, 500)
+			idy = clampInt(idy, -500, 500)
+		}
+		if err := e.bundle.Input.Inject(ctx, providers.InputEvent{Kind: kind, DX: idx, DY: idy, Button: btn}); err != nil {
 			return nil, http.StatusServiceUnavailable, err
 		}
 		return map[string]any{"ok": true}, http.StatusOK, nil
@@ -732,6 +1087,9 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		}
 		key, _ := req.Params["key"].(string)
 		text, _ := req.Params["text"].(string)
+		if len(text) > 4096 {
+			return nil, http.StatusBadRequest, errors.New("keyboard text exceeds 4096 byte cap")
+		}
 		kind := "key"
 		if text != "" {
 			kind = "text"
@@ -740,6 +1098,58 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusServiceUnavailable, err
 		}
 		return map[string]any{"ok": true}, http.StatusOK, nil
+
+	case "clipboard.read":
+		if !dev.HasScope(domain.ScopeInputKeyboard) {
+			return nil, http.StatusForbidden, errors.New("missing scope input:keyboard")
+		}
+		if e.bundle.Feeds == nil {
+			return nil, http.StatusServiceUnavailable, errors.New("clipboard provider unavailable")
+		}
+		text, err := e.bundle.Feeds.ReadClipboard(ctx)
+		if err != nil {
+			return nil, http.StatusServiceUnavailable, errors.New("clipboard utility unavailable")
+		}
+		const maxClipboardBytes = 65536
+		truncated := false
+		if len(text) > maxClipboardBytes {
+			truncated = true
+			cut := maxClipboardBytes
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+			text = text[:cut]
+		}
+		return map[string]any{"text": text, "truncated": truncated}, http.StatusOK, nil
+
+	case "clipboard.write":
+		if !dev.HasScope(domain.ScopeInputKeyboard) {
+			return nil, http.StatusForbidden, errors.New("missing scope input:keyboard")
+		}
+		text, ok := req.Params["text"].(string)
+		if !ok || text == "" || len(text) > 65536 {
+			return nil, http.StatusBadRequest, errors.New("clipboard text must be 1..65536 bytes")
+		}
+		if e.bundle.Feeds == nil {
+			return nil, http.StatusServiceUnavailable, errors.New("clipboard provider unavailable")
+		}
+		if err := e.bundle.Feeds.WriteClipboard(ctx, text); err != nil {
+			return nil, http.StatusServiceUnavailable, errors.New("clipboard utility unavailable")
+		}
+		return map[string]any{"ok": true, "bytes": len(text)}, http.StatusOK, nil
+
+	case "mirror.displays":
+		if !dev.HasScope(domain.ScopeMirrorView) {
+			return nil, http.StatusForbidden, errors.New("missing scope mirror:view")
+		}
+		if e.bundle.Mirror == nil {
+			return map[string]any{"displays": []string{}}, http.StatusOK, nil
+		}
+		displays := e.bundle.Mirror.Displays()
+		if displays == nil {
+			displays = []string{}
+		}
+		return map[string]any{"displays": displays}, http.StatusOK, nil
 
 	case "trigger.toggle":
 		if !dev.HasScope(domain.ScopeMacrosExec) {
@@ -768,6 +1178,15 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		}
 		if e.bundle.Feeds == nil {
 			return providers.FeedSnapshot{}, http.StatusOK, nil
+		}
+		deck := e.store.GetDeck()
+		if len(deck.ServiceProbes) > 0 {
+			e.mu.RLock()
+			synced := slices.Equal(e.lastSyncedProbes, deck.ServiceProbes)
+			e.mu.RUnlock()
+			if !synced {
+				e.SyncServiceProbes(deck.ServiceProbes)
+			}
 		}
 		snap, err := e.bundle.Feeds.Fetch(ctx)
 		if err != nil {
@@ -813,9 +1232,21 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			"hostState":  e.HostState(),
 			"window":     e.ActiveWindow(),
 			"notes":      e.store.ListNotes(),
+			"feedbacks":  e.CachedFeedbacks(),
+			"vars":       e.CachedExprVars(),
 		}, http.StatusOK, nil
 
 	default:
 		return nil, http.StatusBadRequest, fmt.Errorf("unknown action: %q", req.Action)
 	}
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

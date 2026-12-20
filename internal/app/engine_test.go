@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,5 +164,153 @@ func TestEngineStickyProfilesTriggersAndWindowRouter(t *testing.T) {
 	}
 	if _, code, err := eng.HandleCommand(context.Background(), macroDev, transport.CommandRequest{Action: "macro.exec", Target: "danger"}); err == nil || code != 403 {
 		t.Fatalf("expected 403 for unarmed high-risk macro, got code=%d err=%v", code, err)
+	}
+}
+
+type fakeFeeds struct {
+	clip string
+	err  error
+}
+
+func (f *fakeFeeds) Capability() providers.CapabilityInfo { return providers.CapabilityInfo{Available: true} }
+func (f *fakeFeeds) Fetch(context.Context) (providers.FeedSnapshot, error) {
+	return providers.FeedSnapshot{}, nil
+}
+func (f *fakeFeeds) ReadClipboard(context.Context) (string, error) {
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.clip, nil
+}
+func (f *fakeFeeds) WriteClipboard(_ context.Context, text string) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.clip = text
+	return nil
+}
+func (f *fakeFeeds) ListFiles() ([]providers.FileEntry, error)                { return nil, nil }
+func (f *fakeFeeds) SaveFile(string, []byte) (providers.FileEntry, error)     { return providers.FileEntry{}, nil }
+func (f *fakeFeeds) OpenFilePath(string) (string, error)                      { return "", nil }
+func (f *fakeFeeds) RunMacro(context.Context, providers.MacroAction) (string, error) { return "ran", nil }
+
+type fakeMirror struct{}
+
+func (fakeMirror) Capability() providers.CapabilityInfo            { return providers.CapabilityInfo{Available: true} }
+func (fakeMirror) Displays() []string                              { return []string{"DP-1", "HDMI-A-1"} }
+func (fakeMirror) CaptureJPEG(context.Context, int, int) ([]byte, error) { return nil, nil }
+
+func TestEngineNewFeaturesClipboardMacrosFeedbacksAndTiles(t *testing.T) {
+	t.Parallel()
+	st, err := store.New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	ff := &fakeFeeds{clip: strings.Repeat("é", 40000)} // > 65536 bytes UTF-8
+	hub := transport.NewHub(32)
+	eng := NewEngine(st, nil, hub, providers.Bundle{Feeds: ff, Mirror: fakeMirror{}}, nil)
+
+	// Feedback boolean LabelFormat.
+	w := domain.MultiSpanWidget{
+		ID: "w-fb",
+		Feedbacks: []domain.Feedback{{
+			ID: "fb1", Kind: "boolean", Expression: "telemetry.netRx > 100",
+			TrueStyle: "ok", FalseStyle: "muted", LabelFormat: "RX:{val}",
+		}},
+	}
+	fbs := EvaluateWidgetFeedbacks(w, func(id string) any {
+		if id == "telemetry.netRx" {
+			return 512.0
+		}
+		return nil
+	})
+	if len(fbs) != 1 || fbs[0].Style != "ok" || fbs[0].Label != "RX:true" {
+		t.Fatalf("unexpected feedback result: %+v", fbs)
+	}
+
+	// Clipboard scope enforcement + UTF-8 truncation cap.
+	guest := transport.DeviceContext{Device: domain.PairedDevice{ID: "g1"}, Scopes: domain.DefaultNonOwnerScopes()}
+	if _, code, err := eng.HandleCommand(context.Background(), guest, transport.CommandRequest{Action: "clipboard.read"}); err == nil || code != 403 {
+		t.Fatalf("expected 403 on clipboard.read for guest, got %d %v", code, err)
+	}
+	kbd := transport.DeviceContext{Device: domain.PairedDevice{ID: "k1"}, Scopes: []domain.Scope{domain.ScopeInputKeyboard}}
+	rawRead, code, err := eng.HandleCommand(context.Background(), kbd, transport.CommandRequest{Action: "clipboard.read"})
+	if err != nil || code != 200 {
+		t.Fatalf("clipboard.read failed: %d %v", code, err)
+	}
+	rm := rawRead.(map[string]any)
+	if !rm["truncated"].(bool) || len(rm["text"].(string)) > 65536 {
+		t.Fatalf("expected truncated <= 65536B clipboard read, got len=%d truncated=%v", len(rm["text"].(string)), rm["truncated"])
+	}
+	if _, code, err := eng.HandleCommand(context.Background(), kbd, transport.CommandRequest{Action: "clipboard.write", Params: map[string]any{"text": strings.Repeat("a", 65537)}}); err == nil || code != 400 {
+		t.Fatalf("expected 400 for >64KB clipboard.write, got %d %v", code, err)
+	}
+	if _, code, err := eng.HandleCommand(context.Background(), kbd, transport.CommandRequest{Action: "clipboard.write", Params: map[string]any{"text": "hello"}}); err != nil || code != 200 || ff.clip != "hello" {
+		t.Fatalf("clipboard.write failed: code=%d err=%v clip=%q", code, err, ff.clip)
+	}
+	ff.err = errors.New("xclip missing")
+	if _, code, err := eng.HandleCommand(context.Background(), kbd, transport.CommandRequest{Action: "clipboard.read"}); err == nil || code != 503 {
+		t.Fatalf("expected 503 when clipboard unavailable, got %d %v", code, err)
+	}
+
+	// mirror.displays requires mirror:view.
+	if _, code, _ := eng.HandleCommand(context.Background(), guest, transport.CommandRequest{Action: "mirror.displays"}); code != 403 {
+		t.Fatalf("expected 403 for guest mirror.displays, got %d", code)
+	}
+	md := transport.DeviceContext{Device: domain.PairedDevice{ID: "m1"}, Scopes: []domain.Scope{domain.ScopeMirrorView}}
+	dispOut, code, err := eng.HandleCommand(context.Background(), md, transport.CommandRequest{Action: "mirror.displays"})
+	if err != nil || code != 200 || len(dispOut.(map[string]any)["displays"].([]string)) != 2 {
+		t.Fatalf("unexpected mirror.displays result: %d %v %+v", code, err, dispOut)
+	}
+
+	// Transitive HighRisk ARMED interlock on nested macro steps.
+	d := st.GetDeck()
+	d.Macros = append(d.Macros,
+		domain.MacroDef{ID: "leaf-danger", Label: "Leaf", Command: "echo", HighRisk: true},
+		domain.MacroDef{ID: "wrapper", Label: "Wrap", Steps: []domain.MacroStep{
+			{Kind: "note", Target: "before-step"},
+			{Kind: "delay", DelayMs: 1},
+			{Kind: "macro", Target: "leaf-danger"},
+		}},
+	)
+	if err := st.SaveDeck(d); err != nil {
+		t.Fatalf("SaveDeck: %v", err)
+	}
+	eng.SetArmVerifier(func(tok, devID string, scope domain.Scope) bool {
+		return tok == "arm-yes" && scope == domain.ScopeOpsAdmin
+	})
+	macDev := transport.DeviceContext{Device: domain.PairedDevice{ID: "d1"}, Scopes: []domain.Scope{domain.ScopeMacrosExec}}
+	if _, code, _ := eng.HandleCommand(context.Background(), macDev, transport.CommandRequest{Action: "macro.exec", Target: "wrapper"}); code != 403 {
+		t.Fatalf("expected 403 for transitive unarmed high-risk macro, got %d", code)
+	}
+	if _, code, err := eng.HandleCommand(context.Background(), macDev, transport.CommandRequest{Action: "macro.exec", Target: "wrapper", ArmToken: "arm-yes"}); err != nil || code != 200 {
+		t.Fatalf("expected 200 for armed transitive macro, got %d %v", code, err)
+	}
+
+	// Tile step cap + ClearTileStatus + SendNotification + state.sync feedbacks/vars.
+	eng.SetTileStatus(domain.AgentTileStatus{TileID: "t1", State: "running", AgentName: "A"})
+	for i := 0; i < 6; i++ {
+		eng.AppendTileStep("t1", "milestone", "done")
+	}
+	if len(eng.AgentTiles()["t1"].Steps) != 5 {
+		t.Fatalf("expected 5 steps cap, got %d", len(eng.AgentTiles()["t1"].Steps))
+	}
+	eng.SendNotification("Heads up", "Build done", "ok")
+	if !eng.ClearTileStatus("t1") {
+		t.Fatal("expected ClearTileStatus to return true")
+	}
+	if eng.ClearTileStatus("t1") {
+		t.Fatal("expected second ClearTileStatus to return false")
+	}
+	syncRaw, code, err := eng.HandleCommand(context.Background(), guest, transport.CommandRequest{Action: "state.sync"})
+	if err != nil || code != 200 {
+		t.Fatalf("state.sync failed: %d %v", code, err)
+	}
+	sm := syncRaw.(map[string]any)
+	if _, ok := sm["feedbacks"]; !ok {
+		t.Fatalf("state.sync missing feedbacks: %+v", sm)
+	}
+	if _, ok := sm["vars"]; !ok {
+		t.Fatalf("state.sync missing vars: %+v", sm)
 	}
 }

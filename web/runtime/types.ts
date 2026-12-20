@@ -9,21 +9,73 @@ export type Scope =
   | "terminal:pty"
   | "ops:admin";
 
+export interface ProcessStat {
+  pid: number;
+  name: string;
+  cpuPct: number;
+  memMb: number;
+}
+
+export interface AgentStep {
+  at: string;
+  label: string;
+  status: string; // running | done | error | info
+}
+
+export interface ServiceProbe {
+  id?: string;
+  name: string;
+  target: string;
+}
+
+export interface GridPlacement {
+  col: number;
+  row: number;
+  colSpan: number;
+  rowSpan: number;
+  hidden?: boolean;
+}
+
+export interface MacroStep {
+  kind: string; // macro | media | audio | note | delay
+  target?: string;
+  args?: string[];
+  delayMs?: number;
+}
+
+export interface MacroDef {
+  id: string;
+  label: string;
+  command: string;
+  args?: string[];
+  highRisk?: boolean;
+  steps?: MacroStep[];
+}
+
 export interface TelemetrySnapshot {
   timestamp: string;
   cpuPercent: number;
+  cpuCores?: number[];
   cpuTempC?: number;
   memPercent: number;
   memUsedBytes?: number;
   memTotalBytes?: number;
   diskPercent: number;
+  diskUsedBytes?: number;
+  diskTotalBytes?: number;
+  netRxBps?: number;
+  netTxBps?: number;
   gpuPercent?: number;
   gpuTempC?: number;
+  gpuName?: string;
+  fanRpm?: number;
   batteryPct?: number;
   batteryCharging?: boolean;
   hasBattery?: boolean;
   uptimeSec?: number;
   load1?: number;
+  topProcs?: ProcessStat[];
+  containers?: number;
   source?: string;
 }
 
@@ -34,6 +86,18 @@ export interface FeedbackDef {
   expression: string;
   trueStyle?: string;
   falseStyle?: string;
+  labelFormat?: string;
+  pluginId?: string;
+}
+
+export interface FeedbackResult {
+  widgetId: string;
+  id: string;
+  kind: string;
+  active: boolean;
+  style?: string;
+  label?: string;
+  error?: string;
 }
 
 export interface WidgetAction {
@@ -56,6 +120,7 @@ export interface MultiSpanWidget {
   localVars?: Record<string, unknown>;
   feedbacks?: FeedbackDef[];
   action?: WidgetAction;
+  profileOverrides?: Record<string, GridPlacement>;
 }
 
 export interface PageDef {
@@ -63,6 +128,7 @@ export interface PageDef {
   title: string;
   columns?: number;
   rows?: number;
+  profile?: string;
   activeAppRule?: string;
   widgets: MultiSpanWidget[];
 }
@@ -84,8 +150,10 @@ export interface DeckDef {
   activePageId: string;
   stickyWidgets: MultiSpanWidget[];
   pages: PageDef[];
+  expressions?: Array<{ name: string; expression: string }>;
   collections: TriggerCollection[];
-  macros: Array<{ id: string; label: string; command: string }>;
+  macros: MacroDef[];
+  serviceProbes?: ServiceProbe[];
   allowlistedMcpActions?: string[];
 }
 
@@ -95,6 +163,16 @@ export interface AgentTileStatus {
   progress: number;
   message: string;
   badge?: string;
+  updatedAt?: string;
+  agentName?: string;
+  model?: string;
+  repo?: string;
+  branch?: string;
+  currentTool?: string;
+  tokensUsed?: number;
+  tokenLimit?: number;
+  costUsd?: number;
+  steps?: AgentStep[];
 }
 
 export interface ApprovalPrompt {
@@ -102,7 +180,11 @@ export interface ApprovalPrompt {
   title: string;
   detail: string;
   source: string;
+  createdAt?: string;
+  expiresAt?: string;
   status: string;
+  deviceId?: string;
+  reason?: string;
 }
 
 export interface WireEnvelope {
@@ -129,12 +211,15 @@ export const KNOWN_WIDGET_TYPES: Record<string, boolean> = {
   clock: true,
   files: true,
   notes: true,
+  processes: true,
+  sensors: true,
 };
 
 export const MAX_CHART_POINTS = 60;
 
 /**
  * Defensive per-widget schema sanitizer: corrupt or unknown widgets never crash the grid.
+ * Strictly ES5-compatible (no Object.assign, Array.find, etc.).
  */
 export function sanitizeWidget(raw: any): MultiSpanWidget {
   if (!raw || typeof raw !== "object") {
@@ -148,24 +233,26 @@ export function sanitizeWidget(raw: any): MultiSpanWidget {
       rowSpan: 1,
     };
   }
-  const type = typeof raw.type === "string" && KNOWN_WIDGET_TYPES[raw.type] ? raw.type : "unknown";
-  const colSpan = Math.max(1, Math.min(12, Number(raw.colSpan) || 1));
-  const rowSpan = Math.max(1, Math.min(8, Number(raw.rowSpan) || 1));
-  const col = Math.max(0, Number(raw.col) || 0);
-  const row = Math.max(0, Number(raw.row) || 0);
+  var type = typeof raw.type === "string" && KNOWN_WIDGET_TYPES[raw.type] ? raw.type : "unknown";
+  var colSpan = Math.max(1, Math.min(12, Number(raw.colSpan) || 1));
+  var rowSpan = Math.max(1, Math.min(8, Number(raw.rowSpan) || 1));
+  var col = Math.max(0, Number(raw.col) || 0);
+  var row = Math.max(0, Number(raw.row) || 0);
   return {
     id: typeof raw.id === "string" && raw.id ? raw.id : "w-" + col + "-" + row,
-    type,
+    type: type,
     title: typeof raw.title === "string" && raw.title ? raw.title : type.toUpperCase(),
-    col,
-    row,
-    colSpan,
-    rowSpan,
+    col: col,
+    row: row,
+    colSpan: colSpan,
+    rowSpan: rowSpan,
     sticky: Boolean(raw.sticky),
     scope: typeof raw.scope === "string" ? (raw.scope as Scope) : undefined,
     config: raw.config && typeof raw.config === "object" ? raw.config : {},
+    localVars: raw.localVars && typeof raw.localVars === "object" ? raw.localVars : undefined,
     feedbacks: Array.isArray(raw.feedbacks) ? raw.feedbacks : [],
     action: raw.action && typeof raw.action === "object" ? raw.action : undefined,
+    profileOverrides: raw.profileOverrides && typeof raw.profileOverrides === "object" ? raw.profileOverrides : undefined,
   };
 }
 
@@ -173,9 +260,9 @@ export function sanitizeWidget(raw: any): MultiSpanWidget {
  * Hard upper-bound history capper preventing memory bloat on 2013 tablets.
  */
 export function pushCappedPoint(arr: number[], value: number, maxPoints: number = MAX_CHART_POINTS): number[] {
-  const cap = maxPoints > 0 && maxPoints <= MAX_CHART_POINTS ? maxPoints : MAX_CHART_POINTS;
-  const num = typeof value === "number" && isFinite(value) ? value : 0;
-  const next = arr.slice();
+  var cap = maxPoints > 0 && maxPoints <= MAX_CHART_POINTS ? maxPoints : MAX_CHART_POINTS;
+  var num = typeof value === "number" && isFinite(value) ? value : 0;
+  var next = arr.slice();
   next.push(num);
   if (next.length > cap) {
     return next.slice(next.length - cap);

@@ -11,11 +11,13 @@
   <a href="#deck-grid" class="skip-link mono tiny">Skip to deck controls</a>
   <div id="approval-banner" class="approval-banner hidden" role="alert">
     <div class="approval-info">
-      <span class="badge-crimson"><span class="live-dot live-dot-inv" aria-hidden="true"></span>MCP APPROVAL</span>
+      <span class="badge-crimson"><span class="live-dot live-dot-inv" aria-hidden="true"></span><span id="approval-count">MCP APPROVAL</span></span>
       <strong id="approval-title">Action Requested</strong>
       <span id="approval-detail" class="muted"></span>
+      <span id="approval-countdown" class="mono tiny tag tag-accent"></span>
     </div>
     <div class="approval-actions">
+      <input id="approval-reason" class="input mono approval-reason" type="text" maxlength="160" placeholder="Reason (optional)" aria-label="Approval reason" />
       <button id="btn-approve" class="btn btn-crimson btn-pill" type="button">APPROVE</button>
       <button id="btn-deny" class="btn btn-pill" type="button">DENY</button>
     </div>
@@ -56,8 +58,12 @@
           <span class="crimson-dot" id="conn-dot" aria-hidden="true"></span>
           <span id="brand-wordmark" class="wordmark-slot">CYBERDECK</span>
           <span id="conn-badge" class="mono conn-text" role="status" aria-live="polite">OFFLINE</span>
+          <span id="kiosk-bat-badge" class="mono tag hidden"></span>
         </div>
-        <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
+        <div class="tabs-cluster">
+          <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
+          <button id="btn-sync-host" class="btn btn-pill btn-sync-host" type="button" title="Sync active page to host (requires ops:admin + ARMED)">SYNC HOST</button>
+        </div>
         <div class="topbar-right">
           <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
           <div class="theme-picker">
@@ -75,7 +81,7 @@
 
     <aside id="editor-panel" class="editor-panel hidden" aria-label="Visual Deck Editor">
       <div class="editor-head">
-        <span class="mono editor-title"><span class="crimson-dot" aria-hidden="true"></span><strong>DECK EDITOR</strong> // LAYOUT &amp; TRIGGERS</span>
+        <span class="mono editor-title"><span class="crimson-dot" aria-hidden="true"></span><strong>DECK EDITOR</strong> // CANONICAL LAYOUT, RADAR &amp; TRIGGERS</span>
         <div class="editor-head-actions">
           <button id="btn-add-widget" class="btn btn-pill" type="button">+ TILE</button>
           <button id="btn-save-deck" class="btn btn-crimson btn-pill" type="button">SAVE DECK</button>
@@ -83,8 +89,19 @@
         </div>
       </div>
       <div id="editor-list" class="editor-list"></div>
+      <div class="dotted-divider"></div>
+      <div id="probes-section" class="probes-section">
+        <div class="editor-subhead mono tiny muted">SERVICE RADAR PROBES (http://, https://, tcp://)</div>
+        <div id="probes-list" class="probes-list"></div>
+        <div class="probe-add-row">
+          <input id="probe-name" class="input mono" type="text" placeholder="Probe Name (e.g. Local API)" aria-label="Service probe name" />
+          <input id="probe-target" class="input mono" type="text" placeholder="http://127.0.0.1:8080/health" aria-label="Service probe target" />
+          <button id="btn-add-probe" class="btn btn-pill" type="button">+ PROBE</button>
+        </div>
+      </div>
+      <div class="dotted-divider"></div>
       <div id="collections-list" class="collections-list"></div>
-      <p class="tiny mono muted" id="editor-msg">Saving requires <code>ops:admin</code> scope and <code>ARMED</code> interlock.</p>
+      <p class="tiny mono muted" id="editor-msg">Editing canonical deck. Saving requires <code>ops:admin</code> scope and <code>ARMED</code> interlock.</p>
     </aside>
   </div>
 
@@ -92,6 +109,7 @@
 
   <div id="oled-screen" class="oled-screen hidden" role="dialog" aria-modal="true" aria-label="Ambient dot-matrix clock" tabindex="-1">
     <canvas id="oled-clock" width="420" height="420" class="glyph-dial-canvas"></canvas>
+    <p id="oled-kiosk-meta" class="mono tiny muted aod-hint hidden"></p>
     <p class="mono tiny muted aod-hint">TAP ANYWHERE TO WAKE</p>
   </div>
 

@@ -165,3 +165,75 @@ func TestMetricStoreSQLiteWAL(t *testing.T) {
 		t.Fatalf("expected 5 sqlite rows, got %d", len(hist))
 	}
 }
+
+func TestStoreDeckNewFieldsCloneAndValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := New(dir, 2)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+
+	deck := st.GetDeck()
+	deck.ServiceProbes = []domain.ServiceProbe{
+		{ID: "sp-1", Name: "API", Target: "http://127.0.0.1:9443/healthz"},
+	}
+	deck.Macros = append(deck.Macros, domain.MacroDef{
+		ID:    "combo",
+		Label: "Combo",
+		Steps: []domain.MacroStep{
+			{Kind: "note", Target: "step-1"},
+			{Kind: "delay", DelayMs: 50},
+		},
+	})
+	if err := st.SaveDeck(deck); err != nil {
+		t.Fatalf("SaveDeck with new fields: %v", err)
+	}
+
+	// Mutating returned GetDeck() copy must not mutate cached store deck.
+	got := st.GetDeck()
+	if len(got.ServiceProbes) != 1 || got.ServiceProbes[0].Name != "API" {
+		t.Fatalf("unexpected serviceProbes: %+v", got.ServiceProbes)
+	}
+	got.ServiceProbes[0].Name = "Mutated"
+	got.Macros[len(got.Macros)-1].Steps[0].Target = "mutated"
+	again := st.GetDeck()
+	if again.ServiceProbes[0].Name != "API" || again.Macros[len(again.Macros)-1].Steps[0].Target != "step-1" {
+		t.Fatalf("cloneDeck failed to isolate nested slices: %+v", again)
+	}
+
+	// Export + Import roundtrip preserves new fields.
+	exported, err := st.Export()
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	st2, err := New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("New st2: %v", err)
+	}
+	if err := st2.Import(exported); err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	imported := st2.GetDeck()
+	if len(imported.ServiceProbes) != 1 || imported.ServiceProbes[0].Target != "http://127.0.0.1:9443/healthz" {
+		t.Fatalf("imported serviceProbes mismatch: %+v", imported.ServiceProbes)
+	}
+	if len(imported.Macros) != len(deck.Macros) || len(imported.Macros[len(imported.Macros)-1].Steps) != 2 {
+		t.Fatalf("imported macro steps mismatch: %+v", imported.Macros)
+	}
+
+	// Invalid ServiceProbe and cyclic MacroDef.Steps are rejected atomically.
+	bad := st.GetDeck()
+	bad.ServiceProbes = []domain.ServiceProbe{{Name: "Bad", Target: "ftp://invalid"}}
+	if err := st.SaveDeck(bad); err == nil {
+		t.Fatal("expected invalid service probe to fail SaveDeck")
+	}
+	bad2 := st.GetDeck()
+	bad2.Macros = append(bad2.Macros, domain.MacroDef{
+		ID:    "loop",
+		Steps: []domain.MacroStep{{Kind: "macro", Target: "loop"}},
+	})
+	if err := st.SaveDeck(bad2); err == nil {
+		t.Fatal("expected cyclic macro steps to fail SaveDeck")
+	}
+}

@@ -115,18 +115,111 @@ func (s *Server) handleToolCall(w http.ResponseWriter, ctx context.Context, req 
 		state, _ := params.Arguments["state"].(string)
 		msg, _ := params.Arguments["message"].(string)
 		badge, _ := params.Arguments["badge"].(string)
+		agentName, _ := params.Arguments["agentName"].(string)
+		model, _ := params.Arguments["model"].(string)
+		repo, _ := params.Arguments["repo"].(string)
+		branch, _ := params.Arguments["branch"].(string)
+		currentTool, _ := params.Arguments["currentTool"].(string)
 		prog := 0
 		if p, ok := params.Arguments["progress"].(float64); ok {
 			prog = int(p)
 		}
+		var tokensUsed, tokenLimit int64
+		if tu, ok := params.Arguments["tokensUsed"].(float64); ok && tu >= 0 {
+			tokensUsed = int64(tu)
+		}
+		if tl, ok := params.Arguments["tokenLimit"].(float64); ok && tl >= 0 {
+			tokenLimit = int64(tl)
+		}
+		var costUSD float64
+		if c, ok := params.Arguments["costUsd"].(float64); ok && c >= 0 {
+			costUSD = c
+		}
 		payload = s.engine.SetTileStatus(domain.AgentTileStatus{
-			TileID:   tileID,
-			State:    state,
-			Progress: prog,
-			Message:  msg,
-			Badge:    badge,
+			TileID:      tileID,
+			State:       state,
+			Progress:    prog,
+			Message:     msg,
+			Badge:       badge,
+			AgentName:   agentName,
+			Model:       model,
+			Repo:        repo,
+			Branch:      branch,
+			CurrentTool: currentTool,
+			TokensUsed:  tokensUsed,
+			TokenLimit:  tokenLimit,
+			CostUSD:     costUSD,
 		})
 		s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": params.Name, "tileId": tileID, "state": state})
+
+	case "cyberdeck_report_step":
+		tileID, _ := params.Arguments["tileId"].(string)
+		label, _ := params.Arguments["label"].(string)
+		status, _ := params.Arguments["status"].(string)
+		if tileID == "" || label == "" {
+			toolErr = fmt.Errorf("tileId and label are required")
+			break
+		}
+		if status == "" {
+			status = "done"
+		}
+		switch status {
+		case "running", "done", "error", "info":
+		default:
+			toolErr = fmt.Errorf("invalid step status %q", status)
+			break
+		}
+		payload = s.engine.AppendTileStep(tileID, label, status)
+		s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": params.Name, "tileId": tileID, "status": status})
+
+	case "cyberdeck_list_tiles":
+		includeStale, _ := params.Arguments["includeStale"].(bool)
+		tiles := s.engine.AgentTiles()
+		if !includeStale {
+			cutoff := time.Now().UTC().Add(-15 * time.Minute)
+			filtered := make(map[string]domain.AgentTileStatus, len(tiles))
+			for k, t := range tiles {
+				if t.UpdatedAt.IsZero() || t.UpdatedAt.After(cutoff) || t.State == "running" || t.State == "blocked" {
+					filtered[k] = t
+				}
+			}
+			tiles = filtered
+		}
+		payload = map[string]any{"tiles": tiles}
+
+	case "cyberdeck_clear_tile":
+		tileID, _ := params.Arguments["tileId"].(string)
+		if tileID == "" {
+			toolErr = fmt.Errorf("tileId is required")
+			break
+		}
+		cleared := s.engine.ClearTileStatus(tileID)
+		payload = map[string]any{"tileId": tileID, "cleared": cleared}
+
+	case "cyberdeck_send_notification":
+		message, _ := params.Arguments["message"].(string)
+		title, _ := params.Arguments["title"].(string)
+		level, _ := params.Arguments["level"].(string)
+		if message == "" {
+			toolErr = fmt.Errorf("message is required")
+			break
+		}
+		if len(message) > 512 {
+			message = message[:512]
+		}
+		if len(title) > 120 {
+			title = title[:120]
+		}
+		if level == "" {
+			level = "info"
+		}
+		switch level {
+		case "info", "ok", "warn", "alert":
+		default:
+			level = "info"
+		}
+		s.engine.SendNotification(title, message, level)
+		payload = map[string]any{"sent": true}
 
 	case "cyberdeck_request_approval":
 		title, _ := params.Arguments["title"].(string)
@@ -166,6 +259,14 @@ func (s *Server) handleToolCall(w http.ResponseWriter, ctx context.Context, req 
 			"gpuTempC":   snap.GPUTempC,
 			"batteryPct": snap.BatteryPct,
 			"hostState":  s.engine.HostState(),
+			"netRxBps":   snap.NetRxBps,
+			"netTxBps":   snap.NetTxBps,
+			"fanRpm":     snap.FanRPM,
+			"gpuName":    snap.GPUName,
+			"containers": snap.Containers,
+			"uptimeSec":  snap.UptimeSec,
+			"load1":      snap.Load1,
+			"topProcs":   snap.TopProcs,
 		}
 
 	case "cyberdeck_list_pages":
@@ -226,17 +327,72 @@ func toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "cyberdeck_set_tile_status",
-			"description": "Update an agent_status tile badge, progress, state, and message on paired decks.",
+			"description": "Update an agent_status tile badge, progress, state, message, and optional agent context on paired decks.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tileId":   map[string]any{"type": "string"},
-					"state":    map[string]any{"type": "string", "enum": []string{"idle", "running", "blocked", "done", "error"}},
-					"progress": map[string]any{"type": "integer", "minimum": 0, "maximum": 100},
-					"message":  map[string]any{"type": "string"},
-					"badge":    map[string]any{"type": "string"},
+					"tileId":      map[string]any{"type": "string"},
+					"state":       map[string]any{"type": "string", "enum": []string{"idle", "running", "blocked", "done", "error"}},
+					"progress":    map[string]any{"type": "integer", "minimum": 0, "maximum": 100},
+					"message":     map[string]any{"type": "string"},
+					"badge":       map[string]any{"type": "string"},
+					"agentName":   map[string]any{"type": "string"},
+					"model":       map[string]any{"type": "string"},
+					"repo":        map[string]any{"type": "string"},
+					"branch":      map[string]any{"type": "string"},
+					"currentTool": map[string]any{"type": "string"},
+					"tokensUsed":  map[string]any{"type": "integer", "minimum": 0},
+					"tokenLimit":  map[string]any{"type": "integer", "minimum": 0},
+					"costUsd":     map[string]any{"type": "number", "minimum": 0},
 				},
 				"required": []string{"tileId", "state"},
+			},
+		},
+		{
+			"name":        "cyberdeck_report_step",
+			"description": "Append a concise milestone step to an agent tile's bounded 5-step history ring.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tileId": map[string]any{"type": "string"},
+					"label":  map[string]any{"type": "string"},
+					"status": map[string]any{"type": "string", "enum": []string{"running", "done", "error", "info"}},
+				},
+				"required": []string{"tileId", "label"},
+			},
+		},
+		{
+			"name":        "cyberdeck_list_tiles",
+			"description": "List live agent_status tiles currently tracked by Cyberdeck.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"includeStale": map[string]any{"type": "boolean"},
+				},
+			},
+		},
+		{
+			"name":        "cyberdeck_clear_tile",
+			"description": "Clear a finished agent_status tile and broadcast agent.cleared to paired decks.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tileId": map[string]any{"type": "string"},
+				},
+				"required": []string{"tileId"},
+			},
+		},
+		{
+			"name":        "cyberdeck_send_notification",
+			"description": "Send a non-blocking operator notification toast to paired decks with hud:view.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title":   map[string]any{"type": "string"},
+					"message": map[string]any{"type": "string"},
+					"level":   map[string]any{"type": "string", "enum": []string{"info", "ok", "warn", "alert"}},
+				},
+				"required": []string{"message"},
 			},
 		},
 		{

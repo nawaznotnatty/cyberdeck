@@ -14,8 +14,10 @@ import {
   AgentTileStatus,
   ApprovalPrompt,
   DeckDef,
+  KNOWN_WIDGET_TYPES,
   MAX_CHART_POINTS,
   MultiSpanWidget,
+  ServiceProbe,
   TelemetrySnapshot,
   WireEnvelope,
   pushCappedPoint,
@@ -23,6 +25,21 @@ import {
 } from "../runtime/types";
 import { createDotWordmark, createIcon } from "./icons";
 import { createEmptyState, showToast } from "./ui";
+
+interface CyberdeckNativeBridge {
+  getDeviceInfo?: () => string;
+  setBrightness?: (val: number) => boolean;
+  keepScreenOn?: (on: boolean) => boolean;
+  setImmersive?: (enabled: boolean) => boolean;
+  vibrate?: (ms: number) => boolean;
+  getAppVersion?: () => string;
+}
+
+declare global {
+  interface Window {
+    CyberdeckNative?: CyberdeckNativeBridge;
+  }
+}
 
 const TOKEN_KEY = "cyberdeck_token";
 const THEME_KEY = "cyberdeck_theme";
@@ -35,20 +52,36 @@ const themeMeta: Array<{ id: string; label: string; desc: string; swatches: [str
   { id: "eink", label: "EINK", desc: "Zero-motion high contrast", swatches: ["#FFFFFF", "#000000", "#D71921"] },
 ];
 
+const SPARK_METRICS = ["cpu", "mem", "disk", "gpu", "net_rx", "net_tx", "cpu_temp", "gpu_temp", "battery"];
+const WIDGET_TYPES = Object.keys(KNOWN_WIDGET_TYPES);
+const ACTION_KINDS = ["none", "macro", "page", "audio", "media", "command", "plugin"];
+
+let canonicalDeck: DeckDef | null = null;
 let deck: DeckDef | null = null;
 let activePageId = "";
+let currentProfile = getViewportProfile();
 let telemetry: TelemetrySnapshot = { timestamp: "", cpuPercent: 0, memPercent: 0, diskPercent: 0 };
-let cpuHistory: number[] = [];
-let gpuHistory: number[] = [];
+let metricHistories: Record<string, number[]> = {
+  cpu: [],
+  mem: [],
+  disk: [],
+  gpu: [],
+  net_rx: [],
+  net_tx: [],
+  cpu_temp: [],
+  gpu_temp: [],
+  battery: [],
+};
 let agentTiles: Record<string, AgentTileStatus> = {};
-let feedbackStyles: Record<string, string> = {};
+let feedbackResults: Record<string, { style: string; label: string }> = {};
+let toggleStates: Record<string, boolean> = {};
 let capabilities: Record<string, any> = {};
 let mediaState: any = { status: "Stopped", title: "", artist: "" };
 let audioState: any = { masterVolume: 0.5, masterMuted: false, apps: [] };
 let notes: Array<{ id: string; text: string; createdAt: string }> = [];
 let files: Array<{ name: string; size: number }> = [];
 let feedData: any = { services: [], hn: [] };
-let pendingApproval: ApprovalPrompt | null = null;
+let approvalQueue: ApprovalPrompt[] = [];
 let armToken = "";
 let armTimer: number | null = null;
 let editMode = false;
@@ -58,13 +91,81 @@ let vinylAngle = 0;
 let vinylRAF: number | null = null;
 let noteDraft = "";
 let cmdDraft = "";
+let kbDraft = "";
+let clipDraft = "";
+let touchpadSens = 1;
 let uploadStatus = "";
 let mirrorError = "";
+let mirrorStreaming = false;
+let mirrorFlipH = false;
+let mirrorDisplay = "";
+let mirrorFps = 4;
+let mirrorQuality = 65;
+let mirrorWidth = 800;
+let mirrorDisplays: string[] = [];
+let mirrorSnapshotUrl = "";
 let lastFocusedBeforeAOD: HTMLElement | null = null;
 let isUploading = false;
+let resizeTimer: number | null = null;
 
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
+}
+
+function getViewportProfile(): "phone" | "tablet" | "desktop" {
+  const w = window.innerWidth || 1280;
+  if (w <= 640) return "phone";
+  if (w <= 1024) return "tablet";
+  return "desktop";
+}
+
+function nativeVibrate(ms = 15): void {
+  try {
+    if (window.CyberdeckNative && typeof window.CyberdeckNative.vibrate === "function") {
+      window.CyberdeckNative.vibrate(ms);
+    }
+  } catch (_e) {}
+}
+
+function nativeKeepScreenOn(on: boolean): void {
+  try {
+    if (window.CyberdeckNative && typeof window.CyberdeckNative.keepScreenOn === "function") {
+      window.CyberdeckNative.keepScreenOn(on);
+    }
+  } catch (_e) {}
+}
+
+function readNativeDeviceInfo(): { batteryPct?: number; charging?: boolean; model?: string } | null {
+  try {
+    if (window.CyberdeckNative && typeof window.CyberdeckNative.getDeviceInfo === "function") {
+      const raw = window.CyberdeckNative.getDeviceInfo();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && !parsed.error) return parsed;
+      }
+    }
+  } catch (_e) {}
+  return null;
+}
+
+function refreshNativeBadges(): void {
+  const info = readNativeDeviceInfo();
+  const topBadge = el("kiosk-bat-badge");
+  const aodMeta = el("oled-kiosk-meta");
+  if (!info || typeof info.batteryPct !== "number" || info.batteryPct < 0) {
+    if (topBadge) topBadge.classList.add("hidden");
+    if (aodMeta) aodMeta.classList.add("hidden");
+    return;
+  }
+  const text = `KIOSK BAT ${Math.round(info.batteryPct)}%${info.charging ? " CHG" : ""}`;
+  if (topBadge) {
+    topBadge.textContent = text;
+    topBadge.classList.remove("hidden");
+  }
+  if (aodMeta) {
+    aodMeta.textContent = text + (info.model ? " // " + String(info.model).toUpperCase() : "");
+    aodMeta.classList.remove("hidden");
+  }
 }
 
 function getTheme(): string {
@@ -115,6 +216,32 @@ function prefersReducedMotion(): boolean {
   return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
 
+function projectWidgetList(widgets: MultiSpanWidget[], profile: string): MultiSpanWidget[] {
+  const out: MultiSpanWidget[] = [];
+  for (const raw of widgets || []) {
+    const w: MultiSpanWidget = JSON.parse(JSON.stringify(raw));
+    if (profile && profile !== "default" && w.profileOverrides && w.profileOverrides[profile]) {
+      const ov = w.profileOverrides[profile];
+      if (ov.hidden) continue;
+      w.col = Math.max(0, Number(ov.col) || 0);
+      w.row = Math.max(0, Number(ov.row) || 0);
+      w.colSpan = Math.max(1, Number(ov.colSpan) || 1);
+      w.rowSpan = Math.max(1, Number(ov.rowSpan) || 1);
+    }
+    out.push(w);
+  }
+  return out;
+}
+
+function projectDeckForProfile(src: DeckDef, profile: string): DeckDef {
+  const cloned: DeckDef = JSON.parse(JSON.stringify(src));
+  cloned.stickyWidgets = projectWidgetList(cloned.stickyWidgets || [], profile);
+  for (const p of cloned.pages || []) {
+    p.widgets = projectWidgetList(p.widgets || [], profile);
+  }
+  return cloned;
+}
+
 const storedToken = localStorage.getItem(TOKEN_KEY) || "";
 const rawSavedTheme = localStorage.getItem(THEME_KEY) || "dark";
 const savedTheme = themes.indexOf(rawSavedTheme) >= 0 ? rawSavedTheme : "dark";
@@ -163,6 +290,7 @@ function mountWordmarks(): void {
 
 function bootstrap(): void {
   mountWordmarks();
+  refreshNativeBadges();
   const initialTheme = getTheme();
   setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase());
   setBtnContent(el("btn-arm"), "lock", "LOCKED");
@@ -172,6 +300,7 @@ function bootstrap(): void {
   el("btn-edit").appendChild(createIcon("edit", 18));
   el("btn-legacy").innerHTML = "";
   el("btn-legacy").appendChild(createIcon("legacy", 18));
+  setBtnContent(el("btn-sync-host"), "sync", "SYNC HOST");
   setBtnContent(el("btn-add-widget"), "plus", "TILE");
   setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
   setBtnContent(el("btn-close-editor"), "close", "CLOSE");
@@ -223,6 +352,7 @@ function bootstrap(): void {
       opt.appendChild(left);
       opt.appendChild(sw);
       opt.onclick = () => {
+        nativeVibrate(15);
         applyTheme(m.id);
         closeThemeMenu();
         el("btn-theme").focus();
@@ -268,6 +398,9 @@ function bootstrap(): void {
   });
 
   el("btn-oled").onclick = () => {
+    nativeVibrate(15);
+    nativeKeepScreenOn(true);
+    refreshNativeBadges();
     lastFocusedBeforeAOD = document.activeElement as HTMLElement | null;
     const screen = el("oled-screen");
     screen.classList.remove("hidden");
@@ -277,6 +410,7 @@ function bootstrap(): void {
     renderClocks();
   };
   const closeAOD = () => {
+    nativeKeepScreenOn(false);
     el("oled-screen").classList.add("hidden");
     document.documentElement.classList.remove("aod-open");
     document.body.classList.remove("aod-open");
@@ -304,12 +438,38 @@ function bootstrap(): void {
     window.location.href = "/legacy/";
   };
 
+  el("btn-sync-host").onclick = () => {
+    nativeVibrate(15);
+    if (!activePageId) return;
+    if (!armToken) {
+      showToast("Switch LOCKED -> ARMED (ops:admin) to sync host page", "error");
+      return;
+    }
+    client.sendCommand("page.select", activePageId, {}, (err) => {
+      if (err) {
+        showToast("Sync host failed: " + err.message, "error");
+        return;
+      }
+      showToast("Host synced to page " + activePageId.toUpperCase(), "ok");
+    }, armToken);
+  };
+
   el("btn-edit").onclick = () => {
+    nativeVibrate(15);
     editMode = !editMode;
     el("btn-edit").setAttribute("aria-pressed", editMode ? "true" : "false");
     el("btn-edit").classList.toggle("btn-edit-active", editMode);
     el("editor-panel").classList.toggle("hidden", !editMode);
-    if (editMode) renderEditor();
+    if (editMode) {
+      // Re-fetch unprojected canonical deck before editing so phone/tablet never strips hidden widgets.
+      client.requestJSON("GET", "/api/v1/deck?profile=default", null, (err, _s, fresh) => {
+        if (!err && fresh) {
+          canonicalDeck = fresh as DeckDef;
+          deck = projectDeckForProfile(canonicalDeck, currentProfile);
+        }
+        renderEditor();
+      });
+    }
   };
   el("btn-close-editor").onclick = () => {
     editMode = false;
@@ -318,8 +478,8 @@ function bootstrap(): void {
     el("editor-panel").classList.add("hidden");
   };
   el("btn-add-widget").onclick = () => {
-    if (!deck) return;
-    const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
+    if (!canonicalDeck) return;
+    const page = canonicalDeck.pages.find((p) => p.id === activePageId) || canonicalDeck.pages[0];
     page.widgets.push({
       id: "tile-" + Date.now(),
       type: "button",
@@ -331,7 +491,23 @@ function bootstrap(): void {
       scope: "macros:exec",
       action: { kind: "macro", target: "media_play_pause" },
     });
-    renderDeck();
+    syncRenderedDeckFromCanonical();
+    renderEditor();
+  };
+  el("btn-add-probe").onclick = () => {
+    if (!canonicalDeck) return;
+    const nameInp = el<HTMLInputElement>("probe-name");
+    const targetInp = el<HTMLInputElement>("probe-target");
+    const name = (nameInp.value || "").trim();
+    const target = (targetInp.value || "").trim();
+    if (!name || (!target.startsWith("http://") && !target.startsWith("https://") && !target.startsWith("tcp://"))) {
+      showToast("Probe needs a name and http://, https://, or tcp:// target", "error");
+      return;
+    }
+    if (!Array.isArray(canonicalDeck.serviceProbes)) canonicalDeck.serviceProbes = [];
+    canonicalDeck.serviceProbes.push({ id: "probe-" + Date.now(), name, target });
+    nameInp.value = "";
+    targetInp.value = "";
     renderEditor();
   };
   el("btn-save-deck").onclick = saveDeck;
@@ -341,7 +517,28 @@ function bootstrap(): void {
   el("btn-deny").onclick = () => respondApproval(false);
   el("btn-pair-submit").onclick = submitPairing;
 
+  window.addEventListener("resize", () => {
+    if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      resizeTimer = null;
+      const nextProf = getViewportProfile();
+      if (nextProf !== currentProfile) {
+        currentProfile = nextProf;
+        if (canonicalDeck) {
+          deck = projectDeckForProfile(canonicalDeck, currentProfile);
+          renderDeck();
+        }
+      }
+    }, 150);
+  });
+
   loadInitialState();
+}
+
+function syncRenderedDeckFromCanonical(): void {
+  if (!canonicalDeck) return;
+  deck = projectDeckForProfile(canonicalDeck, currentProfile);
+  renderDeck();
 }
 
 function submitPairing(): void {
@@ -390,16 +587,69 @@ function submitPairing(): void {
   });
 }
 
+function pushSnapshotHistories(t: TelemetrySnapshot): void {
+  metricHistories.cpu = pushCappedPoint(metricHistories.cpu, t.cpuPercent || 0, MAX_CHART_POINTS);
+  metricHistories.mem = pushCappedPoint(metricHistories.mem, t.memPercent || 0, MAX_CHART_POINTS);
+  metricHistories.disk = pushCappedPoint(metricHistories.disk, t.diskPercent || 0, MAX_CHART_POINTS);
+  metricHistories.gpu = pushCappedPoint(metricHistories.gpu, t.gpuPercent || 0, MAX_CHART_POINTS);
+  metricHistories.net_rx = pushCappedPoint(metricHistories.net_rx, t.netRxBps || 0, MAX_CHART_POINTS);
+  metricHistories.net_tx = pushCappedPoint(metricHistories.net_tx, t.netTxBps || 0, MAX_CHART_POINTS);
+  metricHistories.cpu_temp = pushCappedPoint(metricHistories.cpu_temp, t.cpuTempC || 0, MAX_CHART_POINTS);
+  metricHistories.gpu_temp = pushCappedPoint(metricHistories.gpu_temp, t.gpuTempC || 0, MAX_CHART_POINTS);
+  metricHistories.battery = pushCappedPoint(metricHistories.battery, t.batteryPct || 0, MAX_CHART_POINTS);
+}
+
+function applyFeedbackMap(rawFeedbacks: Record<string, any>): void {
+  const next: Record<string, { style: string; label: string }> = {};
+  for (const wid in rawFeedbacks) {
+    if (!Object.prototype.hasOwnProperty.call(rawFeedbacks, wid)) continue;
+    const list = rawFeedbacks[wid];
+    if (!Array.isArray(list) || !list.length) continue;
+    let style = "";
+    let label = "";
+    for (const item of list) {
+      if (!item) continue;
+      if (item.style && (!style || item.active || item.style === "alert")) {
+        style = String(item.style);
+      }
+      if (item.label && (!label || item.active)) {
+        label = String(item.label);
+      }
+    }
+    if (style || label) {
+      next[wid] = { style, label };
+    }
+  }
+  feedbackResults = next;
+}
+
+function upsertPendingApproval(ap: ApprovalPrompt): void {
+  if (!ap || !ap.id) return;
+  approvalQueue = approvalQueue.filter((item) => item.id !== ap.id);
+  if (ap.status === "pending") {
+    approvalQueue.push(ap);
+  }
+}
+
 function loadInitialState(): void {
-  client.requestJSON("GET", "/api/v1/deck", null, (err, _st, d) => {
+  currentProfile = getViewportProfile();
+  client.requestJSON("GET", "/api/v1/deck?profile=default", null, (err, _st, d) => {
     if (err || !d) {
       showPairScreen();
       return;
     }
-    deck = d as DeckDef;
-    activePageId = deck.activePageId || (deck.pages[0] && deck.pages[0].id) || "";
+    canonicalDeck = d as DeckDef;
+    deck = projectDeckForProfile(canonicalDeck, currentProfile);
+    activePageId = canonicalDeck.activePageId || (canonicalDeck.pages[0] && canonicalDeck.pages[0].id) || "";
     showShell();
     client.start();
+    // Fetch server-projected view (keeps canonicalDeck pristine).
+    client.requestJSON("GET", "/api/v1/deck?profile=" + encodeURIComponent(currentProfile), null, (pErr, _ps, pd) => {
+      if (!pErr && pd) {
+        deck = pd as DeckDef;
+        renderDeck();
+      }
+    });
     client.requestJSON("GET", "/api/v1/capabilities", null, (cErr, _cs, cap) => {
       if (!cErr && cap && cap.providers) capabilities = cap.providers;
       renderDeck();
@@ -407,15 +657,17 @@ function loadInitialState(): void {
     client.requestJSON("GET", "/api/v1/telemetry", null, (tErr, _ts, t) => {
       if (!tErr && t) {
         telemetry = t;
-        cpuHistory = pushCappedPoint(cpuHistory, t.cpuPercent || 0, MAX_CHART_POINTS);
-        gpuHistory = pushCappedPoint(gpuHistory, t.gpuPercent || 0, MAX_CHART_POINTS);
+        pushSnapshotHistories(t);
         updateLiveMeters();
       }
     });
     client.requestJSON("GET", "/api/v1/telemetry/history?limit=60", null, (hErr, _hs, h) => {
       if (!hErr && h && Array.isArray(h.points)) {
-        cpuHistory = h.points.slice(-MAX_CHART_POINTS).map((p: any) => Number(p.cpuPercent) || 0);
-        gpuHistory = h.points.slice(-MAX_CHART_POINTS).map((p: any) => Number(p.gpuPercent) || 0);
+        const pts: TelemetrySnapshot[] = h.points.slice(-MAX_CHART_POINTS);
+        metricHistories = { cpu: [], mem: [], disk: [], gpu: [], net_rx: [], net_tx: [], cpu_temp: [], gpu_temp: [], battery: [] };
+        for (const p of pts) {
+          pushSnapshotHistories(p);
+        }
         updateLiveMeters();
       }
     });
@@ -425,8 +677,29 @@ function loadInitialState(): void {
     client.requestJSON("GET", "/api/v1/files", null, (fErr, _fs, f) => {
       if (!fErr && f && Array.isArray(f.files)) files = f.files;
     });
+    client.requestJSON("GET", "/api/v1/approvals", null, (aErr, _as, ap) => {
+      if (!aErr && ap && Array.isArray(ap.approvals)) {
+        for (const item of ap.approvals) upsertPendingApproval(item);
+        renderApproval();
+      }
+    });
+    client.requestJSON("GET", "/api/v1/mirror/displays", null, (dErr, _ds, ds) => {
+      if (!dErr && ds && Array.isArray(ds.displays)) {
+        mirrorDisplays = ds.displays;
+        if (!mirrorDisplay && mirrorDisplays.length) mirrorDisplay = mirrorDisplays[0];
+        renderDeck();
+      }
+    });
     client.sendCommand("state.sync", "", {}, (sErr, s) => {
-      if (!sErr && s && s.agentTiles) agentTiles = s.agentTiles;
+      if (!sErr && s) {
+        if (s.agentTiles) agentTiles = s.agentTiles;
+        if (s.feedbacks) applyFeedbackMap(s.feedbacks);
+        if (Array.isArray(s.approvals)) {
+          for (const item of s.approvals) upsertPendingApproval(item);
+          renderApproval();
+        }
+        if (Array.isArray(s.notes)) notes = s.notes;
+      }
       renderDeck();
     });
     client.sendCommand("media.state", "", {}, (mErr, m) => {
@@ -455,16 +728,17 @@ function handleEnvelope(env: WireEnvelope): void {
     case "telemetry.snapshot":
       if (env.payload) {
         telemetry = env.payload;
-        cpuHistory = pushCappedPoint(cpuHistory, telemetry.cpuPercent || 0, MAX_CHART_POINTS);
-        gpuHistory = pushCappedPoint(gpuHistory, telemetry.gpuPercent || 0, MAX_CHART_POINTS);
+        pushSnapshotHistories(telemetry);
         updateLiveMeters();
       }
       break;
     case "deck.updated":
       if (env.payload) {
-        deck = env.payload;
-        activePageId = deck!.activePageId || activePageId;
+        canonicalDeck = env.payload;
+        deck = projectDeckForProfile(canonicalDeck!, currentProfile);
+        activePageId = canonicalDeck!.activePageId || activePageId;
         renderDeck();
+        if (editMode) renderEditor();
       }
       break;
     case "agent.status":
@@ -473,29 +747,37 @@ function handleEnvelope(env: WireEnvelope): void {
         renderDeck();
       }
       break;
+    case "agent.cleared":
+      if (env.payload && env.payload.tileId) {
+        delete agentTiles[env.payload.tileId];
+        renderDeck();
+      }
+      break;
     case "feedback.update":
       if (env.payload && env.payload.feedbacks) {
-        const map: Record<string, string> = {};
-        for (const wid in env.payload.feedbacks) {
-          const list = env.payload.feedbacks[wid];
-          if (Array.isArray(list) && list.length > 0 && list[0].style) {
-            map[wid] = String(list[0].style);
-          }
-        }
-        feedbackStyles = map;
+        applyFeedbackMap(env.payload.feedbacks);
         renderDeck();
       }
       break;
     case "approval.request":
       if (env.payload) {
-        pendingApproval = env.payload;
+        upsertPendingApproval(env.payload);
         renderApproval();
       }
       break;
     case "approval.resolved":
-      if (pendingApproval && env.payload && env.payload.id === pendingApproval.id) {
-        pendingApproval = null;
+      if (env.payload && env.payload.id) {
+        approvalQueue = approvalQueue.filter((item) => item.id !== env.payload.id);
         renderApproval();
+      }
+      break;
+    case "notify":
+      if (env.payload) {
+        const title = env.payload.title ? String(env.payload.title) : "";
+        const msg = env.payload.message ? String(env.payload.message) : "";
+        const lvl = String(env.payload.level || "info").toLowerCase();
+        const toastKind = lvl === "alert" || lvl === "warn" || lvl === "error" ? "error" : lvl === "ok" ? "ok" : "info";
+        showToast((title ? title + ": " : "") + msg, toastKind);
       }
       break;
     case "note.added":
@@ -507,21 +789,52 @@ function handleEnvelope(env: WireEnvelope): void {
   }
 }
 
+function updateApprovalCountdown(): void {
+  const cd = document.getElementById("approval-countdown");
+  if (!cd || !approvalQueue.length) return;
+  const head = approvalQueue[0];
+  if (!head.expiresAt) {
+    cd.classList.add("hidden");
+    return;
+  }
+  const expMs = Date.parse(head.expiresAt);
+  if (isNaN(expMs)) {
+    cd.classList.add("hidden");
+    return;
+  }
+  const rem = Math.max(0, Math.ceil((expMs - Date.now()) / 1000));
+  cd.textContent = rem + "S";
+  cd.classList.remove("hidden");
+}
+
 function renderApproval(): void {
   const banner = el("approval-banner");
-  if (!pendingApproval || pendingApproval.status !== "pending") {
+  approvalQueue = approvalQueue.filter((a) => a && a.status === "pending");
+  if (!approvalQueue.length) {
     banner.classList.add("hidden");
     return;
   }
-  el("approval-title").textContent = pendingApproval.title;
-  el("approval-detail").textContent = pendingApproval.detail || "";
+  const head = approvalQueue[0];
+  el("approval-count").textContent = approvalQueue.length > 1 ? `1 / ${approvalQueue.length} PENDING` : "MCP APPROVAL";
+  el("approval-title").textContent = head.title;
+  el("approval-detail").textContent = (head.source ? `[${head.source}] ` : "") + (head.detail || "");
+  updateApprovalCountdown();
   banner.classList.remove("hidden");
 }
 
 function respondApproval(approved: boolean): void {
-  if (!pendingApproval) return;
-  client.sendCommand("approval.respond", pendingApproval.id, { approved }, () => {
-    pendingApproval = null;
+  if (!approvalQueue.length) return;
+  nativeVibrate(15);
+  const head = approvalQueue[0];
+  const reasonInp = document.getElementById("approval-reason") as HTMLInputElement | null;
+  const reason = reasonInp ? reasonInp.value.trim() : "";
+  client.sendCommand("approval.respond", head.id, { approved, reason }, (err) => {
+    if (err) {
+      showToast("Approval failed: " + err.message, "error");
+      return;
+    }
+    approvalQueue = approvalQueue.filter((item) => item.id !== head.id);
+    if (reasonInp) reasonInp.value = "";
     renderApproval();
   });
 }
@@ -539,6 +852,7 @@ function resetArmUI(): void {
 }
 
 function toggleArm(): void {
+  nativeVibrate(15);
   const btn = el("btn-arm");
   if (armToken) {
     client.requestJSON("POST", "/api/v1/interlock/lock", {}, () => {
@@ -566,6 +880,114 @@ function toggleArm(): void {
   });
 }
 
+function isHighRiskMacro(macroId: string, visited: Record<string, boolean> = {}, depth = 0): boolean {
+  if (!macroId || depth > 4 || visited[macroId]) return false;
+  visited[macroId] = true;
+  const macros = (canonicalDeck && canonicalDeck.macros) || (deck && deck.macros) || [];
+  const m = macros.find((x) => x.id === macroId);
+  if (!m) return false;
+  if (m.highRisk) return true;
+  if (Array.isArray(m.steps)) {
+    for (const s of m.steps) {
+      if (s && s.kind === "macro" && s.target && isHighRiskMacro(s.target, visited, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function dispatchWidgetAction(w: MultiSpanWidget): void {
+  if (!w.action || !w.action.kind || w.action.kind === "none") {
+    if (w.type === "toggle") {
+      toggleStates[w.id] = !toggleStates[w.id];
+      renderDeck();
+    }
+    return;
+  }
+  const kind = w.action.kind;
+  const target = w.action.target || "";
+  const params: Record<string, unknown> = w.action.params ? { ...w.action.params } : {};
+
+  if (kind === "macro") {
+    const highRisk = isHighRiskMacro(target);
+    const usedArm = armToken;
+    client.sendCommand("macro.exec", target, params, (err) => {
+      if (highRisk && usedArm) resetArmUI();
+      if (err) {
+        showToast("Action failed: " + err.message, "error");
+        return;
+      }
+      if (w.type === "toggle") {
+        toggleStates[w.id] = !toggleStates[w.id];
+        if (target === "mute_toggle") {
+          audioState.masterMuted = !audioState.masterMuted;
+        }
+        renderDeck();
+      }
+      showToast(w.title + " executed", "ok");
+    }, usedArm || undefined);
+    return;
+  }
+
+  if (kind === "page") {
+    if (target) {
+      activePageId = target;
+      renderDeck();
+      client.sendCommand("subscribe", target, { metrics: ["cpu", "mem", "disk", "gpu", "net_rx", "net_tx", "cpu_temp", "gpu_temp", "battery"] });
+      if (params.syncHost && armToken) {
+        client.sendCommand("page.select", target, {}, undefined, armToken);
+      }
+    }
+    return;
+  }
+
+  if (kind === "audio") {
+    const audioTarget = target === "mute_toggle" || target === "" ? "master" : target;
+    if (params.muted === undefined && (w.type === "toggle" || target === "mute_toggle")) {
+      params.muted = !audioState.masterMuted;
+    }
+    client.sendCommand("audio.set", audioTarget, params, (err, st) => {
+      if (err) {
+        showToast("Audio failed: " + err.message, "error");
+        return;
+      }
+      if (st) audioState = st;
+      else if (typeof params.muted === "boolean" && audioTarget === "master") audioState.masterMuted = params.muted;
+      renderDeck();
+    });
+    return;
+  }
+
+  if (kind === "media") {
+    client.sendCommand("media.cmd", target || "PlayPause", params, (err, st) => {
+      if (err) {
+        showToast("Media failed: " + err.message, "error");
+        return;
+      }
+      if (st) mediaState = st;
+      renderDeck();
+    });
+    return;
+  }
+
+  if (kind === "plugin") {
+    client.sendCommand("plugin.invoke", target, { ...params, widgetId: w.id, page: activePageId }, (err) => {
+      if (err) showToast("Plugin failed: " + err.message, "error");
+      else showToast(w.title + " invoked", "ok");
+    });
+    return;
+  }
+
+  if (kind === "command") {
+    const cmdTarget = typeof params.target === "string" ? params.target : "";
+    client.sendCommand(target, cmdTarget, params, (err) => {
+      if (err) showToast("Command failed: " + err.message, "error");
+      else showToast(w.title + " sent", "ok");
+    }, armToken || undefined);
+  }
+}
+
 function renderDeck(): void {
   if (!deck) return;
   const activeEl = document.activeElement as HTMLElement | null;
@@ -585,9 +1007,10 @@ function renderDeck(): void {
     b.className = "btn tab-btn" + (isActive ? " active" : "");
     b.textContent = p.title;
     b.onclick = () => {
+      nativeVibrate(15);
       activePageId = p.id;
       renderDeck();
-      client.sendCommand("subscribe", p.id, { metrics: ["cpu", "mem", "disk", "gpu"] });
+      client.sendCommand("subscribe", p.id, { metrics: ["cpu", "mem", "disk", "gpu", "net_rx", "net_tx", "cpu_temp", "gpu_temp", "battery"] });
       const nextTab = document.getElementById("tab-" + p.id);
       if (nextTab) nextTab.focus();
     };
@@ -627,11 +1050,183 @@ function renderDeck(): void {
   }
 }
 
+function formatBytesPerSec(bps: number): string {
+  const v = Math.max(0, Number(bps) || 0);
+  if (v >= 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + " MB/s";
+  if (v >= 1024) return Math.round(v / 1024) + " KB/s";
+  return Math.round(v) + " B/s";
+}
+
+function formatUptime(sec: number): string {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}D ${h}H`;
+  if (h > 0) return `${h}H ${m}M`;
+  return `${m}M`;
+}
+
+function formatTokens(n: number): string {
+  if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+  if (n >= 1000) return (n / 1000).toFixed(1) + "K";
+  return String(n);
+}
+
+function metricRawValue(metric: string): number {
+  switch (metric) {
+    case "mem": return telemetry.memPercent || 0;
+    case "disk": return telemetry.diskPercent || 0;
+    case "gpu": return telemetry.gpuPercent || 0;
+    case "net_rx": return telemetry.netRxBps || 0;
+    case "net_tx": return telemetry.netTxBps || 0;
+    case "cpu_temp": return telemetry.cpuTempC || 0;
+    case "gpu_temp": return telemetry.gpuTempC || 0;
+    case "battery": return telemetry.batteryPct || 0;
+    default: return telemetry.cpuPercent || 0;
+  }
+}
+
+function formatMetricDisplay(metric: string, val: number): string {
+  if (metric === "net_rx" || metric === "net_tx") return formatBytesPerSec(val);
+  if (metric === "cpu_temp" || metric === "gpu_temp") return Math.round(val) + "°C";
+  return Math.round(val) + "%";
+}
+
+function normalizeSparkPoints(metric: string, pts: number[]): number[] {
+  if (metric === "net_rx" || metric === "net_tx") {
+    const peak = Math.max(10240, ...pts);
+    return pts.map((v) => Math.max(0, Math.min(100, (v / peak) * 100)));
+  }
+  return pts.map((v) => Math.max(0, Math.min(100, v)));
+}
+
+function shortGaugeLabel(metric: string): string {
+  switch (metric) {
+    case "mem": return "MEM";
+    case "disk": return "DSK";
+    case "gpu": return "GPU";
+    case "cpu": return "CPU";
+    case "net_rx": return "RX";
+    case "net_tx": return "TX";
+    case "cpu_temp": return "CTMP";
+    case "gpu_temp": return "GTMP";
+    case "battery": return "BAT";
+    default: return metric.toUpperCase().slice(0, 4);
+  }
+}
+
+function buildSensorsBody(container: HTMLElement): void {
+  container.innerHTML = "";
+  const grid = document.createElement("div");
+  grid.className = "sensors-grid mono";
+
+  const items: Array<[string, string, boolean]> = [
+    ["CPU TEMP", telemetry.cpuTempC ? Math.round(telemetry.cpuTempC) + "°C" : "--", (telemetry.cpuTempC || 0) >= 85],
+    ["GPU TEMP", telemetry.gpuTempC ? Math.round(telemetry.gpuTempC) + "°C" : "--", (telemetry.gpuTempC || 0) >= 85],
+    ["FAN RPM", telemetry.fanRpm ? String(telemetry.fanRpm) : "--", false],
+    ["NET RX", formatBytesPerSec(telemetry.netRxBps || 0), false],
+    ["NET TX", formatBytesPerSec(telemetry.netTxBps || 0), false],
+    ["UPTIME", telemetry.uptimeSec ? formatUptime(telemetry.uptimeSec) : "--", false],
+  ];
+  if (telemetry.hasBattery) {
+    const batPct = Math.round(telemetry.batteryPct || 0);
+    items.push(["BATTERY", batPct + "%" + (telemetry.batteryCharging ? " CHG" : ""), batPct <= 20]);
+  }
+  if (typeof telemetry.load1 === "number" && telemetry.load1 > 0) {
+    items.push(["LOAD 1M", telemetry.load1.toFixed(2), false]);
+  }
+
+  for (const [k, v, hot] of items) {
+    const cell = document.createElement("div");
+    cell.className = "sensor-cell" + (hot ? " hot" : "");
+    const kl = document.createElement("span");
+    kl.className = "sensor-k";
+    kl.textContent = k;
+    const vl = document.createElement("span");
+    vl.className = "sensor-v";
+    vl.textContent = v;
+    cell.appendChild(kl);
+    cell.appendChild(vl);
+    grid.appendChild(cell);
+  }
+  container.appendChild(grid);
+
+  const cores = telemetry.cpuCores || [];
+  if (cores.length) {
+    const coreWrap = document.createElement("div");
+    coreWrap.className = "cores-strip";
+    for (let i = 0; i < cores.length && i < 32; i++) {
+      const pct = Math.max(0, Math.min(100, Math.round(cores[i] || 0)));
+      const col = document.createElement("div");
+      col.className = "core-col";
+      col.title = `Core ${i}: ${pct}%`;
+      const fill = document.createElement("div");
+      fill.className = "core-fill" + (pct >= 85 ? " hot" : "");
+      fill.style.height = Math.max(6, pct) + "%";
+      col.appendChild(fill);
+      coreWrap.appendChild(col);
+    }
+    container.appendChild(coreWrap);
+  }
+}
+
+function buildProcessesBody(container: HTMLElement): void {
+  container.innerHTML = "";
+  const procs = telemetry.topProcs || [];
+  if (!procs.length) {
+    container.appendChild(createEmptyState("Awaiting process telemetry..."));
+    return;
+  }
+  const meta = document.createElement("div");
+  meta.className = "proc-meta mono tiny muted";
+  meta.textContent =
+    (typeof telemetry.load1 === "number" ? `LOAD ${telemetry.load1.toFixed(2)}` : "LOAD --") +
+    (typeof telemetry.containers === "number" ? ` // CTR ${telemetry.containers}` : "");
+  container.appendChild(meta);
+
+  const list = document.createElement("div");
+  list.className = "list-tight";
+  for (const p of procs.slice(0, 6)) {
+    const row = document.createElement("div");
+    row.className = "list-row";
+    const left = document.createElement("span");
+    left.className = "list-row-left";
+    const d = document.createElement("span");
+    const hot = (p.cpuPct || 0) >= 80;
+    d.className = "list-dot" + (hot ? " down" : " muted-dot");
+    d.setAttribute("aria-hidden", "true");
+    const nm = document.createElement("span");
+    nm.className = "list-row-name";
+    nm.textContent = `${p.name} (${p.pid})`;
+    left.appendChild(d);
+    left.appendChild(nm);
+    const st = document.createElement("span");
+    st.className = "list-row-status";
+    if (hot) st.style.color = "var(--accent)";
+    st.textContent = `${(p.cpuPct || 0).toFixed(1)}% · ${Math.round(p.memMb || 0)}MB`;
+    row.appendChild(left);
+    row.appendChild(st);
+    list.appendChild(row);
+  }
+  container.appendChild(list);
+}
+
+function applyProfilePlacementAttrs(elTile: HTMLElement, w: MultiSpanWidget): void {
+  elTile.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
+  elTile.style.gridRow = `${w.row + 1} / span ${w.rowSpan}`;
+  if (w.profileOverrides && w.profileOverrides[currentProfile] && !w.profileOverrides[currentProfile].hidden) {
+    elTile.dataset.profileOverride = "1";
+  }
+}
+
 function buildTile(w: MultiSpanWidget): HTMLElement {
+  const fb = feedbackResults[w.id];
+
   // Single-surface Nothing OS Quick-Setting Action Tiles (zero double-box nesting).
   if (w.type === "button" || w.type === "toggle") {
-    const isMuteToggle = w.type === "toggle";
-    const isActiveDanger = isMuteToggle && Boolean(audioState.masterMuted);
+    const isMuteToggle = w.type === "toggle" && (!w.action || w.action.target === "mute_toggle" || w.action.kind === "audio");
+    const latched = isMuteToggle ? Boolean(audioState.masterMuted) : Boolean(toggleStates[w.id]);
     const isPlayAction = w.action && w.action.target === "media_play_pause";
     const isPlayingNow = Boolean(isPlayAction && isMediaPlaying());
     const iconName = isMuteToggle
@@ -639,48 +1234,53 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       : isPlayAction
         ? (isMediaPlaying() ? "pause" : "play")
         : "play";
+    let qsStyleClass = "";
+    if (fb && fb.style === "alert") qsStyleClass = " qs-danger";
+    else if (fb && fb.style === "active") qsStyleClass = " qs-active";
+    else if (fb && fb.style === "ok") qsStyleClass = " qs-ok";
+    else if (fb && fb.style === "muted") qsStyleClass = " qs-muted";
+    else if (latched) qsStyleClass = isMuteToggle ? " qs-danger" : " qs-active";
+    else if (isPlayingNow) qsStyleClass = " qs-active";
+
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "tile-qs" + (isActiveDanger ? " qs-danger" : isPlayingNow ? " qs-active" : "");
+    btn.className = "tile-qs" + qsStyleClass;
     btn.dataset.id = w.id;
     btn.dataset.type = w.type;
-    btn.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
-    btn.style.gridRow = `${w.row + 1} / span ${w.rowSpan}`;
-    if (isMuteToggle) btn.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
+    applyProfilePlacementAttrs(btn, w);
+    if (w.type === "toggle") btn.setAttribute("aria-pressed", latched ? "true" : "false");
     const statusDot = document.createElement("span");
     statusDot.className = "tile-qs-dot";
     statusDot.setAttribute("aria-hidden", "true");
     btn.appendChild(statusDot);
     btn.appendChild(createIcon(iconName, 26));
     const lbl = document.createElement("span");
-    lbl.textContent = isMuteToggle && audioState.masterMuted ? "MUTED" : w.title;
+    lbl.textContent = (fb && fb.label) ? fb.label : (isMuteToggle && audioState.masterMuted ? "MUTED" : w.title);
     btn.appendChild(lbl);
     btn.onclick = () => {
-      if (w.action && w.action.kind === "macro") {
-        client.sendCommand("macro.exec", w.action.target, {}, (err) => {
-          if (err) showToast("Action failed: " + err.message, "error");
-          else showToast(w.title + " sent", "ok");
-        });
-      }
+      nativeVibrate(15);
+      dispatchWidgetAction(w);
     };
     return btn;
   }
 
   const card = document.createElement("section");
-  const fb = feedbackStyles[w.id] || "";
-  const isAlert = fb === "alert";
-  card.className = "tile" + (w.sticky ? " sticky" : "") + (isAlert ? " alert" : "");
+  const fbStyle = fb ? fb.style : "";
+  const isAlert = fbStyle === "alert";
+  card.className =
+    "tile" +
+    (w.sticky ? " sticky" : "") +
+    (isAlert ? " alert" : fbStyle === "active" ? " fb-active" : fbStyle === "ok" ? " fb-ok" : fbStyle === "muted" ? " fb-muted" : "");
   card.dataset.id = w.id;
   card.dataset.type = w.type;
-  card.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
-  card.style.gridRow = `${w.row + 1} / span ${w.rowSpan}`;
+  applyProfilePlacementAttrs(card, w);
 
   // Radial gauge tiles carry their own tucked label inside the 270-deg arc opening.
   if (w.type !== "gauge") {
     const head = document.createElement("div");
     head.className = "tile-head";
     const title = document.createElement("span");
-    title.textContent = w.title;
+    title.textContent = (fb && fb.label) ? fb.label : w.title;
     head.appendChild(title);
 
     const badges = document.createElement("span");
@@ -690,6 +1290,11 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       at.className = "tile-alert-tag";
       at.textContent = "ALERT";
       badges.appendChild(at);
+    } else if (fbStyle === "ok") {
+      const ok = document.createElement("span");
+      ok.className = "tile-pin";
+      ok.textContent = "OK";
+      badges.appendChild(ok);
     }
     if (w.sticky) {
       const pin = document.createElement("span");
@@ -702,7 +1307,14 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
   }
 
   const body = document.createElement("div");
-  const topAnchored = w.type === "feed" || w.type === "notes" || w.type === "files" || w.type === "mixer";
+  const topAnchored =
+    w.type === "feed" ||
+    w.type === "notes" ||
+    w.type === "files" ||
+    w.type === "mixer" ||
+    w.type === "processes" ||
+    w.type === "sensors" ||
+    w.type === "agent_status";
   body.className = "tile-body" + (topAnchored ? " tile-body-top" : "");
 
   switch (w.type) {
@@ -727,19 +1339,19 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     }
     case "sparkline": {
       const metric = String(w.config?.metric || "cpu");
-      const pts = metric === "gpu" ? gpuHistory : cpuHistory;
-      const cur = metric === "gpu" ? telemetry.gpuPercent || 0 : telemetry.cpuPercent || 0;
-      const peak = pts.length ? Math.round(Math.max(...pts)) : Math.round(cur);
+      const pts = metricHistories[metric] || metricHistories.cpu;
+      const cur = metricRawValue(metric);
+      const peakVal = pts.length ? Math.max(...pts) : cur;
       const topRow = document.createElement("div");
       topRow.className = "spark-head-row";
       const val = document.createElement("div");
       val.className = "tile-val";
       val.id = "val-" + w.id;
-      val.textContent = Math.round(cur) + "%";
+      val.textContent = formatMetricDisplay(metric, cur);
       const pk = document.createElement("span");
       pk.className = "mono spark-peak";
       pk.id = "peak-" + w.id;
-      pk.textContent = "PEAK " + peak + "%";
+      pk.textContent = "PEAK " + formatMetricDisplay(metric, peakVal);
       topRow.appendChild(val);
       topRow.appendChild(pk);
       const c = document.createElement("canvas");
@@ -763,14 +1375,31 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       c.setAttribute("role", "meter");
       c.setAttribute("aria-valuemin", "0");
       c.setAttribute("aria-valuemax", "100");
-      c.setAttribute("aria-label", w.title);
+      c.setAttribute("aria-label", (fb && fb.label) ? fb.label : w.title);
       wrap.appendChild(c);
       body.appendChild(wrap);
       card.dataset.metric = metric;
       break;
     }
+    case "processes": {
+      const wrap = document.createElement("div");
+      wrap.id = "procs-" + w.id;
+      wrap.className = "procs-wrap";
+      buildProcessesBody(wrap);
+      body.appendChild(wrap);
+      break;
+    }
+    case "sensors": {
+      const wrap = document.createElement("div");
+      wrap.id = "sensors-" + w.id;
+      wrap.className = "sensors-wrap";
+      buildSensorsBody(wrap);
+      body.appendChild(wrap);
+      break;
+    }
     case "agent_status": {
-      const st = agentTiles[w.id] || {
+      const st: AgentTileStatus = agentTiles[w.id] || {
+        tileId: w.id,
         state: String(w.config?.state || "idle"),
         progress: 0,
         message: String(w.config?.message || "Ready"),
@@ -795,6 +1424,31 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         bg.textContent = "// " + st.badge;
         sRow.appendChild(bg);
       }
+      body.appendChild(sRow);
+
+      const metaParts: string[] = [];
+      if (st.agentName) metaParts.push(st.agentName);
+      if (st.model) metaParts.push(st.model);
+      if (st.branch) metaParts.push(st.repo ? `${st.repo}@${st.branch}` : st.branch);
+      if (st.currentTool) metaParts.push(`TOOL:${st.currentTool}`);
+      if (metaParts.length) {
+        const mRow = document.createElement("div");
+        mRow.className = "mono tiny agent-meta-row";
+        mRow.textContent = metaParts.join(" · ");
+        body.appendChild(mRow);
+      }
+
+      if (st.tokensUsed || st.costUsd) {
+        const tokStr = st.tokensUsed
+          ? `${formatTokens(st.tokensUsed)}${st.tokenLimit ? "/" + formatTokens(st.tokenLimit) : ""} TOK`
+          : "";
+        const costStr = st.costUsd ? `$${st.costUsd.toFixed(2)}` : "";
+        const tRow = document.createElement("div");
+        tRow.className = "mono tiny muted";
+        tRow.textContent = [tokStr, costStr].filter(Boolean).join(" // ");
+        body.appendChild(tRow);
+      }
+
       const msg = document.createElement("div");
       msg.className = "mono tiny muted agent-msg";
       msg.textContent = st.message || "";
@@ -805,9 +1459,31 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       bar.dataset.role = "agent-bar";
       bar.dataset.progress = String(Math.max(0, Math.min(100, st.progress || 0)));
       bar.dataset.critical = isHot ? "1" : "0";
-      body.appendChild(sRow);
       body.appendChild(msg);
       body.appendChild(bar);
+
+      if (Array.isArray(st.steps) && st.steps.length) {
+        const stepsBox = document.createElement("div");
+        stepsBox.className = "agent-steps";
+        for (const step of st.steps.slice(-5)) {
+          const sr = document.createElement("div");
+          sr.className = "agent-step-row mono tiny";
+          const sd = document.createElement("span");
+          const sLow = String(step.status || "info").toLowerCase();
+          sd.className = "list-dot" + (sLow === "error" ? " down" : sLow === "running" ? "" : " muted-dot");
+          const sl = document.createElement("span");
+          sl.className = "list-row-name";
+          sl.textContent = step.label;
+          const ss = document.createElement("span");
+          ss.className = "agent-step-st" + (sLow === "error" ? " hot" : "");
+          ss.textContent = sLow.toUpperCase();
+          sr.appendChild(sd);
+          sr.appendChild(sl);
+          sr.appendChild(ss);
+          stepsBox.appendChild(sr);
+        }
+        body.appendChild(stepsBox);
+      }
       break;
     }
     case "media": {
@@ -845,16 +1521,19 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         b.className = "btn btn-circle" + (cmd === "PlayPause" ? " btn-crimson" : "");
         b.setAttribute("aria-label", aria);
         b.appendChild(createIcon(icon, 18));
-        b.onclick = () => client.sendCommand("media.cmd", cmd, {}, (err, st) => {
-          if (err) {
-            showToast("Media failed: " + err.message, "error");
-            return;
-          }
-          if (st) {
-            mediaState = st;
-            renderDeck();
-          }
-        });
+        b.onclick = () => {
+          nativeVibrate(15);
+          client.sendCommand("media.cmd", cmd, {}, (err, st) => {
+            if (err) {
+              showToast("Media failed: " + err.message, "error");
+              return;
+            }
+            if (st) {
+              mediaState = st;
+              renderDeck();
+            }
+          });
+        };
         row.appendChild(b);
       }
       body.appendChild(top);
@@ -887,6 +1566,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       muteBtn.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
       setBtnContent(muteBtn, audioState.masterMuted ? "mute" : "volume", audioState.masterMuted ? "MUTED" : "MUTE");
       muteBtn.onclick = () => {
+        nativeVibrate(15);
         const next = !audioState.masterMuted;
         client.sendCommand("audio.set", "master", { muted: next }, (err) => {
           if (err) {
@@ -937,96 +1617,375 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       break;
     }
     case "touchpad": {
+      const padWrap = document.createElement("div");
+      padWrap.className = "touchpad-surface-row";
       const pad = document.createElement("div");
       pad.className = "touchpad-box";
       const cross = document.createElement("div");
       cross.className = "crimson-dot";
       cross.setAttribute("aria-hidden", "true");
       const hint = document.createElement("span");
-      hint.textContent = capabilities.input?.available ? "DRAG POINTER // TAP CLICK" : "INPUT OFFLINE (SEE --doctor)";
+      hint.textContent = capabilities.input?.available ? `DRAG // TAP CLICK (${touchpadSens}x)` : "INPUT OFFLINE (SEE --doctor)";
       pad.appendChild(cross);
       pad.appendChild(hint);
+
       let lx = 0;
       let ly = 0;
       let down = false;
+      let downAt = 0;
+      let totalMove = 0;
       pad.onpointerdown = (ev) => {
         down = true;
         lx = ev.clientX;
         ly = ev.clientY;
+        downAt = Date.now();
+        totalMove = 0;
         try { pad.setPointerCapture(ev.pointerId); } catch (_e) {}
       };
       pad.onpointermove = (ev) => {
         if (!down) return;
-        const dx = Math.round(ev.clientX - lx);
-        const dy = Math.round(ev.clientY - ly);
+        const rawDx = ev.clientX - lx;
+        const rawDy = ev.clientY - ly;
+        totalMove += Math.abs(rawDx) + Math.abs(rawDy);
+        const dx = Math.round(rawDx * touchpadSens);
+        const dy = Math.round(rawDy * touchpadSens);
         lx = ev.clientX;
         ly = ev.clientY;
         if (dx || dy) client.sendCommand("input.pointer", "", { kind: "move", dx, dy });
       };
-      const release = () => { down = false; };
+      const release = () => {
+        if (down && totalMove < 6 && Date.now() - downAt < 260) {
+          client.sendCommand("input.pointer", "", { kind: "click", button: "left" });
+        }
+        down = false;
+      };
       pad.onpointerup = release;
-      pad.onpointercancel = release;
+      pad.onpointercancel = () => { down = false; };
+
+      const scrollStrip = document.createElement("div");
+      scrollStrip.className = "scroll-strip mono tiny";
+      scrollStrip.textContent = "SCR";
+      scrollStrip.title = "Drag vertically to scroll";
+      let sy = 0;
+      let sDown = false;
+      scrollStrip.onpointerdown = (ev) => {
+        sDown = true;
+        sy = ev.clientY;
+        try { scrollStrip.setPointerCapture(ev.pointerId); } catch (_e) {}
+      };
+      scrollStrip.onpointermove = (ev) => {
+        if (!sDown) return;
+        const dy = Math.round((ev.clientY - sy) / 8);
+        if (dy !== 0) {
+          sy = ev.clientY;
+          client.sendCommand("input.pointer", "", { kind: "scroll", dx: 0, dy });
+        }
+      };
+      scrollStrip.onpointerup = () => { sDown = false; };
+      scrollStrip.onpointercancel = () => { sDown = false; };
+      scrollStrip.onwheel = (ev) => {
+        ev.preventDefault();
+        const dy = ev.deltaY > 0 ? -3 : 3;
+        client.sendCommand("input.pointer", "", { kind: "scroll", dx: 0, dy });
+      };
+
+      padWrap.appendChild(pad);
+      padWrap.appendChild(scrollStrip);
+      body.appendChild(padWrap);
+
       const clicks = document.createElement("div");
       clicks.className = "media-controls";
-      for (const btn of ["left", "right"]) {
+      for (const [btnName, lblText] of [["left", "LEFT"], ["middle", "MID"], ["right", "RIGHT"]] as Array<[string, string]>) {
         const cb = document.createElement("button");
         cb.type = "button";
         cb.className = "btn btn-pill btn-rect";
-        cb.textContent = btn.toUpperCase() + " CLICK";
-        cb.onclick = () => client.sendCommand("input.pointer", "", { kind: "click", button: btn });
+        cb.textContent = lblText;
+        cb.onclick = () => {
+          nativeVibrate(10);
+          client.sendCommand("input.pointer", "", { kind: "click", button: btnName });
+        };
         clicks.appendChild(cb);
       }
-      body.appendChild(pad);
+      const sensBtn = document.createElement("button");
+      sensBtn.type = "button";
+      sensBtn.className = "btn btn-pill";
+      sensBtn.textContent = `${touchpadSens}X`;
+      sensBtn.title = "Cycle pointer sensitivity";
+      sensBtn.onclick = () => {
+        const opts = [1, 1.5, 2.5];
+        const idx = (opts.indexOf(touchpadSens) + 1) % opts.length;
+        touchpadSens = opts[idx];
+        sensBtn.textContent = `${touchpadSens}X`;
+        hint.textContent = capabilities.input?.available ? `DRAG // TAP CLICK (${touchpadSens}x)` : "INPUT OFFLINE (SEE --doctor)";
+      };
+      clicks.appendChild(sensBtn);
       body.appendChild(clicks);
+
+      // Virtual keyboard / hotkeys + text entry
+      const hotkeysRow = document.createElement("div");
+      hotkeysRow.className = "hotkey-row";
+      for (const [keyCode, label] of [
+        ["Escape", "ESC"],
+        ["Tab", "TAB"],
+        ["Return", "ENTER"],
+        ["BackSpace", "BKSP"],
+        ["Ctrl+c", "C-C"],
+        ["Ctrl+v", "C-V"],
+        ["Alt+Tab", "A-TAB"],
+        ["Super_L", "SUPER"],
+      ] as Array<[string, string]>) {
+        const hb = document.createElement("button");
+        hb.type = "button";
+        hb.className = "btn btn-hotkey";
+        hb.textContent = label;
+        hb.onclick = () => {
+          nativeVibrate(10);
+          client.sendCommand("input.keyboard", "", { key: keyCode }, (err) => {
+            if (err) showToast("Key failed: " + err.message, "error");
+          });
+        };
+        hotkeysRow.appendChild(hb);
+      }
+      body.appendChild(hotkeysRow);
+
+      const kbRow = document.createElement("div");
+      kbRow.className = "fader-row";
+      const kbInp = document.createElement("input");
+      kbInp.id = "kb-draft-input";
+      kbInp.className = "input mono";
+      kbInp.placeholder = "Type text to host...";
+      kbInp.value = kbDraft;
+      kbInp.setAttribute("aria-label", "Remote keyboard text");
+      kbInp.oninput = () => { kbDraft = kbInp.value; };
+      const kbSend = document.createElement("button");
+      kbSend.type = "button";
+      kbSend.className = "btn btn-pill";
+      kbSend.textContent = "TYPE";
+      const submitKb = () => {
+        if (!kbInp.value) return;
+        client.sendCommand("input.keyboard", "", { text: kbInp.value }, (err) => {
+          if (err) {
+            showToast("Type failed: " + err.message, "error");
+            return;
+          }
+          kbDraft = "";
+          kbInp.value = "";
+        });
+      };
+      kbSend.onclick = submitKb;
+      kbInp.onkeydown = (ev) => { if (ev.key === "Enter") submitKb(); };
+      kbRow.appendChild(kbInp);
+      kbRow.appendChild(kbSend);
+      body.appendChild(kbRow);
+
+      // Bidirectional Clipboard Sync
+      const clipBox = document.createElement("div");
+      clipBox.className = "clip-sync-box";
+      const clipInp = document.createElement("input");
+      clipInp.id = "clip-draft-input";
+      clipInp.className = "input mono";
+      clipInp.placeholder = "Clipboard sync buffer...";
+      clipInp.value = clipDraft;
+      clipInp.setAttribute("aria-label", "Clipboard sync buffer");
+      clipInp.oninput = () => { clipDraft = clipInp.value; };
+      const clipBtns = document.createElement("div");
+      clipBtns.className = "media-controls";
+      const readClipBtn = document.createElement("button");
+      readClipBtn.type = "button";
+      readClipBtn.className = "btn btn-pill btn-rect";
+      readClipBtn.textContent = "PULL CLIP";
+      readClipBtn.onclick = () => {
+        client.sendCommand("clipboard.read", "", {}, (err, res) => {
+          if (err) {
+            showToast("Clipboard read failed: " + err.message, "error");
+            return;
+          }
+          const txt = res && typeof res.text === "string" ? res.text : "";
+          clipDraft = txt;
+          clipInp.value = txt;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).catch(() => {});
+          }
+          showToast(res && res.truncated ? "Host clipboard pulled (truncated 64KB)" : "Host clipboard pulled", "ok");
+        });
+      };
+      const writeClipBtn = document.createElement("button");
+      writeClipBtn.type = "button";
+      writeClipBtn.className = "btn btn-pill btn-rect";
+      writeClipBtn.textContent = "PUSH CLIP";
+      writeClipBtn.onclick = () => {
+        const textToPush = clipInp.value;
+        if (!textToPush) {
+          showToast("Enter text to push to host clipboard", "error");
+          return;
+        }
+        client.sendCommand("clipboard.write", "", { text: textToPush }, (err) => {
+          if (err) {
+            showToast("Clipboard write failed: " + err.message, "error");
+            return;
+          }
+          showToast("Pushed to host clipboard", "ok");
+        });
+      };
+      clipBtns.appendChild(readClipBtn);
+      clipBtns.appendChild(writeClipBtn);
+      clipBox.appendChild(clipInp);
+      clipBox.appendChild(clipBtns);
+      body.appendChild(clipBox);
       break;
     }
     case "mirror": {
+      const mirrorStreamURL = () => {
+        const q = client.authQuery();
+        const sep = q ? "&" : "?";
+        const disp = mirrorDisplay ? `&display=${encodeURIComponent(mirrorDisplay)}` : "";
+        return `/api/v1/mirror/stream${q}${sep}w=${mirrorWidth}&fps=${mirrorFps}&q=${mirrorQuality}${disp}`;
+      };
+      const mirrorFrameURL = () => {
+        const q = client.authQuery();
+        const sep = q ? "&" : "?";
+        const disp = mirrorDisplay ? `&display=${encodeURIComponent(mirrorDisplay)}` : "";
+        return `/api/v1/mirror/frame.jpg${q}${sep}w=${mirrorWidth}&q=${mirrorQuality}${disp}&ts=${Date.now()}`;
+      };
+
       const placeholder = document.createElement("div");
-      placeholder.className = "touchpad-box";
+      placeholder.className = "touchpad-box" + (mirrorStreaming || mirrorSnapshotUrl ? " hidden" : "");
       placeholder.style.minHeight = "128px";
       placeholder.appendChild(createIcon("mirror", 28));
       const pTxt = document.createElement("span");
-      pTxt.textContent = mirrorError || "MIRROR STANDBY // PRESS START";
+      pTxt.textContent = mirrorError || "MIRROR STANDBY // PRESS START OR SNAPSHOT";
       placeholder.appendChild(pTxt);
+
       const img = document.createElement("img");
-      img.className = "mirror-img hidden";
+      img.className = "mirror-img" + (mirrorFlipH ? " is-flipped" : "") + (mirrorStreaming || mirrorSnapshotUrl ? "" : " hidden");
       img.alt = "Desktop mirror";
-      const ctrl = document.createElement("button");
-      ctrl.type = "button";
-      ctrl.className = "btn btn-pill";
-      ctrl.textContent = "START MJPEG STREAM";
-      let streaming = false;
-      const stopMirror = (errMsg?: string) => {
-        streaming = false;
+      if (mirrorStreaming) {
+        img.src = mirrorStreamURL();
+      } else if (mirrorSnapshotUrl) {
+        img.src = mirrorSnapshotUrl;
+      }
+
+      img.onerror = () => {
+        if (!mirrorStreaming && !mirrorSnapshotUrl) return;
+        mirrorStreaming = false;
+        mirrorSnapshotUrl = "";
+        mirrorError = "STREAM UNAVAILABLE // CHECK mirror:view SCOPE OR --doctor";
         img.removeAttribute("src");
         img.classList.add("hidden");
         placeholder.classList.remove("hidden");
-        pTxt.textContent = errMsg || "MIRROR STANDBY // PRESS START";
+        pTxt.textContent = mirrorError;
         ctrl.className = "btn btn-pill";
-        ctrl.textContent = "START MJPEG STREAM";
-      };
-      img.onerror = () => {
-        if (!streaming) return;
-        mirrorError = "STREAM UNAVAILABLE // CHECK mirror:view SCOPE OR --doctor";
-        stopMirror(mirrorError);
+        ctrl.textContent = "START STREAM";
         showToast("Mirror stream unavailable", "error");
       };
+
+      const optBar = document.createElement("div");
+      optBar.className = "mirror-opts-bar";
+
+      if (mirrorDisplays.length > 0) {
+        const dispSel = document.createElement("select");
+        dispSel.className = "select-ctrl mono";
+        dispSel.setAttribute("aria-label", "Display selector");
+        for (const d of mirrorDisplays) {
+          const opt = document.createElement("option");
+          opt.value = d;
+          opt.textContent = d;
+          if (d === mirrorDisplay) opt.selected = true;
+          dispSel.appendChild(opt);
+        }
+        dispSel.onchange = () => {
+          mirrorDisplay = dispSel.value;
+          if (mirrorStreaming) img.src = mirrorStreamURL();
+        };
+        optBar.appendChild(dispSel);
+      }
+
+      const mkSel = (aria: string, choices: Array<[number, string]>, cur: number, onPick: (v: number) => void) => {
+        const sel = document.createElement("select");
+        sel.className = "select-ctrl mono";
+        sel.setAttribute("aria-label", aria);
+        for (const [val, label] of choices) {
+          const opt = document.createElement("option");
+          opt.value = String(val);
+          opt.textContent = label;
+          if (val === cur) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.onchange = () => {
+          onPick(Number(sel.value));
+          if (mirrorStreaming) img.src = mirrorStreamURL();
+        };
+        return sel;
+      };
+      optBar.appendChild(mkSel("Mirror width", [[640, "640W"], [800, "800W"], [1280, "1280W"]], mirrorWidth, (v) => { mirrorWidth = v; }));
+      optBar.appendChild(mkSel("Mirror FPS", [[2, "2 FPS"], [4, "4 FPS"], [8, "8 FPS"], [15, "15 FPS"]], mirrorFps, (v) => { mirrorFps = v; }));
+      optBar.appendChild(mkSel("Mirror quality", [[50, "Q50"], [65, "Q65"], [80, "Q80"]], mirrorQuality, (v) => { mirrorQuality = v; }));
+
+      const ctrlBar = document.createElement("div");
+      ctrlBar.className = "media-controls";
+
+      const ctrl = document.createElement("button");
+      ctrl.type = "button";
+      ctrl.className = "btn btn-pill btn-rect" + (mirrorStreaming ? " btn-crimson" : "");
+      ctrl.textContent = mirrorStreaming ? "STOP STREAM" : "START STREAM";
       ctrl.onclick = () => {
-        if (!streaming) {
-          streaming = true;
+        nativeVibrate(15);
+        if (!mirrorStreaming) {
+          mirrorStreaming = true;
+          mirrorSnapshotUrl = "";
           mirrorError = "";
           placeholder.classList.add("hidden");
           img.classList.remove("hidden");
-          img.src = "/api/v1/mirror/stream" + client.authQuery() + (client.authQuery() ? "&" : "?") + "w=800&fps=4";
-          ctrl.className = "btn btn-pill btn-crimson";
+          img.src = mirrorStreamURL();
+          ctrl.className = "btn btn-pill btn-rect btn-crimson";
           ctrl.textContent = "STOP STREAM";
         } else {
-          stopMirror();
+          mirrorStreaming = false;
+          img.removeAttribute("src");
+          img.classList.add("hidden");
+          placeholder.classList.remove("hidden");
+          pTxt.textContent = "MIRROR STANDBY // PRESS START OR SNAPSHOT";
+          ctrl.className = "btn btn-pill btn-rect";
+          ctrl.textContent = "START STREAM";
         }
       };
+
+      const snapBtn = document.createElement("button");
+      snapBtn.type = "button";
+      snapBtn.className = "btn btn-pill";
+      setBtnContent(snapBtn, "camera", "SNAP");
+      snapBtn.onclick = () => {
+        nativeVibrate(15);
+        mirrorStreaming = false;
+        mirrorError = "";
+        mirrorSnapshotUrl = mirrorFrameURL();
+        placeholder.classList.add("hidden");
+        img.classList.remove("hidden");
+        img.src = mirrorSnapshotUrl;
+        ctrl.className = "btn btn-pill btn-rect";
+        ctrl.textContent = "START STREAM";
+      };
+
+      const flipBtn = document.createElement("button");
+      flipBtn.type = "button";
+      flipBtn.className = "btn btn-pill" + (mirrorFlipH ? " btn-inverted" : "");
+      flipBtn.setAttribute("aria-pressed", mirrorFlipH ? "true" : "false");
+      setBtnContent(flipBtn, "flip", "FLIP-H");
+      flipBtn.onclick = () => {
+        mirrorFlipH = !mirrorFlipH;
+        img.classList.toggle("is-flipped", mirrorFlipH);
+        flipBtn.classList.toggle("btn-inverted", mirrorFlipH);
+        flipBtn.setAttribute("aria-pressed", mirrorFlipH ? "true" : "false");
+      };
+
+      ctrlBar.appendChild(ctrl);
+      ctrlBar.appendChild(snapBtn);
+      ctrlBar.appendChild(flipBtn);
+
       body.appendChild(placeholder);
       body.appendChild(img);
-      body.appendChild(ctrl);
+      body.appendChild(optBar);
+      body.appendChild(ctrlBar);
       break;
     }
     case "terminal": {
@@ -1071,6 +2030,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       conn.className = "btn btn-crimson btn-pill";
       conn.textContent = ptyWS ? "DISCONNECT" : "CONNECT PTY";
       conn.onclick = () => {
+        nativeVibrate(15);
         if (ptyWS) {
           ptyWS.close();
           ptyWS = null;
@@ -1317,29 +2277,37 @@ function updateLiveMeters(): void {
     const w = sanitizeWidget(raw);
     if (w.type === "sparkline") {
       const metric = String(w.config?.metric || "cpu");
-      const val = metric === "gpu" ? telemetry.gpuPercent || 0 : telemetry.cpuPercent || 0;
-      const pts = metric === "gpu" ? gpuHistory : cpuHistory;
-      const peak = pts.length ? Math.round(Math.max(...pts)) : Math.round(val);
+      const val = metricRawValue(metric);
+      const pts = metricHistories[metric] || metricHistories.cpu;
+      const peak = pts.length ? Math.max(...pts) : val;
       const ve = document.getElementById("val-" + w.id);
-      if (ve) ve.textContent = Math.round(val) + "%";
+      if (ve) ve.textContent = formatMetricDisplay(metric, val);
       const pe = document.getElementById("peak-" + w.id);
-      if (pe) pe.textContent = "PEAK " + peak + "%";
+      if (pe) pe.textContent = "PEAK " + formatMetricDisplay(metric, peak);
       const cv = document.getElementById("spark-" + w.id) as HTMLCanvasElement | null;
-      if (cv) drawSparkline(cv, pts, pal.fg, pal.accent, 80, pal.grid, shape);
+      if (cv) drawSparkline(cv, normalizeSparkPoints(metric, pts), pal.fg, pal.accent, 80, pal.grid, shape);
     } else if (w.type === "gauge") {
       const metric = String(w.config?.metric || "mem");
-      let val = 0;
-      if (metric === "mem") val = telemetry.memPercent || 0;
-      else if (metric === "disk") val = telemetry.diskPercent || 0;
-      else if (metric === "gpu") val = telemetry.gpuPercent || 0;
-      else val = telemetry.cpuPercent || 0;
+      const rawVal = metricRawValue(metric);
+      let pct = rawVal;
+      if (metric === "net_rx" || metric === "net_tx") {
+        const peak = Math.max(102400, ...(metricHistories[metric] || [102400]));
+        pct = Math.min(100, (rawVal / peak) * 100);
+      }
       const cv = document.getElementById("gauge-canvas-" + w.id) as HTMLCanvasElement | null;
       if (cv) {
-        const shortLabel = metric === "mem" ? "MEM" : metric === "disk" ? "DSK" : metric.toUpperCase();
-        drawRadialGauge(cv, val, pal.fg, pal.dim, pal.accent, 85, shape, shortLabel);
-        cv.setAttribute("aria-valuenow", String(Math.round(val)));
-        cardAlertSync(w.id, Math.round(val) >= 85);
+        const isBatteryLow = metric === "battery" && telemetry.hasBattery && Math.round(rawVal) <= 20;
+        const threshold = metric === "battery" ? 101 : 85;
+        drawRadialGauge(cv, pct, pal.fg, isBatteryLow ? pal.accent : pal.dim, pal.accent, threshold, shape, shortGaugeLabel(metric));
+        cv.setAttribute("aria-valuenow", String(Math.round(pct)));
+        cardAlertSync(w.id, metric === "battery" ? Boolean(isBatteryLow) : Math.round(pct) >= 85);
       }
+    } else if (w.type === "processes") {
+      const pw = document.getElementById("procs-" + w.id);
+      if (pw) buildProcessesBody(pw);
+    } else if (w.type === "sensors") {
+      const sw = document.getElementById("sensors-" + w.id);
+      if (sw) buildSensorsBody(sw);
     }
   }
 
@@ -1423,27 +2391,76 @@ function syncVinylAnimation(): void {
 }
 
 function renderEditor(): void {
-  if (!deck) return;
-  const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
+  if (!canonicalDeck) return;
+  const page = canonicalDeck.pages.find((p) => p.id === activePageId) || canonicalDeck.pages[0];
   const list = el("editor-list");
   list.innerHTML = "";
   for (let i = 0; i < page.widgets.length; i++) {
     const w = page.widgets[i];
     const row = document.createElement("div");
     row.className = "editor-row";
+
     const lbl = document.createElement("div");
     lbl.className = "editor-label mono tiny";
-    const lblTitle = document.createElement("span");
-    lblTitle.className = "editor-label-title";
-    lblTitle.textContent = w.title || w.id;
+    const titleInp = document.createElement("input");
+    titleInp.type = "text";
+    titleInp.className = "input mono editor-text-inp";
+    titleInp.value = w.title || "";
+    titleInp.placeholder = "Tile Title";
+    titleInp.setAttribute("aria-label", `${w.id} title`);
+    titleInp.onchange = () => {
+      w.title = titleInp.value.trim() || w.id;
+      syncRenderedDeckFromCanonical();
+    };
     const lblMeta = document.createElement("span");
     lblMeta.className = "muted";
-    lblMeta.textContent = `${w.id} · ${w.type}`;
-    lbl.appendChild(lblTitle);
+    lblMeta.textContent = `ID: ${w.id}`;
+    lbl.appendChild(titleInp);
     lbl.appendChild(lblMeta);
+
     const coords = document.createElement("div");
     coords.className = "editor-coords";
-    const makeNum = (val: number, label: string, minVal: number, onChange: (n: number) => void) => {
+
+    const makeSelect = (label: string, options: string[], cur: string, onPick: (v: string) => void) => {
+      const wrap = document.createElement("label");
+      wrap.className = "editor-field";
+      const cap = document.createElement("span");
+      cap.className = "editor-field-lbl";
+      cap.textContent = label;
+      const sel = document.createElement("select");
+      sel.className = "select-ctrl mono";
+      sel.setAttribute("aria-label", `${w.id} ${label}`);
+      for (const optVal of options) {
+        const opt = document.createElement("option");
+        opt.value = optVal;
+        opt.textContent = optVal;
+        if (optVal === cur) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      sel.onchange = () => onPick(sel.value);
+      wrap.appendChild(cap);
+      wrap.appendChild(sel);
+      return wrap;
+    };
+
+    const makeText = (label: string, val: string, onChange: (v: string) => void) => {
+      const wrap = document.createElement("label");
+      wrap.className = "editor-field";
+      const cap = document.createElement("span");
+      cap.className = "editor-field-lbl";
+      cap.textContent = label;
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "input mono editor-target-inp";
+      inp.value = val;
+      inp.setAttribute("aria-label", `${w.id} ${label}`);
+      inp.onchange = () => onChange(inp.value.trim());
+      wrap.appendChild(cap);
+      wrap.appendChild(inp);
+      return wrap;
+    };
+
+    const makeNum = (val: number, label: string, minVal: number, maxVal: number, onChange: (n: number) => void) => {
       const wrap = document.createElement("label");
       wrap.className = "editor-field";
       const cap = document.createElement("span");
@@ -1454,12 +2471,55 @@ function renderEditor(): void {
       n.setAttribute("aria-label", `${w.id} ${label}`);
       n.value = String(val);
       n.min = String(minVal);
-      n.max = "6";
-      n.onchange = () => { onChange(Number(n.value)); renderDeck(); };
+      n.max = String(maxVal);
+      n.onchange = () => {
+        onChange(Number(n.value));
+        syncRenderedDeckFromCanonical();
+      };
       wrap.appendChild(cap);
       wrap.appendChild(n);
       return wrap;
     };
+
+    coords.appendChild(makeSelect("TYPE", WIDGET_TYPES, w.type, (v) => {
+      w.type = v;
+      syncRenderedDeckFromCanonical();
+      renderEditor();
+    }));
+
+    if (w.type === "sparkline" || w.type === "gauge") {
+      const curMetric = String(w.config?.metric || (w.type === "gauge" ? "mem" : "cpu"));
+      coords.appendChild(makeSelect("METRIC", SPARK_METRICS, curMetric, (v) => {
+        if (!w.config) w.config = {};
+        w.config.metric = v;
+        syncRenderedDeckFromCanonical();
+      }));
+    }
+
+    const actKind = (w.action && w.action.kind) || "none";
+    const actTarget = (w.action && w.action.target) || "";
+    coords.appendChild(makeSelect("ACTION", ACTION_KINDS, actKind, (v) => {
+      if (v === "none") {
+        w.action = undefined;
+      } else {
+        w.action = { kind: v, target: (w.action && w.action.target) || "", params: w.action?.params };
+      }
+      syncRenderedDeckFromCanonical();
+      renderEditor();
+    }));
+    if (actKind !== "none") {
+      coords.appendChild(makeText("TARGET", actTarget, (v) => {
+        if (!w.action) w.action = { kind: actKind, target: v };
+        else w.action.target = v;
+        syncRenderedDeckFromCanonical();
+      }));
+    }
+
+    coords.appendChild(makeNum(w.col, "COL", 0, 23, (v) => (w.col = Math.max(0, v))));
+    coords.appendChild(makeNum(w.row, "ROW", 0, 23, (v) => (w.row = Math.max(0, v))));
+    coords.appendChild(makeNum(w.colSpan, "W", 1, 12, (v) => (w.colSpan = Math.max(1, v))));
+    coords.appendChild(makeNum(w.rowSpan, "H", 1, 8, (v) => (w.rowSpan = Math.max(1, v))));
+
     const del = document.createElement("button");
     del.type = "button";
     del.className = "btn btn-pill";
@@ -1467,21 +2527,45 @@ function renderEditor(): void {
     del.setAttribute("aria-label", `Delete ${w.id}`);
     del.onclick = () => {
       page.widgets.splice(i, 1);
-      renderDeck();
+      syncRenderedDeckFromCanonical();
       renderEditor();
     };
-    coords.appendChild(makeNum(w.col, "COL", 0, (v) => (w.col = v)));
-    coords.appendChild(makeNum(w.row, "ROW", 0, (v) => (w.row = v)));
-    coords.appendChild(makeNum(w.colSpan, "W", 1, (v) => (w.colSpan = Math.max(1, v))));
-    coords.appendChild(makeNum(w.rowSpan, "H", 1, (v) => (w.rowSpan = Math.max(1, v))));
     coords.appendChild(del);
+
     row.appendChild(lbl);
     row.appendChild(coords);
     list.appendChild(row);
   }
+
+  // Service Radar Probes editor
+  const probesList = el("probes-list");
+  probesList.innerHTML = "";
+  const probes: ServiceProbe[] = canonicalDeck.serviceProbes || [];
+  if (!probes.length) {
+    probesList.appendChild(createEmptyState("No custom service probes configured (using default DNS probe)."));
+  } else {
+    probes.forEach((pr, idx) => {
+      const prRow = document.createElement("div");
+      prRow.className = "probe-row mono tiny";
+      const txt = document.createElement("span");
+      txt.textContent = `${pr.name} -> ${pr.target}`;
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "btn btn-pill";
+      rm.textContent = "REMOVE";
+      rm.onclick = () => {
+        canonicalDeck!.serviceProbes!.splice(idx, 1);
+        renderEditor();
+      };
+      prRow.appendChild(txt);
+      prRow.appendChild(rm);
+      probesList.appendChild(prRow);
+    });
+  }
+
   const cols = el("collections-list");
   cols.innerHTML = "";
-  for (const col of deck.collections || []) {
+  for (const col of canonicalDeck.collections || []) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn btn-pill" + (col.enabled ? " btn-crimson" : "");
@@ -1502,17 +2586,31 @@ function renderEditor(): void {
 }
 
 function saveDeck(): void {
-  if (!deck) return;
+  if (!canonicalDeck) return;
   const msg = el("editor-msg");
   const headers: Record<string, string> = {};
   const hadArm = Boolean(armToken);
   if (armToken) headers["X-Cyberdeck-Arm-Token"] = armToken;
-  client.requestJSON("PUT", "/api/v1/deck", deck, (err) => {
+  client.requestJSON("PUT", "/api/v1/deck", canonicalDeck, (err, _st, saved) => {
     if (hadArm) resetArmUI();
-    msg.textContent = err ? "Save failed: " + err.message : "Deck saved atomically. Interlock reset to LOCKED.";
+    if (err) {
+      msg.textContent = "Save failed: " + err.message;
+      showToast("Save failed: " + err.message, "error");
+      return;
+    }
+    if (saved) {
+      canonicalDeck = saved as DeckDef;
+      deck = projectDeckForProfile(canonicalDeck, currentProfile);
+      renderDeck();
+    }
+    msg.textContent = "Canonical deck saved atomically. Interlock reset to LOCKED.";
+    showToast("Deck saved", "ok");
   }, headers);
 }
 
-window.setInterval(renderClocks, 1000);
+window.setInterval(() => {
+  renderClocks();
+  updateApprovalCountdown();
+}, 1000);
 document.addEventListener("visibilitychange", syncVinylAnimation);
 bootstrap();

@@ -103,9 +103,17 @@ type Deck struct {
 	Pages          []Page             `json:"pages"`
 	Expressions    []ExpressionVar    `json:"expressions"`
 	Collections    []TriggerCollection `json:"collections"`
-	Macros         []MacroDef         `json:"macros"`
-	AllowlistedMCP []string           `json:"allowlistedMcpActions"`
-	UpdatedAt      time.Time          `json:"updatedAt"`
+	Macros         []MacroDef          `json:"macros"`
+	AllowlistedMCP []string            `json:"allowlistedMcpActions"`
+	ServiceProbes  []ServiceProbe      `json:"serviceProbes,omitempty"`
+	UpdatedAt      time.Time           `json:"updatedAt"`
+}
+
+// ServiceProbe configures a Service Radar HTTP(S) or TCP probe inside a Deck.
+type ServiceProbe struct {
+	ID     string `json:"id,omitempty"`
+	Name   string `json:"name"`
+	Target string `json:"target"` // http(s)://... or tcp://host:port
 }
 
 // Page groups multi-span widgets and optional profile overrides.
@@ -122,7 +130,7 @@ type Page struct {
 // MultiSpanWidget represents a tile occupying (col, row) spanning (colSpan, rowSpan) cells.
 type MultiSpanWidget struct {
 	ID        string         `json:"id"`
-	Type      string         `json:"type"` // button | toggle | fader | sparkline | gauge | media | mixer | touchpad | mirror | terminal | feed | agent_status | clock | files | notes
+	Type      string         `json:"type"` // button | toggle | fader | sparkline | gauge | media | mixer | touchpad | mirror | terminal | feed | agent_status | clock | files | notes | processes | sensors
 	Title     string         `json:"title"`
 	Col       int            `json:"col"`
 	Row       int            `json:"row"`
@@ -199,13 +207,22 @@ type TriggerStep struct {
 	Params map[string]any `json:"params,omitempty"`
 }
 
+// MacroStep defines a single action step inside a multi-step macro sequence.
+type MacroStep struct {
+	Kind    string   `json:"kind"` // macro | media | audio | note | delay
+	Target  string   `json:"target,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	DelayMs int      `json:"delayMs,omitempty"` // [0..5000]
+}
+
 // MacroDef defines a configurable desktop macro action.
 type MacroDef struct {
-	ID       string   `json:"id"`
-	Label    string   `json:"label"`
-	Command  string   `json:"command"`
-	Args     []string `json:"args,omitempty"`
-	HighRisk bool     `json:"highRisk,omitempty"`
+	ID       string      `json:"id"`
+	Label    string      `json:"label"`
+	Command  string      `json:"command"`
+	Args     []string    `json:"args,omitempty"`
+	HighRisk bool        `json:"highRisk,omitempty"`
+	Steps    []MacroStep `json:"steps,omitempty"`
 }
 
 // PairedDevice tracks an authenticated peer and its TOFU identity + capability scopes.
@@ -259,14 +276,30 @@ func (d PairedDevice) Public() PublicDevice {
 	}
 }
 
+// AgentStep records a timestamped milestone step on an agent tile.
+type AgentStep struct {
+	At     time.Time `json:"at"`
+	Label  string    `json:"label"`
+	Status string    `json:"status"` // running | done | error | info
+}
+
 // AgentTileStatus holds live state pushed via MCP cyberdeck_set_tile_status.
 type AgentTileStatus struct {
-	TileID    string    `json:"tileId"`
-	State     string    `json:"state"` // idle | running | blocked | done | error
-	Progress  int       `json:"progress"`
-	Message   string    `json:"message"`
-	Badge     string    `json:"badge,omitempty"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	TileID      string      `json:"tileId"`
+	State       string      `json:"state"` // idle | running | blocked | done | error
+	Progress    int         `json:"progress"`
+	Message     string      `json:"message"`
+	Badge       string      `json:"badge,omitempty"`
+	AgentName   string      `json:"agentName,omitempty"`
+	Model       string      `json:"model,omitempty"`
+	Repo        string      `json:"repo,omitempty"`
+	Branch      string      `json:"branch,omitempty"`
+	CurrentTool string      `json:"currentTool,omitempty"`
+	TokensUsed  int64       `json:"tokensUsed,omitempty"`
+	TokenLimit  int64       `json:"tokenLimit,omitempty"`
+	CostUSD     float64     `json:"costUsd,omitempty"`
+	Steps       []AgentStep `json:"steps,omitempty"`
+	UpdatedAt   time.Time   `json:"updatedAt"`
 }
 
 // ApprovalPrompt represents a pending one-tap Approve/Deny request from MCP.
@@ -282,30 +315,40 @@ type ApprovalPrompt struct {
 	Reason    string    `json:"reason,omitempty"`
 }
 
+// ProcessStat captures a top resource-consuming process.
+type ProcessStat struct {
+	PID    int     `json:"pid"`
+	Name   string  `json:"name"`
+	CPUPct float64 `json:"cpuPct"`
+	MemMB  float64 `json:"memMb"`
+}
+
 // TelemetrySnapshot is the domain-level cached snapshot shared with expressions, UI, and e-ink.
 type TelemetrySnapshot struct {
-	Timestamp     time.Time `json:"timestamp"`
-	CPUPercent    float64   `json:"cpuPercent"`
-	CPUTempC      float64   `json:"cpuTempC,omitempty"`
-	MemPercent    float64   `json:"memPercent"`
-	MemUsedBytes  uint64    `json:"memUsedBytes"`
-	MemTotalBytes uint64    `json:"memTotalBytes"`
-	DiskPercent   float64   `json:"diskPercent"`
-	DiskUsedBytes uint64    `json:"diskUsedBytes"`
-	DiskTotal     uint64    `json:"diskTotalBytes"`
-	NetRxBps      float64   `json:"netRxBps"`
-	NetTxBps      float64   `json:"netTxBps"`
-	GPUPercent    float64   `json:"gpuPercent,omitempty"`
-	GPUTempC      float64   `json:"gpuTempC,omitempty"`
-	GPUName       string    `json:"gpuName,omitempty"`
-	FanRPM        int       `json:"fanRpm,omitempty"`
-	BatteryPct    float64   `json:"batteryPct,omitempty"`
-	BatteryCharge bool      `json:"batteryCharging,omitempty"`
-	HasBattery    bool      `json:"hasBattery,omitempty"`
-	UptimeSec     uint64    `json:"uptimeSec"`
-	Load1         float64   `json:"load1,omitempty"`
-	Containers    int       `json:"containers,omitempty"`
-	Source        string    `json:"source"`
+	Timestamp     time.Time     `json:"timestamp"`
+	CPUPercent    float64       `json:"cpuPercent"`
+	CPUCores      []float64     `json:"cpuCores,omitempty"`
+	CPUTempC      float64       `json:"cpuTempC,omitempty"`
+	MemPercent    float64       `json:"memPercent"`
+	MemUsedBytes  uint64        `json:"memUsedBytes"`
+	MemTotalBytes uint64        `json:"memTotalBytes"`
+	DiskPercent   float64       `json:"diskPercent"`
+	DiskUsedBytes uint64        `json:"diskUsedBytes"`
+	DiskTotal     uint64        `json:"diskTotalBytes"`
+	NetRxBps      float64       `json:"netRxBps"`
+	NetTxBps      float64       `json:"netTxBps"`
+	GPUPercent    float64       `json:"gpuPercent,omitempty"`
+	GPUTempC      float64       `json:"gpuTempC,omitempty"`
+	GPUName       string        `json:"gpuName,omitempty"`
+	FanRPM        int           `json:"fanRpm,omitempty"`
+	BatteryPct    float64       `json:"batteryPct,omitempty"`
+	BatteryCharge bool          `json:"batteryCharging,omitempty"`
+	HasBattery    bool          `json:"hasBattery,omitempty"`
+	UptimeSec     uint64        `json:"uptimeSec"`
+	Load1         float64       `json:"load1,omitempty"`
+	TopProcs      []ProcessStat `json:"topProcs,omitempty"`
+	Containers    int           `json:"containers,omitempty"`
+	Source        string        `json:"source"`
 }
 
 // CapabilityManifest summarizes advertised host features and listener policy.
@@ -384,6 +427,81 @@ func (d *Deck) Validate() error {
 		for _, tr := range col.Triggers {
 			if tr.MaxLoops < 0 || tr.MaxLoops > 10 {
 				return fmt.Errorf("trigger %q maxLoops %d out of range [0..10]", tr.ID, tr.MaxLoops)
+			}
+		}
+	}
+	if len(d.ServiceProbes) > 32 {
+		return fmt.Errorf("serviceProbes count %d exceeds max 32", len(d.ServiceProbes))
+	}
+	for i, sp := range d.ServiceProbes {
+		if strings.TrimSpace(sp.Name) == "" {
+			return fmt.Errorf("serviceProbe[%d] name is required", i)
+		}
+		if !isValidProbeTarget(sp.Target) {
+			return fmt.Errorf("serviceProbe[%d] target %q must start with http://, https://, or tcp://", i, sp.Target)
+		}
+	}
+	macroMap := make(map[string]MacroDef, len(d.Macros))
+	for _, m := range d.Macros {
+		if len(m.Steps) > 16 {
+			return fmt.Errorf("macro %q steps count %d exceeds max 16", m.ID, len(m.Steps))
+		}
+		totalDelay := 0
+		for i, step := range m.Steps {
+			switch step.Kind {
+			case "macro", "media", "audio", "note", "delay":
+			default:
+				return fmt.Errorf("macro %q step[%d] invalid kind %q", m.ID, i, step.Kind)
+			}
+			if step.DelayMs < 0 || step.DelayMs > 5000 {
+				return fmt.Errorf("macro %q step[%d] delayMs %d out of range [0..5000]", m.ID, i, step.DelayMs)
+			}
+			totalDelay += step.DelayMs
+			if totalDelay > 10000 {
+				return fmt.Errorf("macro %q total delay %dms exceeds max 10000ms", m.ID, totalDelay)
+			}
+		}
+		if m.ID != "" {
+			macroMap[m.ID] = m
+		}
+	}
+	for _, m := range d.Macros {
+		if len(m.Steps) == 0 || m.ID == "" {
+			continue
+		}
+		if err := validateMacroGraph(m.ID, 0, make(map[string]bool), macroMap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isValidProbeTarget(target string) bool {
+	for _, prefix := range []string{"http://", "https://", "tcp://"} {
+		if strings.HasPrefix(target, prefix) && len(strings.TrimSpace(strings.TrimPrefix(target, prefix))) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func validateMacroGraph(id string, depth int, visiting map[string]bool, macroMap map[string]MacroDef) error {
+	if depth > 4 {
+		return fmt.Errorf("macro %q exceeds max nesting depth 4", id)
+	}
+	if visiting[id] {
+		return fmt.Errorf("macro cycle detected at %q", id)
+	}
+	m, ok := macroMap[id]
+	if !ok {
+		return nil
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	for _, step := range m.Steps {
+		if step.Kind == "macro" && step.Target != "" {
+			if err := validateMacroGraph(step.Target, depth+1, visiting, macroMap); err != nil {
+				return err
 			}
 		}
 	}

@@ -89,17 +89,21 @@ export class CyberdeckClient {
   }
 
   /**
-   * Sends a command. When a response callback is provided, always routes via HTTP POST
-   * so callers reliably receive the server JSON payload instead of a synthetic { via: "ws" } ack.
+   * Sends a command. When a response callback or armToken is provided, always routes via HTTP POST
+   * so callers reliably receive the server JSON payload and never stall the WebSocket keepalive loop.
    */
   public sendCommand(
     action: string,
     target: string,
     params?: Record<string, unknown>,
-    cb?: (err: Error | null, data: any) => void
+    cb?: (err: Error | null, data: any) => void,
+    armToken?: string
   ): void {
-    const payload = { id: String(Date.now()), action, target, params: params || {} };
-    if (!cb && this.ws && this.ws.readyState === 1) {
+    var payload: any = { id: String(Date.now()), action: action, target: target, params: params || {} };
+    if (armToken) {
+      payload.armToken = armToken;
+    }
+    if (!cb && !armToken && this.ws && this.ws.readyState === 1) {
       try {
         this.ws.send(JSON.stringify(payload));
         return;
@@ -107,9 +111,13 @@ export class CyberdeckClient {
         // Fallback to HTTP POST.
       }
     }
-    this.requestJSON("POST", "/api/v1/command", payload, (err, _st, data) => {
+    var extraHeaders: Record<string, string> | undefined = undefined;
+    if (armToken) {
+      extraHeaders = { "X-Cyberdeck-Arm-Token": armToken };
+    }
+    this.requestJSON("POST", "/api/v1/command", payload, function (err, _st, data) {
       if (cb) cb(err, data);
-    });
+    }, extraHeaders);
   }
 
   public start(): void {

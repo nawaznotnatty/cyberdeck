@@ -41,9 +41,15 @@ const adminConsoleHTML = `<!doctype html>
     .qr-box { background: #FFFFFF; border: 1px solid #2A2A2A; border-radius: 14px; padding: 14px; display: inline-block; margin-top: 12px; }
     .qr-box img { display: block; width: 220px; height: 220px; }
     .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 12px; min-height: 36px; max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; }
+    .item-box { background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 10px; }
+    .item-title { font-size: 12px; font-weight: 700; margin-bottom: 6px; word-break: break-word; }
+    .chk-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+    .chk { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 10px; border: 1px solid #2A2A2A; border-radius: 10px; background: #141414; font-size: 11px; cursor: pointer; }
+    .chk input { width: 18px; height: 18px; accent-color: #D71921; }
     .muted { color: #9A9A9A; font-size: 12px; }
     .hidden { display: none !important; }
-    @media (max-width: 640px) { body { padding: 12px; } .grid { grid-template-columns: 1fr; } .card { border-radius: 16px; } }
+    .span-2 { grid-column: span 2; }
+    @media (max-width: 720px) { body { padding: 12px; } .grid { grid-template-columns: 1fr; } .span-2 { grid-column: span 1; } .card { border-radius: 16px; } }
   </style>
 </head>
 <body>
@@ -79,17 +85,58 @@ const adminConsoleHTML = `<!doctype html>
     </section>
 
     <section class="card">
+      <span class="label">PENDING PAIRING QUEUE</span>
+      <div id="pending-out" class="muted">No pending requests loaded.</div>
+    </section>
+
+    <section class="card span-2">
       <span class="label">PAIRED DEVICES</span>
       <div id="devices-out" class="mono-out muted">Load status to inspect devices.</div>
+      <div id="devices-list"></div>
+    </section>
+
+    <section class="card">
+      <span class="label">BACKUPS &amp; EXPORT</span>
+      <div class="row">
+        <button id="btn-backup-create" class="btn btn-crimson" type="button">CREATE BACKUP</button>
+        <button id="btn-export" class="btn" type="button">EXPORT JSON</button>
+      </div>
+      <div id="backups-list" class="muted">Load status to inspect backups.</div>
+    </section>
+
+    <section class="card">
+      <span class="label">APPROVALS &amp; PLUGINS</span>
+      <div id="approvals-out" class="mono-out muted">No approvals loaded.</div>
+      <div id="plugins-list" class="muted"></div>
+    </section>
+
+    <section class="card span-2">
+      <span class="label">SERVICE RADAR PROBES (http://, https://, tcp://)</span>
+      <div class="row">
+        <input id="probe-name" class="input" style="flex:1;min-width:140px;margin-bottom:0;" type="text" placeholder="Probe name (e.g. Local DNS)" />
+        <input id="probe-target" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="text" placeholder="tcp://127.0.0.1:53 or http://..." />
+        <button id="btn-probe-add" class="btn btn-crimson" type="button">ADD PROBE</button>
+        <button id="btn-probe-save" class="btn" type="button">SAVE DECK PROBES</button>
+      </div>
+      <div id="probes-list" class="muted" style="margin-top:10px;">Load status to inspect Service Radar probes.</div>
+      <div id="probes-status" class="mono-out muted hidden"></div>
     </section>
   </div>
 
   <script>
+    var ALL_SCOPES = ["hud:view","telemetry:read","macros:exec","audio:write","input:pointer","input:keyboard","mirror:view","terminal:pty","ops:admin"];
     var publicOrigin = "";
     var activeDisplayUrl = "";
+    var activeDeck = null;
 
     function sec() { return document.getElementById("sec").value.trim(); }
     function hdrs() { return { "Content-Type": "application/json", "X-Cyberdeck-Launch-Secret": sec() }; }
+    function el(tag, cls, txt) {
+      var n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (txt !== undefined) n.textContent = txt;
+      return n;
+    }
 
     async function api(method, path, body) {
       var res = await fetch(path, { method: method, headers: hdrs(), body: body ? JSON.stringify(body) : undefined });
@@ -98,19 +145,248 @@ const adminConsoleHTML = `<!doctype html>
       return txt ? JSON.parse(txt) : null;
     }
 
+    function renderPending(list) {
+      var box = document.getElementById("pending-out");
+      box.textContent = "";
+      if (!list || !list.length) {
+        box.textContent = "No pending pairing requests.";
+        return;
+      }
+      list.forEach(function (req) {
+        var card = el("div", "item-box");
+        card.appendChild(el("div", "item-title", (req.deviceName || req.id) + " (" + (req.deviceType || "client") + ")"));
+        var chkRow = el("div", "chk-row");
+        var ownerLbl = el("label", "chk");
+        var ownerChk = document.createElement("input");
+        ownerChk.type = "checkbox";
+        ownerLbl.appendChild(ownerChk);
+        ownerLbl.appendChild(document.createTextNode("OWNER"));
+        chkRow.appendChild(ownerLbl);
+        var scopeChks = {};
+        var requested = req.requestedScopes || ["hud:view", "telemetry:read"];
+        ALL_SCOPES.forEach(function (sc) {
+          var l = el("label", "chk");
+          var c = document.createElement("input");
+          c.type = "checkbox";
+          c.checked = requested.indexOf(sc) >= 0 && (sc === "hud:view" || sc === "telemetry:read");
+          scopeChks[sc] = c;
+          l.appendChild(c);
+          l.appendChild(document.createTextNode(sc));
+          chkRow.appendChild(l);
+        });
+        card.appendChild(chkRow);
+        var row = el("div", "row");
+        var btnOk = el("button", "btn btn-crimson", "APPROVE");
+        btnOk.type = "button";
+        btnOk.onclick = async function () {
+          var scopes = ALL_SCOPES.filter(function (sc) { return scopeChks[sc].checked; });
+          await api("POST", "/admin/v1/pairing/approve", { requestId: req.id, owner: ownerChk.checked, scopes: scopes });
+          await refreshAll();
+        };
+        var btnNo = el("button", "btn", "DENY");
+        btnNo.type = "button";
+        btnNo.onclick = async function () {
+          await api("POST", "/admin/v1/pairing/deny", { requestId: req.id });
+          await refreshAll();
+        };
+        row.appendChild(btnOk);
+        row.appendChild(btnNo);
+        card.appendChild(row);
+        box.appendChild(card);
+      });
+    }
+
+    function renderDevices(list) {
+      document.getElementById("devices-out").textContent = JSON.stringify(list || [], null, 2);
+      var box = document.getElementById("devices-list");
+      box.textContent = "";
+      (list || []).forEach(function (d) {
+        var card = el("div", "item-box");
+        card.appendChild(el("div", "item-title", (d.name || d.id) + (d.owner ? " [OWNER]" : " [GUEST]")));
+        var chkRow = el("div", "chk-row");
+        var scopeChks = {};
+        var active = d.scopes || [];
+        ALL_SCOPES.forEach(function (sc) {
+          var l = el("label", "chk");
+          var c = document.createElement("input");
+          c.type = "checkbox";
+          c.checked = active.indexOf(sc) >= 0;
+          scopeChks[sc] = c;
+          l.appendChild(c);
+          l.appendChild(document.createTextNode(sc));
+          chkRow.appendChild(l);
+        });
+        card.appendChild(chkRow);
+        var row = el("div", "row");
+        var btnSave = el("button", "btn", "SAVE SCOPES");
+        btnSave.type = "button";
+        btnSave.onclick = async function () {
+          var scopes = ALL_SCOPES.filter(function (sc) { return scopeChks[sc].checked; });
+          await api("POST", "/admin/v1/devices/" + encodeURIComponent(d.id) + "/scopes", { scopes: scopes });
+          await refreshAll();
+        };
+        var btnRev = el("button", "btn btn-crimson", "REVOKE");
+        btnRev.type = "button";
+        btnRev.onclick = async function () {
+          await api("DELETE", "/admin/v1/devices/" + encodeURIComponent(d.id));
+          await refreshAll();
+        };
+        row.appendChild(btnSave);
+        row.appendChild(btnRev);
+        card.appendChild(row);
+        box.appendChild(card);
+      });
+    }
+
+    function renderBackups(list) {
+      var box = document.getElementById("backups-list");
+      box.textContent = "";
+      if (!list || !list.length) {
+        box.textContent = "No rolling backups yet.";
+        return;
+      }
+      list.forEach(function (b) {
+        var name = typeof b === "string" ? b : (b.name || "");
+        var card = el("div", "item-box row");
+        card.style.justifyContent = "space-between";
+        card.appendChild(el("span", "muted", name));
+        var btn = el("button", "btn", "RESTORE");
+        btn.type = "button";
+        btn.onclick = async function () {
+          await api("POST", "/admin/v1/backups/restore", { name: name });
+          await refreshAll();
+        };
+        card.appendChild(btn);
+        box.appendChild(card);
+      });
+    }
+
+    function renderPlugins(data) {
+      var box = document.getElementById("plugins-list");
+      box.textContent = "";
+      var plugins = (data && data.plugins) ? data.plugins : [];
+      if (!plugins.length) {
+        box.appendChild(el("div", "muted", data && data.safeMode ? "Safe mode enabled (0 plugins)." : "No plugins installed."));
+        return;
+      }
+      plugins.forEach(function (p) {
+        var card = el("div", "item-box row");
+        card.style.justifyContent = "space-between";
+        card.appendChild(el("span", "item-title", (p.name || p.id) + (p.enabled ? " [ON]" : " [OFF]")));
+        var btn = el("button", "btn", p.enabled ? "DISABLE" : "ENABLE");
+        btn.type = "button";
+        btn.onclick = async function () {
+          var act = p.enabled ? "disable" : "enable";
+          await api("POST", "/admin/v1/plugins/" + encodeURIComponent(p.id) + "/" + act);
+          await refreshAll();
+        };
+        card.appendChild(btn);
+        box.appendChild(card);
+      });
+    }
+
+    function renderProbes() {
+      var box = document.getElementById("probes-list");
+      box.textContent = "";
+      var probes = (activeDeck && activeDeck.serviceProbes) ? activeDeck.serviceProbes : [];
+      if (!probes.length) {
+        box.textContent = "No custom probes configured (default tcp://127.0.0.1:53 active).";
+        return;
+      }
+      probes.forEach(function (p, idx) {
+        var card = el("div", "item-box row");
+        card.style.justifyContent = "space-between";
+        card.appendChild(el("span", "muted", p.name + "  ->  " + p.target));
+        var btn = el("button", "btn", "REMOVE");
+        btn.type = "button";
+        btn.onclick = function () {
+          activeDeck.serviceProbes.splice(idx, 1);
+          renderProbes();
+        };
+        card.appendChild(btn);
+        box.appendChild(card);
+      });
+    }
+
+    async function refreshAll() {
+      var st = await api("GET", "/admin/v1/status");
+      var scheme = st.legacyHttpEnabled ? "http://" : "https://";
+      var port = (st.publicAddr || ":9443").split(":").pop();
+      publicOrigin = scheme + (st.advertisedHosts && st.advertisedHosts[0] ? st.advertisedHosts[0] : "127.0.0.1:" + port);
+      document.getElementById("status-out").textContent =
+        "Host: " + st.hostId.slice(0, 12) + " | FP: " + st.certFp.slice(0, 16) +
+        " | Devices: " + st.deviceCount + " | Public: " + publicOrigin;
+      var devs = await api("GET", "/admin/v1/devices");
+      renderDevices(devs.devices || []);
+      var pend = await api("GET", "/admin/v1/pairing/pending");
+      renderPending(pend.pending || []);
+      var bkp = await api("GET", "/admin/v1/backups");
+      renderBackups(bkp.backups || []);
+      var apr = await api("GET", "/admin/v1/approvals");
+      document.getElementById("approvals-out").textContent = JSON.stringify(apr.approvals || [], null, 2);
+      var plg = await api("GET", "/admin/v1/plugins");
+      renderPlugins(plg);
+      activeDeck = await api("GET", "/admin/v1/deck");
+      renderProbes();
+    }
+
     document.getElementById("btn-refresh").onclick = async function () {
       try {
-        var st = await api("GET", "/admin/v1/status");
-        var scheme = st.legacyHttpEnabled ? "http://" : "https://";
-        var port = (st.publicAddr || ":9443").split(":").pop();
-        publicOrigin = scheme + (st.advertisedHosts && st.advertisedHosts[0] ? st.advertisedHosts[0] : "127.0.0.1:" + port);
-        document.getElementById("status-out").textContent =
-          "Host: " + st.hostId.slice(0, 12) + " | FP: " + st.certFp.slice(0, 16) +
-          " | Devices: " + st.deviceCount + " | Public: " + publicOrigin;
-        var devs = await api("GET", "/admin/v1/devices");
-        document.getElementById("devices-out").textContent = JSON.stringify(devs.devices || [], null, 2);
+        await refreshAll();
       } catch (e) {
         document.getElementById("status-out").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-backup-create").onclick = async function () {
+      try {
+        await api("POST", "/admin/v1/backups/create");
+        await refreshAll();
+      } catch (e) {
+        document.getElementById("status-out").textContent = "Backup error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-export").onclick = async function () {
+      try {
+        var res = await fetch("/admin/v1/export", { method: "GET", headers: { "X-Cyberdeck-Launch-Secret": sec() } });
+        if (!res.ok) throw new Error(res.status + " export failed");
+        var blob = await res.blob();
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "cyberdeck-backup.json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      } catch (e) {
+        document.getElementById("status-out").textContent = "Export error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-probe-add").onclick = function () {
+      if (!activeDeck) return;
+      var name = document.getElementById("probe-name").value.trim();
+      var target = document.getElementById("probe-target").value.trim();
+      if (!name || !target) return;
+      if (!activeDeck.serviceProbes) activeDeck.serviceProbes = [];
+      activeDeck.serviceProbes.push({ name: name, target: target });
+      document.getElementById("probe-name").value = "";
+      document.getElementById("probe-target").value = "";
+      renderProbes();
+    };
+
+    document.getElementById("btn-probe-save").onclick = async function () {
+      var ps = document.getElementById("probes-status");
+      ps.classList.remove("hidden");
+      try {
+        if (!activeDeck) throw new Error("Load status first");
+        activeDeck = await api("POST", "/admin/v1/deck", activeDeck);
+        renderProbes();
+        ps.textContent = "Saved " + ((activeDeck.serviceProbes || []).length) + " probe(s).";
+      } catch (e) {
+        ps.textContent = "Error: " + e.message;
       }
     };
 

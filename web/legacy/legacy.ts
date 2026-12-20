@@ -18,12 +18,21 @@ var lastTelemetry: any = { cpuPercent: 0, memPercent: 0, diskPercent: 0, gpuPerc
 var lastAgentProgress = 0;
 var lastAgentState = "idle";
 var armToken = "";
-var pendingId = "";
+var approvalQueue: any[] = [];
+var notifyTimer: any = null;
 var streaming = false;
+var mirrorFlipH = false;
 var muted = false;
 
 function byId(id: string): any {
   return document.getElementById(id);
+}
+
+function vibrateTap(): void {
+  try {
+    var nav: any = (window as any).CyberdeckNative;
+    if (nav && typeof nav.vibrate === "function") nav.vibrate(15);
+  } catch (_e) {}
 }
 
 function palette(): any {
@@ -57,6 +66,100 @@ function setStoredToken(tok: string): void {
   } catch (_e) {}
 }
 
+function showNotify(title: string, msg: string, level: string): void {
+  var el = byId("l-notify");
+  if (!el) return;
+  var prefix = level ? "[" + level.toUpperCase() + "] " : "";
+  el.textContent = prefix + (title ? title + ": " : "") + msg;
+  el.className = "l-notify";
+  if (notifyTimer) window.clearTimeout(notifyTimer);
+  notifyTimer = window.setTimeout(function () {
+    el.className = "l-notify hidden";
+  }, 5000);
+}
+
+function fmtRate(bps: number): string {
+  var n = Number(bps) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + "M";
+  return Math.round(n / 1024) + "K";
+}
+
+function upsertApproval(item: any): void {
+  if (!item || !item.id) return;
+  for (var i = 0; i < approvalQueue.length; i++) {
+    if (approvalQueue[i].id === item.id) {
+      approvalQueue[i] = item;
+      renderApprovals();
+      return;
+    }
+  }
+  approvalQueue.push(item);
+  renderApprovals();
+}
+
+function removeApproval(id: string): void {
+  var next: any[] = [];
+  for (var i = 0; i < approvalQueue.length; i++) {
+    if (approvalQueue[i].id !== id) next.push(approvalQueue[i]);
+  }
+  approvalQueue = next;
+  renderApprovals();
+}
+
+function renderApprovals(): void {
+  var wrap = byId("l-approval");
+  var listEl = byId("l-approval-list");
+  if (!wrap || !listEl) return;
+  listEl.innerHTML = "";
+  if (!approvalQueue.length) {
+    wrap.className = "l-banner hidden";
+    return;
+  }
+  wrap.className = "l-banner";
+  var nowMs = new Date().getTime();
+  for (var i = 0; i < approvalQueue.length; i++) {
+    (function (apr: any) {
+      var row = document.createElement("div");
+      row.className = "l-apr-item";
+      var badge = document.createElement("span");
+      badge.className = "l-badge";
+      var expMs = apr.expiresAt ? Date.parse(apr.expiresAt) : 0;
+      var rem = expMs ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0;
+      badge.textContent = rem > 0 ? "APPROVAL " + rem + "S" : "APPROVAL";
+      row.appendChild(badge);
+      var txt = document.createElement("span");
+      txt.textContent = String(apr.title || "Approval") + " ";
+      row.appendChild(txt);
+      var reasonInp = document.createElement("input");
+      reasonInp.type = "text";
+      reasonInp.className = "l-apr-reason";
+      reasonInp.placeholder = "reason (optional)";
+      row.appendChild(reasonInp);
+      var yesBtn = document.createElement("button");
+      yesBtn.type = "button";
+      yesBtn.className = "l-btn l-btn-accent";
+      yesBtn.textContent = "APPROVE";
+      yesBtn.onclick = function () {
+        vibrateTap();
+        client.sendCommand("approval.respond", apr.id, { approved: true, reason: reasonInp.value || "" });
+        removeApproval(apr.id);
+      };
+      var noBtn = document.createElement("button");
+      noBtn.type = "button";
+      noBtn.className = "l-btn";
+      noBtn.textContent = "DENY";
+      noBtn.onclick = function () {
+        vibrateTap();
+        client.sendCommand("approval.respond", apr.id, { approved: false, reason: reasonInp.value || "" });
+        removeApproval(apr.id);
+      };
+      row.appendChild(yesBtn);
+      row.appendChild(noBtn);
+      listEl.appendChild(row);
+    })(approvalQueue[i]);
+  }
+}
+
 var client = new CyberdeckClient({
   token: getStoredToken(),
   onEnvelope: function (env) {
@@ -65,13 +168,14 @@ var client = new CyberdeckClient({
       updateTelemetry(env.payload);
     } else if (env.type === "agent.status" && env.payload) {
       updateAgent(env.payload);
+    } else if (env.type === "agent.cleared") {
+      updateAgent({ state: "idle", progress: 0, message: "Cleared", steps: [] });
+    } else if (env.type === "notify" && env.payload) {
+      showNotify(String(env.payload.title || ""), String(env.payload.message || ""), String(env.payload.level || "info"));
     } else if (env.type === "approval.request" && env.payload) {
-      pendingId = String(env.payload.id || "");
-      byId("l-apr-title").textContent = String(env.payload.title || "Approval");
-      byId("l-approval").className = "l-banner";
-    } else if (env.type === "approval.resolved") {
-      pendingId = "";
-      byId("l-approval").className = "l-banner hidden";
+      upsertApproval(env.payload);
+    } else if (env.type === "approval.resolved" && env.payload) {
+      removeApproval(String(env.payload.id || ""));
     }
   },
   onTransport: function (kind) {
@@ -113,11 +217,64 @@ function updateAgent(at: any): void {
   lastAgentProgress = Math.max(0, Math.min(100, Number(at.progress) || 0));
   var isHot = lastAgentState === "blocked" || lastAgentState === "error";
   var isActive = isHot || lastAgentState === "running";
-  byId("l-agent-txt").textContent = lastAgentState.toUpperCase();
+  byId("l-agent-txt").textContent = (at.agentName ? String(at.agentName).toUpperCase() + " // " : "") + lastAgentState.toUpperCase();
   byId("l-agent-msg").textContent = String(at.message || "");
+  var metaParts: string[] = [];
+  if (at.model) metaParts.push(String(at.model));
+  if (at.branch) metaParts.push(String(at.branch));
+  byId("l-agent-meta").textContent = metaParts.join(" / ");
+  var tokParts: string[] = [];
+  if (at.currentTool) tokParts.push("TOOL: " + String(at.currentTool));
+  if (at.tokensUsed || at.tokenLimit) tokParts.push("TOK: " + (Number(at.tokensUsed) || 0) + (at.tokenLimit ? "/" + Number(at.tokenLimit) : ""));
+  if (at.costUsd) tokParts.push("$" + Number(at.costUsd).toFixed(3));
+  byId("l-agent-tokens").textContent = tokParts.join(" | ");
+  var stepsEl = byId("l-agent-steps");
+  if (stepsEl) {
+    stepsEl.innerHTML = "";
+    var steps = at.steps || [];
+    for (var i = 0; i < steps.length; i++) {
+      var sr = document.createElement("div");
+      sr.className = "l-step-row";
+      sr.textContent = "[" + String(steps[i].status || "done").toUpperCase() + "] " + String(steps[i].label || "");
+      stepsEl.appendChild(sr);
+    }
+  }
   byId("l-agent-dot").className = isActive ? "l-dot" : "l-dot l-dot-off";
   var p = palette();
   drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
+}
+
+function renderSensorsAndProcs(): void {
+  var t = lastTelemetry;
+  var sens = byId("l-sensors");
+  if (sens) {
+    sens.textContent =
+      "CPU " + Math.round(Number(t.cpuTempC) || 0) + "C | GPU " + Math.round(Number(t.gpuTempC) || 0) +
+      "C | FAN " + (Number(t.fanRpm) || 0) + " RPM | RX " + fmtRate(t.netRxBps) + " | TX " + fmtRate(t.netTxBps);
+  }
+  var procsEl = byId("l-procs");
+  if (procsEl) {
+    procsEl.innerHTML = "";
+    var list = t.topProcs || [];
+    if (!list.length) {
+      procsEl.textContent = "No process samples.";
+      return;
+    }
+    var maxN = list.length < 5 ? list.length : 5;
+    for (var i = 0; i < maxN; i++) {
+      var row = document.createElement("div");
+      row.className = "l-proc-row";
+      var nm = document.createElement("span");
+      nm.className = "l-proc-name";
+      nm.textContent = String(list[i].name || list[i].pid || "proc");
+      var val = document.createElement("span");
+      val.className = "l-proc-val";
+      val.textContent = (Number(list[i].cpuPct) || 0).toFixed(1) + "% / " + Math.round(Number(list[i].memMb) || 0) + "MB";
+      row.appendChild(nm);
+      row.appendChild(val);
+      procsEl.appendChild(row);
+    }
+  }
 }
 
 function renderRingsAndSpark(): void {
@@ -137,6 +294,7 @@ function renderRingsAndSpark(): void {
 
   var isHot = lastAgentState === "blocked" || lastAgentState === "error";
   drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
+  renderSensorsAndProcs();
 }
 
 function updateTelemetry(t: any): void {
@@ -153,6 +311,17 @@ function updateClock(): void {
   var colon = theme === "eink" ? p.fg : (now.getSeconds() % 2 === 0 ? p.accent : p.fg);
   drawDotClock(byId("l-clock"), formatTime(now, false), p.fg, "transparent", { shape: p.shape, colonColor: colon });
   byId("l-date").textContent = formatShortDate(now);
+  if (approvalQueue.length) renderApprovals();
+}
+
+function applyMirrorURL(): void {
+  if (!streaming) return;
+  var w = byId("l-mirror-w") ? byId("l-mirror-w").value : "640";
+  var fps = byId("l-mirror-fps") ? byId("l-mirror-fps").value : "2";
+  var q = client.authQuery();
+  byId("l-mirror-idle").className = "hidden";
+  byId("l-mirror").className = mirrorFlipH ? "l-mirror l-mirror-flip" : "l-mirror";
+  byId("l-mirror").src = "/api/v1/mirror/stream" + q + (q ? "&" : "?") + "w=" + encodeURIComponent(w) + "&fps=" + encodeURIComponent(fps);
 }
 
 function start(): void {
@@ -168,6 +337,7 @@ function start(): void {
     }
   } catch (_e) {}
   byId("l-theme-btn").onclick = function () {
+    vibrateTap();
     themeIdx = (themeIdx + 1) % themeList.length;
     var cls = "theme-" + themeList[themeIdx];
     try { window.localStorage.setItem(THEME_KEY, themeList[themeIdx]); } catch (_e) {}
@@ -182,6 +352,7 @@ function start(): void {
     window.location.href = "/app/";
   };
   byId("l-arm-btn").onclick = function () {
+    vibrateTap();
     if (armToken) {
       client.requestJSON("POST", "/api/v1/interlock/lock", {}, function () {
         armToken = "";
@@ -198,23 +369,53 @@ function start(): void {
       }
     });
   };
-  byId("l-apr-yes").onclick = function () {
-    if (pendingId) client.sendCommand("approval.respond", pendingId, { approved: true });
-    byId("l-approval").className = "l-banner hidden";
-  };
-  byId("l-apr-no").onclick = function () {
-    if (pendingId) client.sendCommand("approval.respond", pendingId, { approved: false });
-    byId("l-approval").className = "l-banner hidden";
-  };
-  byId("l-prev").onclick = function () { client.sendCommand("media.cmd", "Previous", {}); };
-  byId("l-play").onclick = function () { client.sendCommand("media.cmd", "PlayPause", {}); };
-  byId("l-next").onclick = function () { client.sendCommand("media.cmd", "Next", {}); };
+  byId("l-prev").onclick = function () { vibrateTap(); client.sendCommand("media.cmd", "Previous", {}); };
+  byId("l-play").onclick = function () { vibrateTap(); client.sendCommand("media.cmd", "PlayPause", {}); };
+  byId("l-next").onclick = function () { vibrateTap(); client.sendCommand("media.cmd", "Next", {}); };
   byId("l-mute").onclick = function () {
+    vibrateTap();
     muted = !muted;
     client.sendCommand("audio.set", "master", { muted: muted });
     byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
     byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
   };
+
+  // Remote pointer, scroll, hotkeys & clipboard sync.
+  byId("l-click-l").onclick = function () { vibrateTap(); client.sendCommand("input.pointer", "", { kind: "click", button: "left" }); };
+  byId("l-click-m").onclick = function () { vibrateTap(); client.sendCommand("input.pointer", "", { kind: "click", button: "middle" }); };
+  byId("l-click-r").onclick = function () { vibrateTap(); client.sendCommand("input.pointer", "", { kind: "click", button: "right" }); };
+  byId("l-scr-up").onclick = function () { vibrateTap(); client.sendCommand("input.pointer", "", { kind: "scroll", dy: 3 }); };
+  byId("l-scr-dn").onclick = function () { vibrateTap(); client.sendCommand("input.pointer", "", { kind: "scroll", dy: -3 }); };
+  byId("l-key-esc").onclick = function () { vibrateTap(); client.sendCommand("input.keyboard", "", { kind: "key", key: "Escape" }); };
+  byId("l-key-tab").onclick = function () { vibrateTap(); client.sendCommand("input.keyboard", "", { kind: "key", key: "Tab" }); };
+  byId("l-key-ret").onclick = function () { vibrateTap(); client.sendCommand("input.keyboard", "", { kind: "key", key: "Return" }); };
+  byId("l-kbd-send").onclick = function () {
+    vibrateTap();
+    var text = byId("l-kbd-input").value || "";
+    if (!text) return;
+    client.sendCommand("input.keyboard", "", { kind: "text", text: text }, function (err) {
+      if (err) showNotify("INPUT", err.message, "alert");
+      else showNotify("INPUT", "Text sent", "ok");
+    });
+  };
+  byId("l-clip-pull").onclick = function () {
+    vibrateTap();
+    client.sendCommand("clipboard.read", "", {}, function (err, d) {
+      if (err) { showNotify("CLIPBOARD", err.message, "alert"); return; }
+      byId("l-kbd-input").value = (d && d.text) ? String(d.text) : "";
+      showNotify("CLIPBOARD", d && d.truncated ? "Pulled (truncated)" : "Pulled", "ok");
+    });
+  };
+  byId("l-clip-push").onclick = function () {
+    vibrateTap();
+    var text = byId("l-kbd-input").value || "";
+    if (!text) return;
+    client.sendCommand("clipboard.write", "", { text: text }, function (err) {
+      if (err) showNotify("CLIPBOARD", err.message, "alert");
+      else showNotify("CLIPBOARD", "Pushed", "ok");
+    });
+  };
+
   byId("l-mirror").onerror = function () {
     if (!streaming) return;
     streaming = false;
@@ -225,13 +426,19 @@ function start(): void {
     byId("l-mirror-btn").textContent = "START STREAM";
     byId("l-mirror-btn").className = "l-btn";
   };
+  byId("l-mirror-flip").onclick = function () {
+    vibrateTap();
+    mirrorFlipH = !mirrorFlipH;
+    byId("l-mirror-flip").className = mirrorFlipH ? "l-btn l-btn-accent" : "l-btn";
+    if (streaming) byId("l-mirror").className = mirrorFlipH ? "l-mirror l-mirror-flip" : "l-mirror";
+  };
+  byId("l-mirror-w").onchange = applyMirrorURL;
+  byId("l-mirror-fps").onchange = applyMirrorURL;
   byId("l-mirror-btn").onclick = function () {
+    vibrateTap();
     streaming = !streaming;
     if (streaming) {
-      var q = client.authQuery();
-      byId("l-mirror-idle").className = "hidden";
-      byId("l-mirror").className = "l-mirror";
-      byId("l-mirror").src = "/api/v1/mirror/stream" + q + (q ? "&" : "?") + "w=640&fps=2";
+      applyMirrorURL();
       byId("l-mirror-btn").textContent = "STOP STREAM";
       byId("l-mirror-btn").className = "l-btn l-btn-accent";
     } else {
@@ -244,6 +451,7 @@ function start(): void {
     }
   };
   byId("l-pair-btn").onclick = function () {
+    vibrateTap();
     var pin = (byId("l-pin").value || "").replace(/^\s+|\s+$/g, "");
     var pairToken = (byId("l-token").value || "").replace(/^\s+|\s+$/g, "");
     if (!pin && !pairToken) {
@@ -299,8 +507,15 @@ function bootSession(): void {
       if (!tErr && t) updateTelemetry(t);
     });
     client.sendCommand("state.sync", "", {}, function (sErr, s) {
-      if (!sErr && s && s.agentTiles && s.agentTiles["agent-1"]) {
-        updateAgent(s.agentTiles["agent-1"]);
+      if (!sErr && s) {
+        if (s.agentTiles && s.agentTiles["agent-1"]) updateAgent(s.agentTiles["agent-1"]);
+        if (s.approvals && s.approvals.length) {
+          approvalQueue = [];
+          for (var i = 0; i < s.approvals.length; i++) {
+            if (s.approvals[i].status === "pending") approvalQueue.push(s.approvals[i]);
+          }
+          renderApprovals();
+        }
       }
     });
     client.sendCommand("media.state", "", {}, function (mErr, m) {
