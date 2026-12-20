@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 func TestRenderEInkPNGConstraints(t *testing.T) {

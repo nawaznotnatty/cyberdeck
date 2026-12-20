@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 // EInkOptions configures pure-Go paletted PNG dashboard rendering (<= 16 colors, <= 90 KB).

@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/jfreymuth/pulse/proto"
 )
 

@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 // Envelope is the canonical wire message across WebSocket, SSE, and XHR polling.

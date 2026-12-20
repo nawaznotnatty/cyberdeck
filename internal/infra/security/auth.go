@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 const (

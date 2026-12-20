@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // ServePTYWS bridges an authenticated & ARMED coder/websocket session to a host PTYSession,

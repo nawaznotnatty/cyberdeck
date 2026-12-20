@@ -11,7 +11,7 @@ import (
 	"os/exec"
 	"sync"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/godbus/dbus/v5"
 )
 

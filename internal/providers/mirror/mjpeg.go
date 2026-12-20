@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // StreamMJPEG serves an adaptive multipart/x-mixed-replace MJPEG stream over HTTP for modern and legacy browsers.

@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider controls macOS Music/Spotify via osascript (zero CGO).

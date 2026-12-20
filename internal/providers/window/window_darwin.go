@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider queries macOS frontmost app via osascript / NSWorkspace semantics (zero CGO).

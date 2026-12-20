@@ -1,4 +1,4 @@
-module github.com/cyberdeck-app/cyberdeck
+module github.com/nawaznotnatty/cyberdeck
 
 go 1.27.0
 

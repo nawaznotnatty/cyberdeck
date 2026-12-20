@@ -5,7 +5,7 @@ package telemetry
 import (
 	"context"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 func (p *Provider) enrichOS(ctx context.Context, out *providers.TelemetryData) {

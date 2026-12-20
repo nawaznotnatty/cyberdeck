@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 // ErrPairingRateLimited is returned when too many failed pairing attempts occur in a window.

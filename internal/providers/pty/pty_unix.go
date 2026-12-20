@@ -9,7 +9,7 @@ import (
 	"syscall"
 
 	creackpty "github.com/creack/pty"
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider spawns POSIX pseudo-terminals via /dev/ptmx (github.com/creack/pty, zero CGO).

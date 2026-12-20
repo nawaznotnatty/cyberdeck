@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 const MaxDropFileBytes = 50 << 20 // 50 MB hard cap per LAN file drop

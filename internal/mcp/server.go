@@ -7,9 +7,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/app"
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
-	"github.com/cyberdeck-app/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/app"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 )
 
 type rpcRequest struct {

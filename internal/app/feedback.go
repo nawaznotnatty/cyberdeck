@@ -3,7 +3,7 @@ package app
 import (
 	"sync"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 // FeedbackResult is the cached non-blocking visual evaluation output for a widget feedback.

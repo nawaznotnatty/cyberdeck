@@ -6,7 +6,7 @@ import (
 	"context"
 	"os/exec"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider captures macOS frames via screencapture (requires Screen Recording permission).

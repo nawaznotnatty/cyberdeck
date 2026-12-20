@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider reports macOS Accessibility requirement for CGEvent input injection (zero CGO).

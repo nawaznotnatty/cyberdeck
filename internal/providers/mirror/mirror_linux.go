@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider captures Linux desktop frames via grim (Wayland), import/ffmpeg (X11), with clean headless reporting.

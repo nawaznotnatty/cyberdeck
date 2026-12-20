@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider provides Windows display mirroring (DXGI Desktop Duplication / GDI fallback + passive SudoVDA detection).

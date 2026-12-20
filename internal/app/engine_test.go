@@ -5,10 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
-	"github.com/cyberdeck-app/cyberdeck/internal/infra/store"
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
-	"github.com/cyberdeck-app/cyberdeck/internal/transport"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/transport"
 )
 
 func TestExpressionEngineAndCycleProtection(t *testing.T) {

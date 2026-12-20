@@ -6,7 +6,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider falls back to headless operation on macOS to avoid the CGO_ENABLED=0 linker

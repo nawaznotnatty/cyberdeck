@@ -7,7 +7,7 @@ import (
 	"syscall"
 
 	"github.com/charmbracelet/x/conpty"
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider spawns Windows ConPTY pseudo-terminals via pure-Go github.com/charmbracelet/x/conpty.

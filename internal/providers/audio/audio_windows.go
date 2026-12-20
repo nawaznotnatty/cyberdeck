@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"unsafe"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	ole "github.com/go-ole/go-ole"
 	"github.com/moutend/go-wca/pkg/wca"
 )

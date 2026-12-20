@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
-	"github.com/cyberdeck-app/cyberdeck/internal/infra/security"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 )
 
 // ExportBundle is the portable JSON format used for backups and export/import.

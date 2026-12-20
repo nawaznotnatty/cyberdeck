@@ -6,7 +6,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/cyberdeck-app/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/gogpu/systray"
 )
 

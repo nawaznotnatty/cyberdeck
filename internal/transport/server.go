@@ -21,10 +21,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/cyberdeck-app/cyberdeck/internal/domain"
-	"github.com/cyberdeck-app/cyberdeck/internal/infra/discovery"
-	"github.com/cyberdeck-app/cyberdeck/internal/infra/security"
-	"github.com/cyberdeck-app/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/discovery"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 )
 
 // IdleReadDeadline computes the mandatory WebSocket keepalive idle read deadline:
