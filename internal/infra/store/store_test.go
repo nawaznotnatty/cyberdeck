@@ -56,7 +56,7 @@ func TestAtomicStoreAndBackups(t *testing.T) {
 		t.Fatalf("state corrupted after failed save: got %q", got)
 	}
 
-	// Create 3 backups with maxBackups=2 and verify pruning.
+	// Create 3 backups with maxBackups=2 and verify pruning (zero sleeps needed).
 	var last string
 	for i := 0; i < 3; i++ {
 		info, err := st.CreateBackup()
@@ -64,7 +64,6 @@ func TestAtomicStoreAndBackups(t *testing.T) {
 			t.Fatalf("CreateBackup #%d: %v", i, err)
 		}
 		last = info.Name
-		time.Sleep(2 * time.Millisecond)
 	}
 	list, err := st.ListBackups()
 	if err != nil {
@@ -74,9 +73,24 @@ func TestAtomicStoreAndBackups(t *testing.T) {
 		t.Fatalf("expected 2 pruned backups, got %d", len(list))
 	}
 
-	// Path traversal restore must fail.
+	// Path traversal and symlink escape restore must fail.
 	if err := st.RestoreBackup("../deck.json"); err == nil {
 		t.Fatal("expected path traversal restore to fail")
+	}
+	outside := filepath.Join(t.TempDir(), "evil.json")
+	_ = os.WriteFile(outside, []byte("{}"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(dir, "backups", "sym.json"))
+	if err := st.RestoreBackup("sym.json"); err == nil {
+		t.Fatal("expected symlink backup restore to fail")
+	}
+
+	// Atomic Import must reject invalid device scopes without mutating current deck.
+	badBundle := []byte(`{"version":1,"deck":{"name":"Hijacked","columns":6,"rows":4,"pages":[{"id":"p1","title":"P","widgets":[]}]},"devices":[{"id":"d1","scopes":["bad:scope"]}]}`)
+	if err := st.Import(badBundle); err == nil {
+		t.Fatal("expected Import with invalid device scope to fail")
+	}
+	if got := st.GetDeck().Name; got != "Renamed Deck" {
+		t.Fatalf("Import partially mutated deck to %q", got)
 	}
 
 	// Mutate then restore.

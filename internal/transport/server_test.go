@@ -59,13 +59,15 @@ func startTestServer(t *testing.T) (*Server, *security.LaunchSecret, func()) {
 		_ = srv.Start(ctx)
 	}()
 
-	// Wait until both listeners report addresses.
+	// Wait until both listeners report bound ephemeral addresses.
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if srv.AdminAddr() != "" && srv.PublicAddr() != "" {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-poll.C
 	}
 	if srv.AdminAddr() == "" || srv.PublicAddr() == "" {
 		cancel()
@@ -387,5 +389,35 @@ func TestAdminRefusesNonLoopbackBind(t *testing.T) {
 	srv := NewServer(Config{AdminAddr: "0.0.0.0:0", PublicAddr: "127.0.0.1:0"}, st, ms, esc, id, sec, signer, NewHub(8))
 	if err := srv.Start(context.Background()); err == nil {
 		t.Fatal("expected non-loopback admin bind to be rejected")
+	}
+}
+
+func TestLegacyUserAgentAndHubPollScopeFilter(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		ua   string
+		want bool
+	}{
+		{"Mozilla/5.0 (Linux; Android 4.4.2; Nexus 7 Build/KOT49H) AppleWebKit/537.36 Chrome/30.0.0.0 Safari/537.36", true},
+		{"Mozilla/5.0 (iPad; CPU OS 9_3_5 like Mac OS X) AppleWebKit/601.1.46 Mobile/13G36 Safari/601.1", true},
+		{"Mozilla/5.0 (iPad; CPU OS 12_5_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1", true},
+		{"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", false},
+		{"Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) Gecko/20100101 Firefox/132.0", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := IsLegacyUserAgent(tc.ua); got != tc.want {
+			t.Errorf("IsLegacyUserAgent(%q) = %v, want %v", tc.ua, got, tc.want)
+		}
+	}
+
+	hub := NewHub(16)
+	hub.Publish(Envelope{Type: "custom.secret", Payload: "ops-only"}, domain.ScopeOpsAdmin)
+	hub.Publish(Envelope{Type: "telemetry.snapshot", Payload: "cpu"}, domain.ScopeTelemetryRead)
+	hub.Publish(Envelope{Type: "agent.status", Payload: "ok"}, domain.ScopeHUDView)
+
+	_, hudOnly := hub.PollSince(context.Background(), 0, []domain.Scope{domain.ScopeHUDView}, 0)
+	if len(hudOnly) != 1 || hudOnly[0].Type != "agent.status" {
+		t.Fatalf("PollSince scope filter leaked events to hud:view client: %+v", hudOnly)
 	}
 }

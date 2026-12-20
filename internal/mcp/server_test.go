@@ -103,6 +103,8 @@ func TestMCPToolsAndApprovalTimeout(t *testing.T) {
 			"params":  map[string]any{"name": "cyberdeck_request_approval", "arguments": map[string]any{"title": "Run tests?", "timeoutSec": 3}},
 		})
 	}()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		found := false
@@ -115,7 +117,7 @@ func TestMCPToolsAndApprovalTimeout(t *testing.T) {
 		if found {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		<-ticker.C
 	}
 	res := <-done
 	if !strings.Contains(string(mustJSON(res.Result)), `"approved":true`) {

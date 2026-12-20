@@ -379,8 +379,15 @@ func (s *Store) CreateBackup() (BackupInfo, error) {
 	if err != nil {
 		return BackupInfo{}, err
 	}
-	name := fmt.Sprintf("backup-%s.json", time.Now().UTC().Format("20060102T150405.000Z"))
+	name := fmt.Sprintf("backup-%s.json", time.Now().UTC().Format("20060102T150405.000000000Z"))
 	path := filepath.Join(s.backupDir, name)
+	for i := 1; ; i++ {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		name = fmt.Sprintf("backup-%s-%d.json", time.Now().UTC().Format("20060102T150405.000000000Z"), i)
+		path = filepath.Join(s.backupDir, name)
+	}
 	if err := WriteFileAtomic(path, data, 0o600); err != nil {
 		return BackupInfo{}, err
 	}

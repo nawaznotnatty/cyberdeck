@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"strings"
@@ -163,5 +164,46 @@ func TestLogRedactor(t *testing.T) {
 	}
 	if !strings.Contains(out, "visible") {
 		t.Fatalf("expected non-sensitive field to remain visible: %s", out)
+	}
+}
+
+func TestTokenExtractorsAndPendingApprovalLifecycle(t *testing.T) {
+	t.Parallel()
+	r := httptest.NewRequest("GET", "/api/v1/deck?token=qtok", nil)
+	if got := ExtractBearerOrCookie(r, false); got != "" {
+		t.Fatalf("expected query token ignored when allowQuery=false, got %q", got)
+	}
+	if got := ExtractBearerOrCookie(r, true); got != "qtok" {
+		t.Fatalf("expected query token when allowQuery=true, got %q", got)
+	}
+	r.Header.Set("Authorization", "Bearer htok")
+	if got := ExtractBearerOrCookie(r, true); got != "htok" {
+		t.Fatalf("expected Bearer header precedence, got %q", got)
+	}
+	rd := httptest.NewRequest("GET", "/api/v1/display?displayToken=dt1", nil)
+	if got := ExtractDisplayToken(rd); got != "dt1" {
+		t.Fatalf("ExtractDisplayToken query = %q", got)
+	}
+	rd.Header.Set(DisplayTokenHeader, "dt2")
+	if got := ExtractDisplayToken(rd); got != "dt2" {
+		t.Fatalf("ExtractDisplayToken header precedence = %q", got)
+	}
+
+	pm := NewPairManager()
+	req, err := pm.AddPending("Wall Tab", "tablet", domain.DefaultNonOwnerScopes(), "", "")
+	if err != nil {
+		t.Fatalf("AddPending: %v", err)
+	}
+	if len(pm.ListPending()) != 1 {
+		t.Fatalf("expected 1 pending request")
+	}
+	if _, err := pm.Resolve(req.ID, false, nil); err != nil {
+		t.Fatalf("Resolve deny: %v", err)
+	}
+	if approved, _ := req.Wait(time.Second); approved {
+		t.Fatal("expected denied status")
+	}
+	if _, err := pm.Resolve(req.ID, true, nil); err == nil {
+		t.Fatal("expected double resolve to fail")
 	}
 }
