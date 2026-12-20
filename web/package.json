@@ -13,7 +13,7 @@
   "devDependencies": {
     "@babel/core": "^7.28.0",
     "@babel/preset-env": "^7.28.0",
-    "es-check": "^8.0.0",
+    "es-check": "^9.9.2",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.3"
   }
