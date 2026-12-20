@@ -187,3 +187,50 @@ func TestSetServiceProbesAndCached(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestFetchExternalFeedsWithLocalServers(t *testing.T) {
+	t.Parallel()
+	moon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"result":{"status":{"print_stats":{"state":"printing"}}}}`))
+	}))
+	defer moon.Close()
+	meteo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"current_weather":{"temperature":21.5}}`))
+	}))
+	defer meteo.Close()
+	hn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v0/topstories.json":
+			_, _ = w.Write([]byte(`[101,102]`))
+		case "/v0/item/101.json":
+			_, _ = w.Write([]byte(`{"title":"Pure Go","url":"https://example.com/go","score":42}`))
+		case "/v0/item/102.json":
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer hn.Close()
+
+	p, err := New(Config{
+		DropDir:          t.TempDir(),
+		Latitude:         12.97,
+		Longitude:        77.59,
+		MoonrakerURL:     moon.URL,
+		OpenMeteoBaseURL: meteo.URL,
+		HNBaseURL:        hn.URL,
+		HTTPClient:       &http.Client{Timeout: 2 * time.Second},
+		Services:         []ServiceProbe{{Name: "Moon", Target: moon.URL}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	snap, err := p.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if snap.Printer == nil || snap.Weather == nil {
+		t.Fatalf("expected printer and weather payloads, got %+v", snap)
+	}
+	if len(snap.HN) != 1 || snap.HN[0].Title != "Pure Go" || snap.HN[0].Score != 42 {
+		t.Fatalf("unexpected HN items: %+v", snap.HN)
+	}
+}
