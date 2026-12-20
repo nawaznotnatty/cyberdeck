@@ -11,7 +11,7 @@
     "verify": "npm run typecheck && npm run build && npm run check:es5 && npm run check:css"
   },
   "devDependencies": {
-    "@babel/core": "^7.28.0",
+    "@babel/core": "^8.1.8",
     "@babel/preset-env": "^7.28.0",
     "es-check": "^8.0.0",
     "esbuild": "^0.25.0",
