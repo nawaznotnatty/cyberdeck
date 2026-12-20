@@ -1,11 +1,21 @@
 import { CyberdeckClient } from "../runtime/client";
-import { drawDotClock, drawSparkline, formatTime } from "../runtime/dotmatrix";
+import {
+  drawDotClock,
+  drawRadialGauge,
+  drawSegmentedBar,
+  drawSparkline,
+  formatShortDate,
+  formatTime,
+} from "../runtime/dotmatrix";
 import { MAX_CHART_POINTS, pushCappedPoint } from "../runtime/types";
 
 var TOKEN_KEY = "cyberdeck_token";
 var themeList = ["dark", "light", "eink"];
 var themeIdx = 0;
 var cpuPts: number[] = [];
+var lastTelemetry: any = { cpuPercent: 0, memPercent: 0, diskPercent: 0, gpuPercent: 0 };
+var lastAgentProgress = 0;
+var lastAgentState = "idle";
 var armToken = "";
 var pendingId = "";
 var streaming = false;
@@ -13,6 +23,17 @@ var muted = false;
 
 function byId(id: string): any {
   return document.getElementById(id);
+}
+
+function palette(): any {
+  var theme = themeList[themeIdx];
+  if (theme === "light") {
+    return { fg: "#0A0A0A", dim: "#C8C8C0", grid: "#B8B8B0", accent: "#D71921", clockDim: "#E2E2DC", shape: "circle" };
+  }
+  if (theme === "eink") {
+    return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: "#D71921", clockDim: "#EFEFEF", shape: "square" };
+  }
+  return { fg: "#F4F4F4", dim: "#262626", grid: "#2E2E2E", accent: "#D71921", clockDim: "#1D1D1D", shape: "circle" };
 }
 
 function getStoredToken(): string {
@@ -36,8 +57,7 @@ var client = new CyberdeckClient({
     if (env.type === "telemetry.snapshot" && env.payload) {
       updateTelemetry(env.payload);
     } else if (env.type === "agent.status" && env.payload) {
-      byId("l-agent-state").textContent = String(env.payload.state || "idle").toUpperCase();
-      byId("l-agent-msg").textContent = String(env.payload.message || "");
+      updateAgent(env.payload);
     } else if (env.type === "approval.request" && env.payload) {
       pendingId = String(env.payload.id || "");
       byId("l-apr-title").textContent = String(env.payload.title || "Approval");
@@ -56,12 +76,21 @@ var client = new CyberdeckClient({
   },
 });
 
+function drawBrands(): void {
+  var p = palette();
+  var b1 = byId("l-brand");
+  if (b1) drawDotClock(b1, "CYBERDECK", p.fg, "transparent", { shape: p.shape });
+  var b2 = byId("l-pair-brand");
+  if (b2) drawDotClock(b2, "CYBERDECK", p.fg, "transparent", { shape: p.shape });
+}
+
 function showPair(): void {
   byId("l-app").className = "hidden";
   byId("l-pair").className = "l-pair";
+  drawBrands();
   client.requestJSON("GET", "/api/v1/pair/info", null, function (err, _s, data) {
     if (!err && data) {
-      byId("l-pair-info").textContent = "Host " + String(data.hostId || "").slice(0, 12) + " | " + (data.pairingOpen ? "PAIR OPEN" : "PAIR CLOSED");
+      byId("l-pair-info").textContent = "HOST " + String(data.hostId || "").slice(0, 12).toUpperCase() + " // " + (data.pairingOpen ? "PAIR OPEN" : "PAIR CLOSED");
     }
   });
 }
@@ -69,39 +98,62 @@ function showPair(): void {
 function showApp(): void {
   byId("l-pair").className = "l-pair hidden";
   byId("l-app").className = "";
+  drawBrands();
 }
 
-function updateTelemetry(t: any): void {
+function updateAgent(at: any): void {
+  lastAgentState = String(at.state || "idle").toLowerCase();
+  lastAgentProgress = Math.max(0, Math.min(100, Number(at.progress) || 0));
+  var isHot = lastAgentState === "blocked" || lastAgentState === "error";
+  var isActive = isHot || lastAgentState === "running";
+  byId("l-agent-txt").textContent = lastAgentState.toUpperCase();
+  byId("l-agent-msg").textContent = String(at.message || "");
+  byId("l-agent-dot").className = isActive ? "l-dot" : "l-dot l-dot-off";
+  var p = palette();
+  drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
+}
+
+function renderRingsAndSpark(): void {
+  var p = palette();
+  var t = lastTelemetry;
   var cpu = Math.round(Number(t.cpuPercent) || 0);
   var mem = Math.round(Number(t.memPercent) || 0);
   var dsk = Math.round(Number(t.diskPercent) || 0);
   var gpu = Math.round(Number(t.gpuPercent) || 0);
 
   byId("l-cpu-val").textContent = cpu + "%";
+  drawSparkline(byId("l-cpu-spark"), cpuPts, p.fg, p.accent, 80, p.grid, p.shape);
+
+  drawRadialGauge(byId("l-mem-ring"), mem, p.fg, p.dim, p.accent, 85, p.shape);
+  byId("l-mem-sub").textContent = mem >= 85 ? "HIGH" : "NOMINAL";
+  byId("l-mem-sub").className = mem >= 85 ? "l-sub l-sub-hot" : "l-sub";
+
+  drawRadialGauge(byId("l-disk-ring"), dsk, p.fg, p.dim, p.accent, 85, p.shape);
+  byId("l-disk-sub").textContent = dsk >= 85 ? "HIGH" : "NOMINAL";
+  byId("l-disk-sub").className = dsk >= 85 ? "l-sub l-sub-hot" : "l-sub";
+
+  drawRadialGauge(byId("l-gpu-ring"), gpu, p.fg, p.dim, p.accent, 85, p.shape);
+  byId("l-gpu-sub").textContent = gpu >= 85 ? "HIGH" : "NOMINAL";
+  byId("l-gpu-sub").className = gpu >= 85 ? "l-sub l-sub-hot" : "l-sub";
+
+  var isHot = lastAgentState === "blocked" || lastAgentState === "error";
+  drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
+}
+
+function updateTelemetry(t: any): void {
+  lastTelemetry = t;
+  var cpu = Math.round(Number(t.cpuPercent) || 0);
   cpuPts = pushCappedPoint(cpuPts, cpu, MAX_CHART_POINTS);
-  var theme = themeList[themeIdx];
-  var fg = theme === "dark" ? "#F4F4F4" : "#0A0A0A";
-  var gc = theme === "dark" ? "#2A2A2A" : theme === "light" ? "#D0D0D0" : "#888888";
-  drawSparkline(byId("l-cpu-spark"), cpuPts, fg, "#D71921", 80, gc);
-
-  byId("l-mem-val").textContent = mem + "%";
-  byId("l-mem-bar").style.width = Math.max(0, Math.min(100, mem)) + "%";
-  byId("l-mem-bar").className = mem >= 85 ? "l-fill l-fill-crit" : "l-fill";
-
-  byId("l-disk-val").textContent = dsk + "%";
-  byId("l-disk-bar").style.width = Math.max(0, Math.min(100, dsk)) + "%";
-  byId("l-disk-bar").className = dsk >= 85 ? "l-fill l-fill-crit" : "l-fill";
-
-  byId("l-gpu-val").textContent = gpu + "%";
-  byId("l-gpu-bar").style.width = Math.max(0, Math.min(100, gpu)) + "%";
-  byId("l-gpu-bar").className = gpu >= 85 ? "l-fill l-fill-crit" : "l-fill";
+  renderRingsAndSpark();
 }
 
 function updateClock(): void {
+  var now = new Date();
+  var p = palette();
   var theme = themeList[themeIdx];
-  var fg = theme === "dark" ? "#F4F4F4" : "#0A0A0A";
-  var dim = theme === "dark" ? "#1E1E1E" : theme === "light" ? "#E2E2E2" : "#FFFFFF";
-  drawDotClock(byId("l-clock"), formatTime(new Date(), false), fg, dim);
+  var colon = theme === "eink" ? p.fg : (now.getSeconds() % 2 === 0 ? p.accent : p.fg);
+  drawDotClock(byId("l-clock"), formatTime(now, false), p.fg, p.clockDim, { shape: p.shape, colonColor: colon });
+  byId("l-date").textContent = formatShortDate(now);
 }
 
 function start(): void {
@@ -111,10 +163,9 @@ function start(): void {
     document.documentElement.className = cls;
     document.body.className = cls;
     byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
+    drawBrands();
     updateClock();
-    var fg2 = themeList[themeIdx] === "dark" ? "#F4F4F4" : "#0A0A0A";
-    var gc2 = themeList[themeIdx] === "dark" ? "#2A2A2A" : themeList[themeIdx] === "light" ? "#D0D0D0" : "#888888";
-    drawSparkline(byId("l-cpu-spark"), cpuPts, fg2, "#D71921", 80, gc2);
+    renderRingsAndSpark();
   };
   byId("l-modern-btn").onclick = function () {
     window.location.href = "/app/";
@@ -151,6 +202,7 @@ function start(): void {
     muted = !muted;
     client.sendCommand("audio.set", "master", { muted: muted });
     byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
+    byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
   };
   byId("l-mirror-btn").onclick = function () {
     streaming = !streaming;
@@ -160,11 +212,13 @@ function start(): void {
       byId("l-mirror").className = "l-mirror";
       byId("l-mirror").src = "/api/v1/mirror/stream" + q + (q ? "&" : "?") + "w=640&fps=2";
       byId("l-mirror-btn").textContent = "STOP STREAM";
+      byId("l-mirror-btn").className = "l-btn l-btn-accent";
     } else {
       byId("l-mirror").src = "";
       byId("l-mirror").className = "l-mirror hidden";
       byId("l-mirror-idle").className = "l-muted";
       byId("l-mirror-btn").textContent = "START STREAM";
+      byId("l-mirror-btn").className = "l-btn";
     }
   };
   byId("l-pair-btn").onclick = function () {
@@ -188,8 +242,10 @@ function start(): void {
     });
   };
 
+  drawBrands();
   window.setInterval(updateClock, 1000);
   updateClock();
+  renderRingsAndSpark();
   bootSession();
 }
 
@@ -207,10 +263,7 @@ function bootSession(): void {
         for (var i = 0; i < h.points.length; i++) {
           cpuPts = pushCappedPoint(cpuPts, Number(h.points[i].cpuPercent) || 0, MAX_CHART_POINTS);
         }
-        var lt = themeList[themeIdx];
-        var fg = lt === "dark" ? "#F4F4F4" : "#0A0A0A";
-        var gc = lt === "dark" ? "#2A2A2A" : lt === "light" ? "#D0D0D0" : "#888888";
-        drawSparkline(byId("l-cpu-spark"), cpuPts, fg, "#D71921", 80, gc);
+        renderRingsAndSpark();
       }
     });
     client.requestJSON("GET", "/api/v1/telemetry", null, function (tErr, _ts, t) {
@@ -218,9 +271,7 @@ function bootSession(): void {
     });
     client.sendCommand("state.sync", "", {}, function (sErr, s) {
       if (!sErr && s && s.agentTiles && s.agentTiles["agent-1"]) {
-        var at = s.agentTiles["agent-1"];
-        byId("l-agent-state").textContent = String(at.state || "idle").toUpperCase();
-        byId("l-agent-msg").textContent = String(at.message || "");
+        updateAgent(s.agentTiles["agent-1"]);
       }
     });
     client.sendCommand("media.state", "", {}, function (mErr, m) {

@@ -13,31 +13,41 @@ const adminConsoleHTML = `<!doctype html>
   <title>CYBERDECK // LOOPBACK ADMIN</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; background: #0A0A0A; color: #F4F4F4; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 20px; line-height: 1.4; }
-    h1 { font-size: 18px; letter-spacing: 0.14em; margin: 0 0 16px; display: flex; align-items: center; gap: 10px; }
+    body {
+      margin: 0;
+      background-color: #0A0A0A;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='2' cy='2' r='1' fill='%231E1E1E'/%3E%3C/svg%3E");
+      background-repeat: repeat;
+      color: #F4F4F4;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: 24px;
+      line-height: 1.45;
+    }
+    h1 { font-size: 16px; letter-spacing: 0.16em; margin: 0 0 18px; display: flex; align-items: center; gap: 10px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #D71921; display: inline-block; flex-shrink: 0; }
+    .tag { font-size: 10px; border: 1px solid #2A2A2A; background: #141414; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.12em; color: #9A9A9A; }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; max-width: 1200px; }
-    .card { background: #141414; border: 1px solid #2A2A2A; border-radius: 2px; padding: 16px; min-width: 0; }
-    .label { font-size: 11px; font-weight: 600; color: #969696; letter-spacing: 0.1em; padding-bottom: 6px; margin-bottom: 10px; border-bottom: 1px solid #2A2A2A; display: block; }
-    .input { width: 100%; min-height: 48px; background: #050505; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 2px; padding: 8px 10px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+    .card { background: #141414; border: 1px solid #2A2A2A; border-radius: 20px; padding: 18px; min-width: 0; }
+    .label { font-size: 10px; font-weight: 700; color: #9A9A9A; letter-spacing: 0.14em; padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px dashed #2A2A2A; display: block; }
+    .input { width: 100%; min-height: 48px; background: #050505; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 14px; padding: 10px 14px; font-family: inherit; font-size: 13px; margin-bottom: 12px; }
     .input:focus { outline: 2px solid #D71921; outline-offset: -1px; border-color: #D71921; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .btn { min-height: 48px; min-width: 48px; padding: 0 14px; background: #141414; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 2px; font-family: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; cursor: pointer; text-transform: uppercase; }
-    .btn:hover { background: #1E1E1E; border-color: #F4F4F4; }
+    .btn { min-height: 48px; min-width: 48px; padding: 0 16px; background: #1E1E1E; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 999px; font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; cursor: pointer; text-transform: uppercase; }
+    .btn:hover { border-color: #F4F4F4; }
     .btn:active { background: #F4F4F4; color: #0A0A0A; }
     .btn:focus-visible { outline: 2px solid #D71921; outline-offset: 2px; }
     .btn-crimson { background: #D71921; border-color: #D71921; color: #F4F4F4; }
     .btn-crimson:hover { background: #B8141B; border-color: #B8141B; }
-    .qr-box { background: #FFFFFF; border: 1px solid #2A2A2A; padding: 12px; display: inline-block; margin-top: 10px; }
+    .qr-box { background: #FFFFFF; border: 1px solid #2A2A2A; border-radius: 14px; padding: 14px; display: inline-block; margin-top: 12px; }
     .qr-box img { display: block; width: 220px; height: 220px; }
-    .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; padding: 10px; margin-top: 10px; min-height: 36px; max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; }
-    .muted { color: #969696; font-size: 12px; }
+    .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 12px; min-height: 36px; max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; }
+    .muted { color: #9A9A9A; font-size: 12px; }
     .hidden { display: none !important; }
-    @media (max-width: 640px) { body { padding: 12px; } .grid { grid-template-columns: 1fr; } }
+    @media (max-width: 640px) { body { padding: 12px; } .grid { grid-template-columns: 1fr; } .card { border-radius: 16px; } }
   </style>
 </head>
 <body>
-  <h1><span class="dot"></span> CYBERDECK // LOOPBACK ADMIN</h1>
+  <h1><span class="dot"></span> CYBERDECK <span class="tag">LOOPBACK ADMIN</span></h1>
   <div class="grid">
     <section class="card">
       <span class="label">LAUNCH SECRET (MEMORY ONLY)</span>

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="theme-dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CYBERDECK LEGACY</title>
+  <title>CYBERDECK // NOTHING OS LEGACY</title>
   <link rel="stylesheet" href="/legacy/styles.css" />
 </head>
 <body class="theme-dark">
@@ -15,11 +15,16 @@
   </div>
 
   <div id="l-pair" class="l-pair hidden">
-    <div class="l-card">
-      <div class="l-wordmark"><span class="l-dot"></span> CYBERDECK LEGACY</div>
+    <div class="l-card l-pair-card">
+      <div class="l-pair-head">
+        <span class="l-muted">SETUP // 01</span>
+        <span class="l-dot"></span>
+      </div>
+      <div class="l-wordmark"><canvas id="l-pair-brand" width="196" height="26" class="l-brand-cv">CYBERDECK</canvas></div>
+      <div class="l-dashed-rule"></div>
       <p id="l-pair-info" class="l-muted">Host info loading...</p>
       <label class="l-label" for="l-pin">6-DIGIT PIN</label>
-      <input id="l-pin" class="l-input" type="text" maxlength="6" placeholder="000000" />
+      <input id="l-pin" class="l-input l-input-pin" type="text" maxlength="6" placeholder="000000" />
       <label class="l-label" for="l-token">OR QR PAIR TOKEN</label>
       <input id="l-token" class="l-input" type="text" placeholder="pair token" />
       <div class="l-spacer"></div>
@@ -32,7 +37,11 @@
     <div class="l-topbar">
       <table class="l-bar-table">
         <tr>
-          <td class="l-bar-left"><span id="l-dot" class="l-dot"></span> <strong>CYBERDECK</strong> <span id="l-conn" class="l-tag">OFFLINE</span></td>
+          <td class="l-bar-left">
+            <span id="l-dot" class="l-dot"></span>
+            <canvas id="l-brand" width="144" height="18" class="l-brand-cv">CYBERDECK</canvas>
+            <span id="l-conn" class="l-tag">OFFLINE</span>
+          </td>
           <td class="l-bar-right">
             <button id="l-arm-btn" class="l-btn" type="button">LOCKED</button>
             <button id="l-theme-btn" class="l-btn" type="button">DARK</button>
@@ -46,38 +55,38 @@
       <div class="l-row">
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">DOT-MATRIX CLOCK</div>
-            <canvas id="l-clock" width="260" height="72" class="l-canvas"></canvas>
+            <div class="l-card-head">CLOCK // N-DOT <span id="l-date" class="l-head-right">24H</span></div>
+            <canvas id="l-clock" width="280" height="72" class="l-canvas"></canvas>
           </div>
         </div>
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">CPU LOAD <span id="l-cpu-val">0%</span></div>
-            <canvas id="l-cpu-spark" width="280" height="56" class="l-canvas"></canvas>
+            <div class="l-card-head">CPU LOAD <span id="l-cpu-val" class="l-head-right">0%</span></div>
+            <canvas id="l-cpu-spark" width="300" height="72" class="l-canvas"></canvas>
           </div>
         </div>
       </div>
 
       <div class="l-row">
         <div class="l-col-third">
-          <div class="l-card">
+          <div class="l-card l-center">
             <div class="l-card-head">MEMORY</div>
-            <div id="l-mem-val" class="l-big">0%</div>
-            <div class="l-track"><div id="l-mem-bar" class="l-fill"></div></div>
+            <canvas id="l-mem-ring" width="136" height="120" class="l-ring-cv"></canvas>
+            <div id="l-mem-sub" class="l-sub">NOMINAL</div>
           </div>
         </div>
         <div class="l-col-third">
-          <div class="l-card">
+          <div class="l-card l-center">
             <div class="l-card-head">DISK</div>
-            <div id="l-disk-val" class="l-big">0%</div>
-            <div class="l-track"><div id="l-disk-bar" class="l-fill"></div></div>
+            <canvas id="l-disk-ring" width="136" height="120" class="l-ring-cv"></canvas>
+            <div id="l-disk-sub" class="l-sub">NOMINAL</div>
           </div>
         </div>
         <div class="l-col-third">
-          <div class="l-card">
+          <div class="l-card l-center">
             <div class="l-card-head">GPU</div>
-            <div id="l-gpu-val" class="l-big">0%</div>
-            <div class="l-track"><div id="l-gpu-bar" class="l-fill"></div></div>
+            <canvas id="l-gpu-ring" width="136" height="120" class="l-ring-cv"></canvas>
+            <div id="l-gpu-sub" class="l-sub">NOMINAL</div>
           </div>
         </div>
       </div>
@@ -86,14 +95,16 @@
         <div class="l-col-half">
           <div class="l-card">
             <div class="l-card-head">AGENT STATUS</div>
-            <div id="l-agent-state" class="l-big-sm">IDLE</div>
+            <div id="l-agent-state" class="l-big-sm"><span id="l-agent-dot" class="l-dot l-dot-off"></span> <span id="l-agent-txt">IDLE</span></div>
             <div id="l-agent-msg" class="l-muted">Ready</div>
+            <div class="l-spacer"></div>
+            <canvas id="l-agent-bar" width="300" height="16" class="l-canvas"></canvas>
           </div>
         </div>
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">MEDIA &amp; MACRO</div>
-            <div id="l-media-title" class="l-muted">Stopped</div>
+            <div class="l-card-head">MEDIA &amp; AUDIO</div>
+            <div id="l-media-title" class="l-media-title">No Active Media</div>
             <div class="l-spacer"></div>
             <button id="l-prev" class="l-btn" type="button">PREV</button>
             <button id="l-play" class="l-btn l-btn-accent" type="button">PLAY</button>

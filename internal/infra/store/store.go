@@ -824,7 +824,7 @@ func DefaultDeck() domain.Deck {
 					{
 						ID:      "pty-1",
 						Type:    "terminal",
-						Title:   "HOST SHELL (ARMED)",
+						Title:   "HOST SHELL",
 						Col:     0,
 						Row:     1,
 						ColSpan: 6,

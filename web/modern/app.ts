@@ -1,5 +1,15 @@
 import { CyberdeckClient, TransportKind } from "../runtime/client";
-import { drawDotClock, drawSparkline, formatTime } from "../runtime/dotmatrix";
+import {
+  DotShape,
+  drawDotClock,
+  drawDotVinyl,
+  drawGlyphDialClock,
+  drawRadialGauge,
+  drawSegmentedBar,
+  drawSparkline,
+  formatShortDate,
+  formatTime,
+} from "../runtime/dotmatrix";
 import {
   AgentTileStatus,
   ApprovalPrompt,
@@ -11,6 +21,7 @@ import {
   pushCappedPoint,
   sanitizeWidget,
 } from "../runtime/types";
+import { createDotWordmark, createIcon } from "./icons";
 
 const TOKEN_KEY = "cyberdeck_token";
 const THEME_KEY = "cyberdeck_theme";
@@ -35,9 +46,52 @@ let armTimer: number | null = null;
 let editMode = false;
 let ptyWS: WebSocket | null = null;
 let ptyBuffer = "";
+let vinylAngle = 0;
+let vinylRAF: number | null = null;
 
 function el<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
+}
+
+function getTheme(): string {
+  return document.documentElement.getAttribute("data-theme") || "dark";
+}
+
+function getDotShape(): DotShape {
+  return getTheme() === "eink" ? "square" : "circle";
+}
+
+function getPalette() {
+  const theme = getTheme();
+  if (theme === "light") {
+    return { fg: "#0A0A0A", dim: "#C8C8C0", grid: "#B8B8B0", accent: "#D71921", clockDim: "#E2E2DC" };
+  }
+  if (theme === "eink") {
+    return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: "#D71921", clockDim: "#EFEFEF" };
+  }
+  return { fg: "#F4F4F4", dim: "#262626", grid: "#2E2E2E", accent: "#D71921", clockDim: "#1D1D1D" };
+}
+
+function setBtnContent(btn: HTMLElement, iconName: string, label: string): void {
+  btn.innerHTML = "";
+  btn.appendChild(createIcon(iconName, 16));
+  const txt = document.createElement("span");
+  txt.textContent = label;
+  btn.appendChild(txt);
+}
+
+function themeIconName(theme: string): string {
+  if (theme === "light") return "sun";
+  if (theme === "eink") return "eink";
+  return "moon";
+}
+
+function isMediaPlaying(): boolean {
+  return String(mediaState.status || "").toLowerCase() === "playing";
+}
+
+function prefersReducedMotion(): boolean {
+  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 }
 
 const storedToken = localStorage.getItem(TOKEN_KEY) || "";
@@ -64,7 +118,9 @@ function showPairScreen(): void {
   client.requestJSON("GET", "/api/v1/pair/info", null, (err, _st, data) => {
     if (!err && data) {
       el("pair-host-fp").textContent =
-        "Host: " + String(data.hostId || "").slice(0, 12) + " | FP: " + String(data.certFp || "").slice(0, 16) + (data.pairingOpen ? " | PAIR OPEN" : " | PAIR CLOSED");
+        "HOST " + String(data.hostId || "").slice(0, 12).toUpperCase() +
+        " // FP " + String(data.certFp || "").slice(0, 16).toUpperCase() +
+        (data.pairingOpen ? " // PAIR OPEN" : " // PAIR CLOSED");
     }
   });
 }
@@ -74,26 +130,52 @@ function showShell(): void {
   el("shell").classList.remove("hidden");
 }
 
+function mountWordmarks(): void {
+  const brand = el("brand-wordmark");
+  brand.innerHTML = "";
+  brand.appendChild(createDotWordmark("CYBERDECK", 1.35, 3.6));
+  const pairBrand = el("pair-wordmark");
+  pairBrand.innerHTML = "";
+  pairBrand.appendChild(createDotWordmark("CYBERDECK", 1.4, 3.8));
+}
+
 function bootstrap(): void {
-  el("btn-theme").textContent = (document.documentElement.getAttribute("data-theme") || "dark").toUpperCase();
+  mountWordmarks();
+  const initialTheme = getTheme();
+  setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase());
+  setBtnContent(el("btn-arm"), "lock", "LOCKED");
+  setBtnContent(el("btn-oled"), "clock", "AOD");
+  setBtnContent(el("btn-edit"), "edit", "EDIT");
+  setBtnContent(el("btn-add-widget"), "plus", "TILE");
+  setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
+  setBtnContent(el("btn-close-editor"), "close", "CLOSE");
 
   el("btn-theme").onclick = () => {
-    const cur = document.documentElement.getAttribute("data-theme") || "dark";
+    const cur = getTheme();
     const next = themes[(themes.indexOf(cur) + 1) % themes.length];
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem(THEME_KEY, next);
-    el("btn-theme").textContent = next.toUpperCase();
+    setBtnContent(el("btn-theme"), themeIconName(next), next.toUpperCase());
     renderClocks();
     updateLiveMeters();
+    renderVinylOnce();
   };
 
   el("btn-oled").onclick = () => {
     el("oled-screen").classList.remove("hidden");
+    document.body.classList.add("aod-open");
     renderClocks();
   };
-  el("oled-screen").onclick = () => {
+  const closeAOD = () => {
     el("oled-screen").classList.add("hidden");
+    document.body.classList.remove("aod-open");
   };
+  el("oled-screen").onclick = closeAOD;
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !el("oled-screen").classList.contains("hidden")) {
+      closeAOD();
+    }
+  });
 
   el("btn-legacy").onclick = () => {
     window.location.href = "/legacy/";
@@ -179,14 +261,14 @@ function loadInitialState(): void {
         telemetry = t;
         cpuHistory = pushCappedPoint(cpuHistory, t.cpuPercent || 0, MAX_CHART_POINTS);
         gpuHistory = pushCappedPoint(gpuHistory, t.gpuPercent || 0, MAX_CHART_POINTS);
-        renderDeck();
+        updateLiveMeters();
       }
     });
     client.requestJSON("GET", "/api/v1/telemetry/history?limit=60", null, (hErr, _hs, h) => {
       if (!hErr && h && Array.isArray(h.points)) {
         cpuHistory = h.points.slice(-MAX_CHART_POINTS).map((p: any) => Number(p.cpuPercent) || 0);
         gpuHistory = h.points.slice(-MAX_CHART_POINTS).map((p: any) => Number(p.gpuPercent) || 0);
-        renderDeck();
+        updateLiveMeters();
       }
     });
     client.requestJSON("GET", "/api/v1/notes", null, (nErr, _ns, n) => {
@@ -200,13 +282,22 @@ function loadInitialState(): void {
       renderDeck();
     });
     client.sendCommand("media.state", "", {}, (mErr, m) => {
-      if (!mErr && m) mediaState = m;
+      if (!mErr && m) {
+        mediaState = m;
+        renderDeck();
+      }
     });
     client.sendCommand("audio.state", "", {}, (aErr, a) => {
-      if (!aErr && a) audioState = a;
+      if (!aErr && a) {
+        audioState = a;
+        renderDeck();
+      }
     });
     client.sendCommand("feeds.fetch", "", {}, (fdErr, fd) => {
-      if (!fdErr && fd) feedData = fd;
+      if (!fdErr && fd) {
+        feedData = fd;
+        renderDeck();
+      }
     });
   });
 }
@@ -294,7 +385,7 @@ function resetArmUI(): void {
     armTimer = null;
   }
   const btn = el("btn-arm");
-  btn.textContent = "LOCKED";
+  setBtnContent(btn, "lock", "LOCKED");
   btn.setAttribute("aria-pressed", "false");
   btn.classList.remove("armed");
 }
@@ -307,18 +398,17 @@ function toggleArm(): void {
     });
     return;
   }
-  // Arm ops:admin or terminal:pty depending on active page.
   const scope = activePageId === "ops" ? "terminal:pty" : "ops:admin";
   client.requestJSON("POST", "/api/v1/interlock/arm", { scope }, (err, _st, data) => {
     if (err || !data || !data.armToken) {
-      btn.textContent = "DENIED";
+      setBtnContent(btn, "lock", "DENIED");
       window.setTimeout(() => {
-        if (!armToken) btn.textContent = "LOCKED";
+        if (!armToken) setBtnContent(btn, "lock", "LOCKED");
       }, 1200);
       return;
     }
     armToken = data.armToken;
-    btn.textContent = "ARMED";
+    setBtnContent(btn, "unlock", "ARMED");
     btn.setAttribute("aria-pressed", "true");
     btn.classList.add("armed");
     if (armTimer !== null) window.clearTimeout(armTimer);
@@ -341,7 +431,6 @@ function renderDeck(): void {
     b.onclick = () => {
       activePageId = p.id;
       renderDeck();
-      // Subscribe active page metrics cleanly.
       client.sendCommand("subscribe", p.id, { metrics: ["cpu", "mem", "disk", "gpu"] });
     };
     tabs.appendChild(b);
@@ -357,12 +446,14 @@ function renderDeck(): void {
   }
   renderClocks();
   updateLiveMeters();
+  syncVinylAnimation();
 }
 
 function buildTile(w: MultiSpanWidget): HTMLElement {
   const card = document.createElement("section");
   const fb = feedbackStyles[w.id] || "";
-  card.className = "tile" + (w.sticky ? " sticky" : "") + (fb === "alert" ? " alert" : "");
+  const isAlert = fb === "alert";
+  card.className = "tile" + (w.sticky ? " sticky" : "") + (isAlert ? " alert" : "");
   card.dataset.id = w.id;
   card.dataset.type = w.type;
   card.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
@@ -373,12 +464,22 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
   const title = document.createElement("span");
   title.textContent = w.title;
   head.appendChild(title);
-  if (w.sticky) {
-    const tag = document.createElement("span");
-    tag.className = "tile-pin";
-    tag.textContent = "PIN";
-    head.appendChild(tag);
+
+  const badges = document.createElement("span");
+  badges.className = "tile-head-badges";
+  if (isAlert) {
+    const at = document.createElement("span");
+    at.className = "tile-alert-tag";
+    at.textContent = "ALERT";
+    badges.appendChild(at);
   }
+  if (w.sticky) {
+    const pin = document.createElement("span");
+    pin.className = "tile-pin";
+    pin.textContent = "PIN";
+    badges.appendChild(pin);
+  }
+  if (badges.childNodes.length) head.appendChild(badges);
   card.appendChild(head);
 
   const body = document.createElement("div");
@@ -388,81 +489,156 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     case "clock": {
       const c = document.createElement("canvas");
       c.className = "clock-canvas";
-      c.width = 280;
-      c.height = 80;
+      c.width = 300;
+      c.height = 76;
       c.dataset.role = "clock-canvas";
+      const meta = document.createElement("div");
+      meta.className = "clock-meta";
+      const dateSpan = document.createElement("span");
+      dateSpan.dataset.role = "clock-date";
+      dateSpan.textContent = formatShortDate(new Date());
+      const fmtSpan = document.createElement("span");
+      fmtSpan.textContent = "24H // N-DOT";
+      meta.appendChild(dateSpan);
+      meta.appendChild(fmtSpan);
       body.appendChild(c);
+      body.appendChild(meta);
       break;
     }
     case "sparkline": {
+      const metric = String(w.config?.metric || "cpu");
+      const pts = metric === "gpu" ? gpuHistory : cpuHistory;
+      const cur = metric === "gpu" ? telemetry.gpuPercent || 0 : telemetry.cpuPercent || 0;
+      const peak = pts.length ? Math.round(Math.max(...pts)) : Math.round(cur);
+      const topRow = document.createElement("div");
+      topRow.className = "spark-head-row";
       const val = document.createElement("div");
       val.className = "tile-val";
       val.id = "val-" + w.id;
-      val.textContent = Math.round(telemetry.cpuPercent || 0) + "%";
+      val.textContent = Math.round(cur) + "%";
+      const pk = document.createElement("span");
+      pk.className = "mono tag";
+      pk.id = "peak-" + w.id;
+      pk.textContent = "PEAK " + peak + "%";
+      topRow.appendChild(val);
+      topRow.appendChild(pk);
       const c = document.createElement("canvas");
       c.className = "spark-canvas";
-      c.width = 320;
-      c.height = 64;
+      c.width = 340;
+      c.height = 68;
       c.id = "spark-" + w.id;
-      body.appendChild(val);
+      body.appendChild(topRow);
       body.appendChild(c);
       break;
     }
     case "gauge": {
       const metric = String(w.config?.metric || "mem");
-      const val = document.createElement("div");
-      val.className = "tile-val";
-      val.id = "gauge-val-" + w.id;
-      const track = document.createElement("div");
-      track.className = "meter-track";
-      const fill = document.createElement("div");
-      fill.className = "meter-fill";
-      fill.id = "gauge-fill-" + w.id;
-      track.appendChild(fill);
-      body.appendChild(val);
-      body.appendChild(track);
+      const wrap = document.createElement("div");
+      wrap.className = "gauge-wrap";
+      const c = document.createElement("canvas");
+      c.className = "gauge-canvas";
+      c.width = 160;
+      c.height = 144;
+      c.id = "gauge-canvas-" + w.id;
+      c.setAttribute("role", "meter");
+      c.setAttribute("aria-valuemin", "0");
+      c.setAttribute("aria-valuemax", "100");
+      c.setAttribute("aria-label", w.title);
+      const sub = document.createElement("div");
+      sub.className = "gauge-sub";
+      sub.id = "gauge-sub-" + w.id;
+      sub.textContent = metric.toUpperCase() + " NOMINAL";
+      wrap.appendChild(c);
+      wrap.appendChild(sub);
+      body.appendChild(wrap);
       card.dataset.metric = metric;
       break;
     }
     case "agent_status": {
-      const st = agentTiles[w.id] || { state: String(w.config?.state || "idle"), progress: 0, message: String(w.config?.message || "Ready"), badge: "" };
-      if (st.state === "blocked" || st.state === "error") card.classList.add("alert");
+      const st = agentTiles[w.id] || {
+        state: String(w.config?.state || "idle"),
+        progress: 0,
+        message: String(w.config?.message || "Ready"),
+        badge: "",
+      };
+      const isHot = st.state === "blocked" || st.state === "error";
+      const isRun = st.state === "running";
+      if (isHot) card.classList.add("alert");
+      const sRow = document.createElement("div");
+      sRow.className = "agent-state-row";
+      const dot = document.createElement("span");
+      dot.className = "live-dot" + (isHot ? " pulse" : isRun ? " pulse" : " idle");
+      dot.setAttribute("aria-hidden", "true");
       const sLine = document.createElement("div");
       sLine.className = "tile-val tile-val-sm";
-      sLine.textContent = st.state.toUpperCase() + (st.badge ? " // " + st.badge : "");
+      sLine.textContent = st.state.toUpperCase();
+      sRow.appendChild(dot);
+      sRow.appendChild(sLine);
+      if (st.badge) {
+        const bg = document.createElement("span");
+        bg.className = "mono tag" + (isHot ? " tag-accent" : "");
+        bg.textContent = st.badge;
+        sRow.appendChild(bg);
+      }
       const msg = document.createElement("div");
-      msg.className = "mono tiny muted";
+      msg.className = "mono tiny muted agent-msg";
       msg.textContent = st.message || "";
-      const track = document.createElement("div");
-      track.className = "meter-track";
-      const fill = document.createElement("div");
-      fill.className = "meter-fill" + (st.state === "blocked" || st.state === "error" ? " critical" : "");
-      fill.style.width = Math.max(0, Math.min(100, st.progress || 0)) + "%";
-      track.appendChild(fill);
-      body.appendChild(sLine);
+      const bar = document.createElement("canvas");
+      bar.className = "agent-seg-canvas";
+      bar.width = 360;
+      bar.height = 18;
+      bar.dataset.role = "agent-bar";
+      bar.dataset.progress = String(Math.max(0, Math.min(100, st.progress || 0)));
+      bar.dataset.critical = isHot ? "1" : "0";
+      body.appendChild(sRow);
       body.appendChild(msg);
-      body.appendChild(track);
+      body.appendChild(bar);
       break;
     }
     case "media": {
+      const playing = isMediaPlaying();
+      const top = document.createElement("div");
+      top.className = "media-top";
+      const vinyl = document.createElement("canvas");
+      vinyl.className = "vinyl-canvas";
+      vinyl.width = 84;
+      vinyl.height = 84;
+      vinyl.dataset.role = "vinyl-canvas";
+      const meta = document.createElement("div");
+      meta.className = "media-meta";
       const t = document.createElement("div");
-      t.className = "mono media-title";
+      t.className = "media-title";
       t.textContent = mediaState.title || "No Active Media";
       const a = document.createElement("div");
-      a.className = "tiny muted";
+      a.className = "mono tiny muted";
       a.textContent = mediaState.artist || mediaState.status || "Stopped";
+      meta.appendChild(t);
+      meta.appendChild(a);
+      top.appendChild(vinyl);
+      top.appendChild(meta);
+
       const row = document.createElement("div");
       row.className = "media-controls";
-      for (const [label, cmd] of [["PREV", "Previous"], ["PLAY", "PlayPause"], ["NEXT", "Next"]]) {
+      const ctrls: Array<[string, string, string]> = [
+        ["prev", "Previous", "Previous track"],
+        [playing ? "pause" : "play", "PlayPause", playing ? "Pause" : "Play"],
+        ["next", "Next", "Next track"],
+      ];
+      for (const [icon, cmd, aria] of ctrls) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn";
-        b.textContent = label;
-        b.onclick = () => client.sendCommand("media.cmd", cmd, {}, (_e, st) => { if (st) { mediaState = st; renderDeck(); } });
+        b.className = "btn btn-circle" + (cmd === "PlayPause" ? " btn-crimson" : "");
+        b.setAttribute("aria-label", aria);
+        b.appendChild(createIcon(icon, 18));
+        b.onclick = () => client.sendCommand("media.cmd", cmd, {}, (_e, st) => {
+          if (st) {
+            mediaState = st;
+            renderDeck();
+          }
+        });
         row.appendChild(b);
       }
-      body.appendChild(t);
-      body.appendChild(a);
+      body.appendChild(top);
       body.appendChild(row);
       break;
     }
@@ -476,7 +652,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       slider.setAttribute("aria-label", "Master volume");
       slider.value = String(Math.round((audioState.masterVolume || 0) * 100));
       const read = document.createElement("span");
-      read.className = "mono";
+      read.className = "mono fader-read";
       read.textContent = slider.value + "%";
       slider.oninput = () => {
         read.textContent = slider.value + "%";
@@ -486,8 +662,9 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       };
       const muteBtn = document.createElement("button");
       muteBtn.type = "button";
-      muteBtn.className = "btn" + (audioState.masterMuted ? " btn-crimson" : "");
-      muteBtn.textContent = audioState.masterMuted ? "MUTED" : "MUTE";
+      muteBtn.className = "btn btn-pill" + (audioState.masterMuted ? " btn-crimson" : "");
+      muteBtn.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
+      setBtnContent(muteBtn, audioState.masterMuted ? "mute" : "volume", audioState.masterMuted ? "MUTED" : "MUTE");
       muteBtn.onclick = () => {
         const next = !audioState.masterMuted;
         audioState.masterMuted = next;
@@ -522,9 +699,14 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
           sl.max = "100";
           sl.setAttribute("aria-label", String(app.name || app.id) + " volume");
           sl.value = String(Math.round((app.volume || 0) * 100));
+          const read = document.createElement("span");
+          read.className = "mono fader-read tiny";
+          read.textContent = sl.value + "%";
+          sl.oninput = () => { read.textContent = sl.value + "%"; };
           sl.onchange = () => client.sendCommand("audio.set", String(app.id), { volume: Number(sl.value) / 100 });
           row.appendChild(lbl);
           row.appendChild(sl);
+          row.appendChild(read);
           list.appendChild(row);
         }
       }
@@ -533,11 +715,22 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     }
     case "button":
     case "toggle": {
+      const isMuteToggle = w.type === "toggle";
+      const isActiveDanger = isMuteToggle && Boolean(audioState.masterMuted);
+      const isPlayAction = w.action && w.action.target === "media_play_pause";
+      const iconName = isMuteToggle
+        ? (audioState.masterMuted ? "mute" : "volume")
+        : isPlayAction
+          ? (isMediaPlaying() ? "pause" : "play")
+          : "play";
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn" + (w.type === "toggle" && audioState.masterMuted ? " btn-crimson" : "");
-      b.style.flex = "1";
-      b.textContent = w.title;
+      b.className = "btn qs-btn" + (isActiveDanger ? " qs-danger" : isPlayAction && isMediaPlaying() ? " qs-active" : "");
+      if (isMuteToggle) b.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
+      b.appendChild(createIcon(iconName, 22));
+      const lbl = document.createElement("span");
+      lbl.textContent = isMuteToggle && audioState.masterMuted ? "MUTED" : w.title;
+      b.appendChild(lbl);
       b.onclick = () => {
         if (w.action && w.action.kind === "macro") {
           client.sendCommand("macro.exec", w.action.target);
@@ -549,7 +742,13 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     case "touchpad": {
       const pad = document.createElement("div");
       pad.className = "touchpad-box";
-      pad.textContent = capabilities.input?.available ? "DRAG POINTER / TAP CLICK" : "INPUT OFFLINE (SEE --doctor)";
+      const cross = document.createElement("div");
+      cross.className = "crimson-dot";
+      cross.setAttribute("aria-hidden", "true");
+      const hint = document.createElement("span");
+      hint.textContent = capabilities.input?.available ? "DRAG POINTER // TAP CLICK" : "INPUT OFFLINE (SEE --doctor)";
+      pad.appendChild(cross);
+      pad.appendChild(hint);
       let lx = 0;
       let ly = 0;
       let down = false;
@@ -568,7 +767,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       for (const btn of ["left", "right"]) {
         const cb = document.createElement("button");
         cb.type = "button";
-        cb.className = "btn";
+        cb.className = "btn btn-pill btn-rect";
         cb.textContent = btn.toUpperCase() + " CLICK";
         cb.onclick = () => client.sendCommand("input.pointer", "", { kind: "click", button: btn });
         clicks.appendChild(cb);
@@ -580,14 +779,17 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     case "mirror": {
       const placeholder = document.createElement("div");
       placeholder.className = "touchpad-box";
-      placeholder.style.minHeight = "120px";
-      placeholder.textContent = "MIRROR STANDBY — PRESS START";
+      placeholder.style.minHeight = "128px";
+      placeholder.appendChild(createIcon("mirror", 28));
+      const pTxt = document.createElement("span");
+      pTxt.textContent = "MIRROR STANDBY // PRESS START";
+      placeholder.appendChild(pTxt);
       const img = document.createElement("img");
       img.className = "mirror-img hidden";
       img.alt = "Desktop mirror";
       const ctrl = document.createElement("button");
       ctrl.type = "button";
-      ctrl.className = "btn";
+      ctrl.className = "btn btn-pill";
       ctrl.textContent = "START MJPEG STREAM";
       let streaming = false;
       ctrl.onclick = () => {
@@ -596,11 +798,13 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
           placeholder.classList.add("hidden");
           img.classList.remove("hidden");
           img.src = "/api/v1/mirror/stream" + client.authQuery() + (client.authQuery() ? "&" : "?") + "w=800&fps=4";
+          ctrl.className = "btn btn-pill btn-crimson";
           ctrl.textContent = "STOP STREAM";
         } else {
           img.removeAttribute("src");
           img.classList.add("hidden");
           placeholder.classList.remove("hidden");
+          ctrl.className = "btn btn-pill";
           ctrl.textContent = "START MJPEG STREAM";
         }
       };
@@ -610,14 +814,32 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       break;
     }
     case "terminal": {
+      const wrap = document.createElement("div");
+      wrap.className = "pty-shell-wrap";
+      const chrome = document.createElement("div");
+      chrome.className = "pty-chrome";
+      const cLeft = document.createElement("span");
+      cLeft.className = "pty-chrome-left";
+      const cDot = document.createElement("span");
+      cDot.className = "live-dot" + (ptyWS ? " pulse" : " idle");
+      cLeft.appendChild(cDot);
+      const cTxt = document.createElement("span");
+      cTxt.textContent = ptyWS ? "PTY // CONNECTED" : "PTY // STANDBY";
+      cLeft.appendChild(cTxt);
+      chrome.appendChild(cLeft);
+      chrome.appendChild(createIcon("terminal", 14));
       const out = document.createElement("pre");
       out.className = "pty-out";
-      out.textContent = ptyBuffer || "Press ARM (top bar) then CONNECT PTY.\n";
+      out.textContent = ptyBuffer || "Switch LOCKED -> ARMED (top bar), then CONNECT PTY.\n";
+      wrap.appendChild(chrome);
+      wrap.appendChild(out);
+
       const row = document.createElement("div");
       row.className = "fader-row";
       const inp = document.createElement("input");
       inp.className = "input mono";
       inp.placeholder = "command...";
+      inp.setAttribute("aria-label", "Terminal command");
       inp.onkeydown = (ev) => {
         if (ev.key === "Enter" && ptyWS && ptyWS.readyState === 1) {
           ptyWS.send(JSON.stringify({ type: "pty.data", data: inp.value + "\n" }));
@@ -626,7 +848,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       };
       const conn = document.createElement("button");
       conn.type = "button";
-      conn.className = "btn btn-crimson";
+      conn.className = "btn btn-crimson btn-pill";
       conn.textContent = ptyWS ? "DISCONNECT" : "CONNECT PTY";
       conn.onclick = () => {
         if (ptyWS) {
@@ -641,7 +863,6 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         }
         const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
         const url = proto + window.location.host + "/api/v1/pty/ws?token=" + encodeURIComponent(client.getToken()) + "&armToken=" + encodeURIComponent(armToken);
-        // Single-use armToken is consumed during upgrade; reset UI immediately to LOCKED.
         resetArmUI();
         ptyWS = new WebSocket(url);
         ptyWS.onmessage = (ev) => {
@@ -654,12 +875,12 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
             }
           } catch (_e) {}
         };
-        ptyWS.onclose = () => { ptyWS = null; };
+        ptyWS.onclose = () => { ptyWS = null; renderDeck(); };
         conn.textContent = "DISCONNECT";
       };
       row.appendChild(inp);
       row.appendChild(conn);
-      body.appendChild(out);
+      body.appendChild(wrap);
       body.appendChild(row);
       break;
     }
@@ -670,14 +891,21 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       for (const s of svcs) {
         const row = document.createElement("div");
         row.className = "list-row";
+        const left = document.createElement("span");
+        left.className = "list-row-left";
+        const d = document.createElement("span");
+        d.className = "list-dot" + (s.up ? "" : " down");
+        d.setAttribute("aria-hidden", "true");
         const nameSpan = document.createElement("span");
         nameSpan.className = "list-row-name";
         nameSpan.textContent = String(s.name || "");
+        left.appendChild(d);
+        left.appendChild(nameSpan);
         const stSpan = document.createElement("span");
         stSpan.className = "list-row-status";
         stSpan.style.color = s.up ? "var(--fg)" : "var(--accent)";
         stSpan.textContent = (s.up ? "UP" : "DOWN") + " " + String(Number(s.latencyMs) || 0) + "ms";
-        row.appendChild(nameSpan);
+        row.appendChild(left);
         row.appendChild(stSpan);
         list.appendChild(row);
       }
@@ -685,7 +913,17 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       for (const item of hn.slice(0, 4)) {
         const row = document.createElement("div");
         row.className = "list-row";
-        row.textContent = String(item.title || "");
+        const left = document.createElement("span");
+        left.className = "list-row-left";
+        const d = document.createElement("span");
+        d.className = "list-dot muted-dot";
+        d.setAttribute("aria-hidden", "true");
+        const t = document.createElement("span");
+        t.className = "list-row-name";
+        t.textContent = String(item.title || "");
+        left.appendChild(d);
+        left.appendChild(t);
+        row.appendChild(left);
         list.appendChild(row);
       }
       if (!svcs.length && !hn.length) {
@@ -703,15 +941,18 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       const inp = document.createElement("input");
       inp.className = "input mono";
       inp.placeholder = "Quick note...";
+      inp.setAttribute("aria-label", "Quick note");
       const save = document.createElement("button");
       save.type = "button";
-      save.className = "btn";
-      save.textContent = "ADD";
-      save.onclick = () => {
+      save.className = "btn btn-pill";
+      setBtnContent(save, "plus", "ADD");
+      const submitNote = () => {
         if (!inp.value.trim()) return;
         client.sendCommand("note.create", "", { text: inp.value.trim() });
         inp.value = "";
       };
+      save.onclick = submitNote;
+      inp.onkeydown = (ev) => { if (ev.key === "Enter") submitNote(); };
       form.appendChild(inp);
       form.appendChild(save);
       const list = document.createElement("div");
@@ -719,7 +960,17 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       for (const n of notes.slice(0, 5)) {
         const r = document.createElement("div");
         r.className = "list-row";
-        r.textContent = n.text;
+        const left = document.createElement("span");
+        left.className = "list-row-left";
+        const d = document.createElement("span");
+        d.className = "list-dot muted-dot";
+        d.setAttribute("aria-hidden", "true");
+        const txt = document.createElement("span");
+        txt.className = "list-row-name";
+        txt.textContent = n.text;
+        left.appendChild(d);
+        left.appendChild(txt);
+        r.appendChild(left);
         list.appendChild(r);
       }
       body.appendChild(form);
@@ -728,8 +979,11 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     }
     case "files": {
       const upLabel = document.createElement("label");
-      upLabel.className = "btn";
-      upLabel.textContent = "UPLOAD FILE";
+      upLabel.className = "btn btn-pill";
+      upLabel.appendChild(createIcon("upload", 15));
+      const uTxt = document.createElement("span");
+      uTxt.textContent = "UPLOAD FILE";
+      upLabel.appendChild(uTxt);
       const up = document.createElement("input");
       up.type = "file";
       up.className = "hidden";
@@ -757,7 +1011,11 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         const a = document.createElement("a");
         a.href = "/api/v1/files/download/" + encodeURIComponent(f.name) + client.authQuery();
         a.className = "mono tiny list-link";
-        a.textContent = f.name + " (" + Math.ceil(f.size / 1024) + "KB)";
+        a.appendChild(createIcon("file", 13));
+        const fn = document.createElement("span");
+        fn.className = "list-row-name";
+        fn.textContent = f.name + " (" + Math.ceil(f.size / 1024) + "KB)";
+        a.appendChild(fn);
         list.appendChild(a);
       }
       body.appendChild(upLabel);
@@ -780,9 +1038,8 @@ function updateLiveMeters(): void {
   if (!deck) return;
   const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
   const all = [...(deck.stickyWidgets || []), ...(page.widgets || [])];
-  const theme = document.documentElement.getAttribute("data-theme") || "dark";
-  const fg = theme === "dark" ? "#F4F4F4" : "#0A0A0A";
-  const grid = theme === "dark" ? "#2A2A2A" : theme === "light" ? "#D0D0D0" : "#888888";
+  const pal = getPalette();
+  const shape = getDotShape();
 
   for (const raw of all) {
     const w = sanitizeWidget(raw);
@@ -790,10 +1047,13 @@ function updateLiveMeters(): void {
       const metric = String(w.config?.metric || "cpu");
       const val = metric === "gpu" ? telemetry.gpuPercent || 0 : telemetry.cpuPercent || 0;
       const pts = metric === "gpu" ? gpuHistory : cpuHistory;
+      const peak = pts.length ? Math.round(Math.max(...pts)) : Math.round(val);
       const ve = document.getElementById("val-" + w.id);
       if (ve) ve.textContent = Math.round(val) + "%";
+      const pe = document.getElementById("peak-" + w.id);
+      if (pe) pe.textContent = "PEAK " + peak + "%";
       const cv = document.getElementById("spark-" + w.id) as HTMLCanvasElement | null;
-      if (cv) drawSparkline(cv, pts, fg, "#D71921", 80, grid);
+      if (cv) drawSparkline(cv, pts, pal.fg, pal.accent, 80, pal.grid, shape);
     } else if (w.type === "gauge") {
       const metric = String(w.config?.metric || "mem");
       let val = 0;
@@ -801,30 +1061,92 @@ function updateLiveMeters(): void {
       else if (metric === "disk") val = telemetry.diskPercent || 0;
       else if (metric === "gpu") val = telemetry.gpuPercent || 0;
       else val = telemetry.cpuPercent || 0;
-      const ve = document.getElementById("gauge-val-" + w.id);
-      if (ve) ve.textContent = Math.round(val) + "%";
-      const fl = document.getElementById("gauge-fill-" + w.id);
-      if (fl) {
-        fl.style.width = Math.max(0, Math.min(100, val)) + "%";
-        fl.classList.toggle("critical", val >= 85);
+      const cv = document.getElementById("gauge-canvas-" + w.id) as HTMLCanvasElement | null;
+      if (cv) {
+        drawRadialGauge(cv, val, pal.fg, pal.dim, pal.accent, 85, shape);
+        cv.setAttribute("aria-valuenow", String(Math.round(val)));
+      }
+      const sub = document.getElementById("gauge-sub-" + w.id);
+      if (sub) {
+        const hot = Math.round(val) >= 85;
+        sub.textContent = hot ? "HIGH // " + Math.round(val) + "%" : "NOMINAL";
+        sub.classList.toggle("hot", hot);
       }
     }
+  }
+
+  const bars = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="agent-bar"]');
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    drawSegmentedBar(
+      b,
+      Number(b.dataset.progress) || 0,
+      pal.fg,
+      pal.dim,
+      pal.accent,
+      b.dataset.critical === "1",
+      20,
+      shape
+    );
   }
 }
 
 function renderClocks(): void {
-  const theme = document.documentElement.getAttribute("data-theme") || "dark";
-  const fg = theme === "dark" ? "#F4F4F4" : "#0A0A0A";
-  const dim = theme === "dark" ? "#1E1E1E" : theme === "light" ? "#E2E2E2" : "#FFFFFF";
-  const str = formatTime(new Date(), false);
+  const now = new Date();
+  const pal = getPalette();
+  const shape = getDotShape();
+  const timeStr = formatTime(now, false);
+  const dateStr = formatShortDate(now);
+  const colonCol = getTheme() === "eink" ? pal.fg : (now.getSeconds() % 2 === 0 ? pal.accent : pal.fg);
+
   const canvases = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="clock-canvas"]');
   for (let i = 0; i < canvases.length; i++) {
-    drawDotClock(canvases[i], str, fg, dim);
+    drawDotClock(canvases[i], timeStr, pal.fg, pal.clockDim, { shape, colonColor: colonCol });
   }
+  const dates = document.querySelectorAll<HTMLElement>('[data-role="clock-date"]');
+  for (let i = 0; i < dates.length; i++) {
+    dates[i].textContent = dateStr;
+  }
+
   const oled = document.getElementById("oled-clock") as HTMLCanvasElement | null;
   if (oled && !el("oled-screen").classList.contains("hidden")) {
-    drawDotClock(oled, formatTime(new Date(), true), "#F4F4F4", "#121212");
+    drawGlyphDialClock(oled, now, "#F4F4F4", "#1F1F1F", "#D71921");
   }
+}
+
+function renderVinylOnce(): void {
+  const pal = getPalette();
+  const playing = isMediaPlaying();
+  const discs = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="vinyl-canvas"]');
+  for (let i = 0; i < discs.length; i++) {
+    drawDotVinyl(discs[i], vinylAngle, pal.fg, pal.dim, pal.accent, playing);
+  }
+}
+
+function syncVinylAnimation(): void {
+  renderVinylOnce();
+  const shouldSpin = isMediaPlaying() && getTheme() !== "eink" && !prefersReducedMotion();
+  if (!shouldSpin) {
+    if (vinylRAF !== null) {
+      window.cancelAnimationFrame(vinylRAF);
+      vinylRAF = null;
+    }
+    return;
+  }
+  if (vinylRAF !== null) return;
+  let last = performance.now();
+  const tick = (now: number) => {
+    if (!isMediaPlaying() || getTheme() === "eink" || prefersReducedMotion() || document.hidden) {
+      vinylRAF = null;
+      return;
+    }
+    const dt = (now - last) / 1000;
+    last = now;
+    vinylAngle = (vinylAngle + dt * 0.9) % (Math.PI * 2);
+    renderVinylOnce();
+    vinylRAF = window.requestAnimationFrame(tick);
+  };
+  vinylRAF = window.requestAnimationFrame(tick);
 }
 
 function renderEditor(): void {
@@ -867,8 +1189,8 @@ function renderEditor(): void {
     };
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "btn";
-    del.textContent = "DEL";
+    del.className = "btn btn-pill";
+    setBtnContent(del, "trash", "DEL");
     del.setAttribute("aria-label", `Delete ${w.id}`);
     del.onclick = () => {
       page.widgets.splice(i, 1);
@@ -889,7 +1211,7 @@ function renderEditor(): void {
   for (const col of deck.collections || []) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "btn" + (col.enabled ? " btn-crimson" : "");
+    b.className = "btn btn-pill" + (col.enabled ? " btn-crimson" : "");
     b.textContent = `TRIGGER: ${col.name} (${col.enabled ? "ON" : "OFF"})`;
     b.onclick = () => {
       col.enabled = !col.enabled;
@@ -912,9 +1234,6 @@ function saveDeck(): void {
   }, headers);
 }
 
-function escapeHTML(s: string): string {
-  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] || c));
-}
-
 window.setInterval(renderClocks, 1000);
+document.addEventListener("visibilitychange", syncVinylAnimation);
 bootstrap();

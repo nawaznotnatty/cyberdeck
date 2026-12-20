@@ -88,36 +88,51 @@ func RenderEInkPNG(opts EInkOptions) ([]byte, error) {
 
 	img := image.NewPaletted(image.Rect(0, 0, w, h), pal)
 	fillRect(img, 0, 0, w, h, bgIdx)
-	// Outer hairline frame.
+	// Outer Nothing OS hairline frame with corner registration dots.
 	strokeRect(img, 12, 12, w-24, h-24, 2, borderIdx)
+	fillCircle(img, 24, h-24, 3, borderIdx)
+	fillCircle(img, w-24, h-24, 3, borderIdx)
 
-	// Header band.
-	headerH := 48
+	// Header band with circular crimson status indicator.
+	headerH := 50
 	fillRect(img, 14, 14, w-28, headerH, fgIdx)
-	drawText5x7(img, 28, 30, "CYBERDECK // HUD", 2, bgIdx)
+	fillCircle(img, 34, 39, 6, accentIdx)
+	drawText5x7(img, 50, 32, "CYBERDECK // HUD", 2, bgIdx)
 	badgeColor := bgIdx
 	if hostState == "LOCKED" || hostState == "SLEEPING" {
 		badgeColor = accentIdx
 	}
 	dateStr := strings.ToUpper(now.Format("Mon 02 Jan 2006"))
 	rightLabel := hostState + "  " + dateStr
-	drawText5x7(img, w-28-len(rightLabel)*12, 30, rightLabel, 2, badgeColor)
+	drawText5x7(img, w-28-len(rightLabel)*12, 32, rightLabel, 2, badgeColor)
 
-	// Large dot-matrix clock on left.
-	clockStr := now.Format("15:04")
-	clockScale := 9
-	if w < 600 {
-		clockScale = 5
+	// Subtle vertical dashed divider between clock and telemetry columns.
+	divX := w/2 - 28
+	footY := h - 108
+	if w >= 600 {
+		drawDashedVLine(img, divX, 82, footY-96, 6, 6, trackIdx)
 	}
-	drawText5x7(img, 36, 94, clockStr, clockScale, fgIdx)
-	// Sub-clock crimson accent bar + uptime.
-	fillRect(img, 36, 94+clockScale*8+10, 84, 6, accentIdx)
+
+	// Large Nothing OS circular-dot matrix clock on left.
+	clockStr := now.Format("15:04")
+	clockPitch := 10
+	clockRad := 4
+	if w < 600 {
+		clockPitch = 6
+		clockRad = 2
+	}
+	drawRoundClock5x7(img, 38, 108, clockStr, clockPitch, clockRad, fgIdx, accentIdx)
+	// Sub-clock crimson indicator dot + short rule + uptime.
+	subY := 108 + clockPitch*7 + 22
+	fillCircle(img, 42, subY+3, 4, accentIdx)
+	drawDashedHLine(img, 54, subY+3, 180, 5, 5, borderIdx)
 	upH := opts.Telemetry.UptimeSec / 3600
 	upM := (opts.Telemetry.UptimeSec % 3600) / 60
-	drawText5x7(img, 36, 94+clockScale*8+28, fmt.Sprintf("UP %02dH %02dM  LOAD %.2f", upH, upM, opts.Telemetry.Load1), 2, mutedIdx)
+	drawText5x7(img, 38, subY+20, fmt.Sprintf("UP %02dH %02dM  LOAD %.2f", upH, upM, opts.Telemetry.Load1), 2, mutedIdx)
+	drawText5x7(img, 38, subY+46, "NOTHING OS // N-DOT", 2, mutedIdx)
 
-	// Telemetry bar column on right.
-	barX := w/2 - 10
+	// Segmented 20-dot Nothing OS telemetry column on right.
+	barX := w/2 - 8
 	barW := w - barX - 36
 	if barW < 180 {
 		barX = 36
@@ -146,23 +161,21 @@ func RenderEInkPNG(opts EInkOptions) ([]byte, error) {
 	for _, m := range meters {
 		drawText5x7(img, barX, y, m.label, 2, fgIdx)
 		drawText5x7(img, barX+barW-len(m.text)*12, y, m.text, 2, fgIdx)
-		y += 22
-		fillRect(img, barX, y, barW, 18, trackIdx)
-		strokeRect(img, barX, y, barW, 18, 1, borderIdx)
-		fillW := int(math.Round(float64(barW-2) * m.val / 100.0))
+		y += 26
 		barColor := fgIdx
-		if m.val >= 85 {
+		if m.label == "BAT" {
+			if m.val <= 20 {
+				barColor = accentIdx
+			}
+		} else if m.val >= 85 {
 			barColor = accentIdx
 		}
-		if fillW > 0 {
-			fillRect(img, barX+1, y+1, fillW, 16, barColor)
-		}
-		y += 34
+		drawSegmentedDots(img, barX, y, barW, 20, m.val, barColor, trackIdx)
+		y += 30
 	}
 
-	// Bottom Agent Status & Media strip.
-	footY := h - 110
-	fillRect(img, 28, footY, w-56, 2, borderIdx)
+	// Bottom Agent Status & Media strip with dashed Nothing OS divider.
+	drawDashedHLine(img, 30, footY, w-60, 6, 5, borderIdx)
 	agentState := strings.ToUpper(opts.AgentTile.State)
 	if agentState == "" {
 		agentState = "IDLE"
@@ -174,12 +187,12 @@ func RenderEInkPNG(opts EInkOptions) ([]byte, error) {
 	if len(agentMsg) > 40 {
 		agentMsg = agentMsg[:40]
 	}
-	stateColor := fgIdx
-	if agentState == "BLOCKED" || agentState == "ERROR" {
+	stateColor := mutedIdx
+	if agentState == "RUNNING" || agentState == "BLOCKED" || agentState == "ERROR" {
 		stateColor = accentIdx
 	}
-	fillRect(img, 28, footY+18, 12, 14, stateColor)
-	drawText5x7(img, 50, footY+18, "AGENT: "+agentState+"  //  "+strings.ToUpper(agentMsg), 2, fgIdx)
+	fillCircle(img, 36, footY+27, 6, stateColor)
+	drawText5x7(img, 52, footY+20, "AGENT: "+agentState+"  //  "+strings.ToUpper(agentMsg), 2, fgIdx)
 
 	mediaLine := opts.MediaTitle
 	if mediaLine == "" {
@@ -188,7 +201,7 @@ func RenderEInkPNG(opts EInkOptions) ([]byte, error) {
 	if len(mediaLine) > 48 {
 		mediaLine = mediaLine[:48]
 	}
-	drawText5x7(img, 28, footY+52, "MEDIA: "+strings.ToUpper(mediaLine), 2, mutedIdx)
+	drawText5x7(img, 30, footY+52, "MEDIA: "+strings.ToUpper(mediaLine), 2, mutedIdx)
 
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.BestCompression}
@@ -196,6 +209,90 @@ func RenderEInkPNG(opts EInkOptions) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func fillCircle(img *image.Paletted, cx, cy, r int, idx uint8) {
+	b := img.Bounds()
+	r2 := r * r
+	for dy := -r; dy <= r; dy++ {
+		yy := cy + dy
+		if yy < b.Min.Y || yy >= b.Max.Y {
+			continue
+		}
+		for dx := -r; dx <= r; dx++ {
+			xx := cx + dx
+			if xx < b.Min.X || xx >= b.Max.X {
+				continue
+			}
+			if dx*dx+dy*dy <= r2 {
+				img.SetColorIndex(xx, yy, idx)
+			}
+		}
+	}
+}
+
+func drawDashedHLine(img *image.Paletted, x, y, width, dash, gap int, idx uint8) {
+	for dx := 0; dx < width; dx += dash + gap {
+		seg := dash
+		if dx+seg > width {
+			seg = width - dx
+		}
+		fillRect(img, x+dx, y, seg, 2, idx)
+	}
+}
+
+func drawDashedVLine(img *image.Paletted, x, y, height, dash, gap int, idx uint8) {
+	for dy := 0; dy < height; dy += dash + gap {
+		seg := dash
+		if dy+seg > height {
+			seg = height - dy
+		}
+		fillRect(img, x, y+dy, 2, seg, idx)
+	}
+}
+
+func drawSegmentedDots(img *image.Paletted, x, y, width, count int, pct float64, fgIdx, dimIdx uint8) {
+	if count <= 0 {
+		return
+	}
+	lit := int(math.Round(pct / 100.0 * float64(count)))
+	step := float64(width) / float64(count)
+	rad := int(math.Min(6, step*0.34))
+	if rad < 2 {
+		rad = 2
+	}
+	cy := y + rad + 1
+	for i := 0; i < count; i++ {
+		cx := x + int(math.Round((float64(i)+0.5)*step))
+		col := dimIdx
+		if i < lit {
+			col = fgIdx
+		}
+		fillCircle(img, cx, cy, rad, col)
+	}
+}
+
+func drawRoundClock5x7(img *image.Paletted, x, y int, text string, pitch, rad int, fgIdx, colonIdx uint8) {
+	cx := x
+	for _, r := range strings.ToUpper(text) {
+		g, ok := font5x7[r]
+		if !ok {
+			g = font5x7[' ']
+		}
+		dotCol := fgIdx
+		if r == ':' {
+			dotCol = colonIdx
+		}
+		for row := 0; row < 7; row++ {
+			bits := g[row]
+			for col := 0; col < 5; col++ {
+				if (bits>>(4-col))&1 == 1 {
+					fillCircle(img, cx+col*pitch+pitch/2, y+row*pitch+pitch/2, rad, dotCol)
+				}
+			}
+		}
+		cx += 6 * pitch
+	}
 }
 
 func clampPct(v float64) float64 {

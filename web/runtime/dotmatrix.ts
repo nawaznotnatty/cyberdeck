@@ -1,6 +1,16 @@
 /**
- * Compact 5x7 dot-matrix glyphs shared between modern and legacy canvas clocks.
+ * Nothing OS dot-matrix typography, radial ring gauges, segmented dot bars,
+ * dotted telemetry sparklines, Glyph dial AOD clock, and spinning dot-vinyl disc.
+ * Shared across both modern (/app/) and strict ES5 legacy (/legacy/) builds.
+ * Uses only Canvas 2D primitives supported since Chromium 30 / iOS 9 Safari.
  */
+export type DotShape = "circle" | "square";
+
+export interface DotClockOptions {
+  shape?: DotShape;
+  colonColor?: string;
+}
+
 export const DOT_FONT: Record<string, string[]> = {
   "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
   "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
@@ -12,62 +22,392 @@ export const DOT_FONT: Record<string, string[]> = {
   "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
   "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
   "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+  "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
+  "B": ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
+  "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+  "D": ["11100", "10010", "10001", "10001", "10001", "10010", "11100"],
+  "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+  "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+  "G": ["01110", "10001", "10000", "10111", "10001", "10001", "01111"],
+  "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+  "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+  "J": ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
+  "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
+  "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+  "M": ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
+  "N": ["10001", "10001", "11001", "10101", "10011", "10001", "10001"],
+  "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+  "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+  "Q": ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
+  "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+  "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+  "T": ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+  "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+  "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+  "W": ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
+  "X": ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
+  "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
+  "Z": ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
   ":": ["00000", "00100", "00100", "00000", "00100", "00100", "00000"],
+  "%": ["11001", "11010", "00010", "00100", "01000", "01011", "10011"],
+  "/": ["00001", "00001", "00010", "00100", "01000", "10000", "10000"],
+  ".": ["00000", "00000", "00000", "00000", "00000", "00110", "00110"],
+  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
+  "+": ["00000", "00100", "00100", "11111", "00100", "00100", "00000"],
   " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
 };
 
-export function drawDotClock(canvas: HTMLCanvasElement, text: string, fg: string, dim: string): void {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.clearRect(0, 0, w, h);
-  const chars = text.split("");
-  const colsPerChar = 6;
-  const totalCols = chars.length * colsPerChar - 1;
-  const dotSize = Math.max(2, Math.floor(Math.min(w / totalCols, h / 8) * 0.78));
-  const step = Math.max(dotSize + 1, Math.floor(Math.min(w / totalCols, h / 7.5)));
-  const startX = Math.floor((w - totalCols * step) / 2);
-  const startY = Math.floor((h - 7 * step) / 2);
+function drawDot(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  shape: DotShape
+): void {
+  if (shape === "square") {
+    ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
+    return;
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, Math.max(0.75, size * 0.48), 0, Math.PI * 2, false);
+  ctx.fill();
+}
 
-  for (let c = 0; c < chars.length; c++) {
-    const g = DOT_FONT[chars[c]] || DOT_FONT[" "];
-    for (let r = 0; r < 7; r++) {
-      for (let x = 0; x < 5; x++) {
-        ctx.fillStyle = g[r].charAt(x) === "1" ? fg : dim;
-        ctx.fillRect(startX + (c * colsPerChar + x) * step, startY + r * step, dotSize, dotSize);
+export function drawDotClock(
+  canvas: HTMLCanvasElement,
+  text: string,
+  fg: string,
+  dim: string,
+  opts?: DotClockOptions
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var shape: DotShape = opts && opts.shape ? opts.shape : "circle";
+  var colonColor = opts && opts.colonColor ? opts.colonColor : fg;
+
+  ctx.clearRect(0, 0, w, h);
+  var chars = String(text || "").toUpperCase().split("");
+  if (!chars.length) return;
+
+  var colsPerChar = 6;
+  var totalCols = chars.length * colsPerChar - 1;
+  var step = Math.max(2, Math.floor(Math.min(w / totalCols, h / 7.4)));
+  var dotSize = Math.max(2, step * 0.82);
+  var startX = Math.floor((w - totalCols * step) / 2) + step / 2;
+  var startY = Math.floor((h - 7 * step) / 2) + step / 2;
+
+  for (var c = 0; c < chars.length; c++) {
+    var ch = chars[c];
+    var g = DOT_FONT[ch] || DOT_FONT[" "];
+    for (var r = 0; r < 7; r++) {
+      for (var x = 0; x < 5; x++) {
+        var on = g[r].charAt(x) === "1";
+        if (on) {
+          ctx.fillStyle = ch === ":" ? colonColor : fg;
+        } else if (dim && dim !== "transparent") {
+          ctx.fillStyle = dim;
+        } else {
+          continue;
+        }
+        drawDot(ctx, startX + (c * colsPerChar + x) * step, startY + r * step, dotSize, shape);
       }
     }
   }
 }
 
-export function drawSparkline(canvas: HTMLCanvasElement, pts: number[], fg: string, accent: string, threshold: number, gridColor?: string): void {
-  const ctx = canvas.getContext("2d");
+/**
+ * Nothing OS Glyph / AOD circular dial clock: 60 circumference second-dots
+ * framing the circular-dot HH:MM:SS readout and compact date stamp.
+ */
+export function drawGlyphDialClock(
+  canvas: HTMLCanvasElement,
+  now: Date,
+  fg: string,
+  dim: string,
+  accent: string
+): void {
+  var ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const w = canvas.width;
-  const h = canvas.height;
+  var w = canvas.width;
+  var h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-  ctx.strokeStyle = gridColor || "#2A2A2A";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(0, Math.floor(h / 2) + 0.5);
-  ctx.lineTo(w, Math.floor(h / 2) + 0.5);
-  ctx.stroke();
+
+  var cx = w / 2;
+  var cy = h / 2;
+  var radius = Math.min(w, h) * 0.44;
+  var sec = now.getSeconds();
+
+  // 60-dot outer Glyph seconds ring.
+  for (var i = 0; i < 60; i++) {
+    var angle = (i / 60) * Math.PI * 2 - Math.PI / 2;
+    var px = cx + Math.cos(angle) * radius;
+    var py = cy + Math.sin(angle) * radius;
+    var isMajor = i % 5 === 0;
+    if (i === sec) {
+      ctx.fillStyle = accent;
+      drawDot(ctx, px, py, 9, "circle");
+    } else if (i < sec) {
+      ctx.fillStyle = fg;
+      drawDot(ctx, px, py, isMajor ? 5.5 : 3.6, "circle");
+    } else {
+      ctx.fillStyle = dim;
+      drawDot(ctx, px, py, isMajor ? 4.4 : 2.6, "circle");
+    }
+  }
+
+  // Inner dot-matrix HH:MM:SS readout.
+  var timeStr = formatTime(now, true);
+  var chars = timeStr.split("");
+  var colsPerChar = 6;
+  var totalCols = chars.length * colsPerChar - 1;
+  var maxW = radius * 1.56;
+  var step = Math.max(2, Math.floor(maxW / totalCols));
+  var dotSize = Math.max(2, step * 0.8);
+  var startX = cx - (totalCols * step) / 2 + step / 2;
+  var startY = cy - 7 * step * 0.55 + step / 2;
+
+  for (var c = 0; c < chars.length; c++) {
+    var ch = chars[c];
+    var g = DOT_FONT[ch] || DOT_FONT[" "];
+    for (var r = 0; r < 7; r++) {
+      for (var x = 0; x < 5; x++) {
+        var on = g[r].charAt(x) === "1";
+        if (!on) continue;
+        ctx.fillStyle = ch === ":" ? (sec % 2 === 0 ? accent : fg) : fg;
+        drawDot(ctx, startX + (c * colsPerChar + x) * step, startY + r * step, dotSize, "circle");
+      }
+    }
+  }
+
+  // Tiny dot-matrix date line below time.
+  var days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+  var months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  var dateStr = days[now.getDay()] + " " + pad2(now.getDate()) + " " + months[now.getMonth()];
+  var dChars = dateStr.split("");
+  var dCols = dChars.length * 6 - 1;
+  var dStep = Math.max(1.5, Math.floor((radius * 1.15) / dCols));
+  var dSize = Math.max(1.5, dStep * 0.82);
+  var dX = cx - (dCols * dStep) / 2 + dStep / 2;
+  var dY = startY + 7 * step + 18;
+  ctx.fillStyle = dim === "#141414" ? "#8E8E8E" : "#969696";
+  for (var dc = 0; dc < dChars.length; dc++) {
+    var dg = DOT_FONT[dChars[dc]] || DOT_FONT[" "];
+    for (var dr = 0; dr < 7; dr++) {
+      for (var dx = 0; dx < 5; dx++) {
+        if (dg[dr].charAt(dx) === "1") {
+          drawDot(ctx, dX + (dc * 6 + dx) * dStep, dY + dr * dStep, dSize, "circle");
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Nothing OS 24-tick radial dot gauge (270-degree dial arc).
+ */
+export function drawRadialGauge(
+  canvas: HTMLCanvasElement,
+  percent: number,
+  fg: string,
+  dim: string,
+  accent: string,
+  threshold: number,
+  shape?: DotShape
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  var pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  var rounded = Math.round(pct);
+  var isHot = rounded >= threshold;
+  var ticks = 24;
+  var lit = Math.round((pct / 100) * ticks);
+  var cx = w / 2;
+  var cy = h / 2 + 2;
+  var radius = Math.min(w, h) * 0.39;
+  var startAngle = Math.PI * 0.75; // 135 deg
+  var sweep = Math.PI * 1.5;       // 270 deg
+  var dotSz = Math.max(4, Math.min(w, h) * 0.068);
+
+  for (var i = 0; i < ticks; i++) {
+    var a = startAngle + (i / (ticks - 1)) * sweep;
+    var tx = cx + Math.cos(a) * radius;
+    var ty = cy + Math.sin(a) * radius;
+    if (i < lit) {
+      ctx.fillStyle = isHot ? accent : fg;
+    } else {
+      ctx.fillStyle = dim;
+    }
+    drawDot(ctx, tx, ty, dotSz, dotShape);
+  }
+
+  // Centered crisp dot-matrix/tabular numeral + small red status dot if hot.
+  var label = String(Math.round(pct));
+  ctx.fillStyle = isHot ? accent : fg;
+  ctx.font = "700 " + String(Math.round(Math.min(w, h) * 0.27)) + "px ui-monospace, Menlo, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label + "%", cx, cy + 1);
+
+  if (isHot) {
+    ctx.fillStyle = accent;
+    drawDot(ctx, cx, cy + radius * 0.62, 6, dotShape);
+  }
+}
+
+/**
+ * Nothing OS 20-segment dot progress strip (replaces flat rectangular progress bars).
+ */
+export function drawSegmentedBar(
+  canvas: HTMLCanvasElement,
+  percent: number,
+  fg: string,
+  dim: string,
+  accent: string,
+  critical: boolean,
+  segments?: number,
+  shape?: DotShape
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var count = segments || 20;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  var pct = Math.max(0, Math.min(100, Number(percent) || 0));
+  var lit = Math.round((pct / 100) * count);
+  var step = w / count;
+  var sz = Math.min(h * 0.78, step * 0.7);
+  var cy = h / 2;
+
+  for (var i = 0; i < count; i++) {
+    ctx.fillStyle = i < lit ? (critical ? accent : fg) : dim;
+    drawDot(ctx, i * step + step / 2, cy, sz, dotShape);
+  }
+}
+
+/**
+ * Nothing OS dotted-grid telemetry sparkline with sparse dot markers and terminal beacon.
+ */
+export function drawSparkline(
+  canvas: HTMLCanvasElement,
+  pts: number[],
+  fg: string,
+  accent: string,
+  threshold: number,
+  gridColor?: string,
+  shape?: DotShape
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  // Dotted baseline rails (25%, 50%, 75%) — zero continuous harsh grid.
+  var gc = gridColor || "#2A2A2A";
+  ctx.fillStyle = gc;
+  var levels = [0.25, 0.5, 0.75];
+  var padY = 8;
+  var usableH = h - padY * 2;
+  for (var l = 0; l < levels.length; l++) {
+    var ly = Math.round(padY + usableH * levels[l]);
+    for (var gx = 4; gx < w - 2; gx += 12) {
+      drawDot(ctx, gx, ly, l === 1 ? 2.4 : 1.6, dotShape);
+    }
+  }
 
   if (!pts.length) return;
-  const last = pts[pts.length - 1];
-  ctx.strokeStyle = last >= threshold ? accent : fg;
+  var count = pts.length;
+  var last = pts[count - 1];
+  var isHot = last >= threshold;
+  var lineColor = isHot ? accent : fg;
+
+  ctx.strokeStyle = lineColor;
   ctx.lineWidth = 2;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
   ctx.beginPath();
-  const count = pts.length;
-  for (let i = 0; i < count; i++) {
-    const x = count === 1 ? w : (i / (count - 1)) * w;
-    const clamped = Math.max(0, Math.min(100, pts[i]));
-    const y = h - 4 - (clamped / 100) * (h - 8);
+  var lastX = w - 6;
+  var lastY = h - padY;
+  for (var i = 0; i < count; i++) {
+    var x = count === 1 ? w - 6 : 6 + (i / (count - 1)) * (w - 14);
+    var clamped = Math.max(0, Math.min(100, pts[i]));
+    var y = h - padY - (clamped / 100) * usableH;
     if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
+    lastX = x;
+    lastY = y;
   }
   ctx.stroke();
+
+  // Sparse Nothing OS data nodes along curve.
+  var stride = Math.max(1, Math.floor(count / 10));
+  ctx.fillStyle = lineColor;
+  for (var j = 0; j < count - 1; j += stride) {
+    var nx = count === 1 ? w - 6 : 6 + (j / (count - 1)) * (w - 14);
+    var nc = Math.max(0, Math.min(100, pts[j]));
+    var ny = h - padY - (nc / 100) * usableH;
+    drawDot(ctx, nx, ny, 4, dotShape);
+  }
+
+  // Terminal live dot beacon (crisp outer ring + crimson/primary core).
+  ctx.fillStyle = isHot ? accent : fg;
+  drawDot(ctx, lastX, lastY, 7, dotShape);
+}
+
+/**
+ * Nothing OS dot-matrix vinyl disc for the MEDIA widget.
+ */
+export function drawDotVinyl(
+  canvas: HTMLCanvasElement,
+  angle: number,
+  fg: string,
+  dim: string,
+  accent: string,
+  playing: boolean
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  var cx = w / 2;
+  var cy = h / 2;
+  var maxR = Math.min(w, h) * 0.44;
+
+  // Outer dashed/dotted groove rings.
+  var rings = [
+    { r: maxR, n: 24, sz: 2.8, col: dim },
+    { r: maxR * 0.72, n: 18, sz: 2.6, col: playing ? fg : dim },
+    { r: maxR * 0.46, n: 12, sz: 2.2, col: dim },
+  ];
+  for (var ri = 0; ri < rings.length; ri++) {
+    var rg = rings[ri];
+    ctx.fillStyle = rg.col;
+    for (var i = 0; i < rg.n; i++) {
+      var a = angle + (i / rg.n) * Math.PI * 2;
+      drawDot(ctx, cx + Math.cos(a) * rg.r, cy + Math.sin(a) * rg.r, rg.sz, "circle");
+    }
+  }
+
+  // Index marker dot on outer ring.
+  ctx.fillStyle = playing ? accent : fg;
+  drawDot(ctx, cx + Math.cos(angle) * maxR, cy + Math.sin(angle) * maxR, 4.6, "circle");
+
+  // Center spindle dot.
+  ctx.fillStyle = playing ? accent : fg;
+  drawDot(ctx, cx, cy, 8, "circle");
 }
 
 export function pad2(n: number): string {
@@ -76,4 +416,10 @@ export function pad2(n: number): string {
 
 export function formatTime(d: Date, showSec: boolean): string {
   return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + (showSec ? ":" + pad2(d.getSeconds()) : "");
+}
+
+export function formatShortDate(d: Date): string {
+  var days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+  var months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+  return days[d.getDay()] + " " + pad2(d.getDate()) + " " + months[d.getMonth()];
 }

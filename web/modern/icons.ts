@@ -1,0 +1,79 @@
+import { DOT_FONT } from "../runtime/dotmatrix";
+
+/**
+ * Pure monochrome inline SVG icon set (1.75px uniform stroke, zero emoji, zero external deps).
+ */
+const SVG_PATHS: Record<string, string> = {
+  play: '<polygon points="7,4 20,12 7,20" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/>',
+  prev: '<rect x="5" y="5" width="2.5" height="14" fill="currentColor" stroke="none"/><polygon points="19,5 9,12 19,19" fill="currentColor" stroke="none"/>',
+  next: '<rect x="16.5" y="5" width="2.5" height="14" fill="currentColor" stroke="none"/><polygon points="5,5 15,12 5,19" fill="currentColor" stroke="none"/>',
+  volume: '<polygon points="4,9 8,9 13,5 13,19 8,15 4,15"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19.5 6a8.5 8.5 0 0 1 0 12"/>',
+  mute: '<polygon points="4,9 8,9 13,5 13,19 8,15 4,15"/><line x1="16.5" y1="9" x2="21.5" y2="15"/><line x1="21.5" y1="9" x2="16.5" y2="15"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.6-1.7"/>',
+  moon: '<path d="M19 14.5A7.5 7.5 0 1 1 9.5 5a6 6 0 0 0 9.5 9.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><line x1="12" y1="2.5" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="21.5"/><line x1="2.5" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="21.5" y2="12"/><line x1="5.2" y1="5.2" x2="7" y2="7"/><line x1="17" y1="17" x2="18.8" y2="18.8"/><line x1="18.8" y1="5.2" x2="17" y2="7"/><line x1="7" y1="17" x2="5.2" y2="18.8"/>',
+  eink: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16" stroke-dasharray="2 2"/><circle cx="12" cy="8" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="16" r="1.3" fill="currentColor" stroke="none"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><polyline points="12,7.5 12,12 15.5,14"/>',
+  edit: '<path d="M4 20h4l10.5-10.5a2 2 0 0 0-2.8-2.8L5.2 17.2 4 20z"/><line x1="13.5" y1="6.5" x2="17.5" y2="10.5"/>',
+  plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6.5 7l1 13h9l1-13"/>',
+  close: '<line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/>',
+  save: '<path d="M5 4h11l3 3v13H5z"/><rect x="8" y="4" width="7" height="5"/><rect x="8" y="13" width="8" height="7"/>',
+  upload: '<path d="M12 16V4"/><polyline points="7,9 12,4 17,9"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/>',
+  file: '<path d="M6 3h8l4 4v14H6z"/><polyline points="14,3 14,7 18,7"/>',
+  mirror: '<rect x="3" y="4.5" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16.5" x2="12" y2="20"/>',
+  terminal: '<polyline points="5,8 9.5,12 5,16"/><line x1="12" y1="16" x2="19" y2="16"/>',
+};
+
+export function createIcon(name: string, size = 18): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("n-icon");
+  svg.innerHTML = SVG_PATHS[name] || "";
+  return svg;
+}
+
+/**
+ * Generates a razor-sharp inline SVG circular dot-matrix wordmark (N-Dot style)
+ * that inherits currentColor across Dark, Light, and E-Ink themes.
+ */
+export function createDotWordmark(text: string, dotRadius = 1.4, pitch = 3.6): SVGSVGElement {
+  const chars = text.toUpperCase().split("");
+  const cols = chars.length * 6 - 1;
+  const w = Math.ceil(cols * pitch);
+  const h = Math.ceil(7 * pitch);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  svg.setAttribute("height", "20");
+  svg.setAttribute("width", String(Math.round((w / h) * 20)));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", text);
+  svg.classList.add("n-wordmark-svg");
+
+  const parts: string[] = [];
+  for (let c = 0; c < chars.length; c++) {
+    const g = DOT_FONT[chars[c]] || DOT_FONT[" "];
+    for (let r = 0; r < 7; r++) {
+      for (let x = 0; x < 5; x++) {
+        if (g[r].charAt(x) === "1") {
+          const cx = ((c * 6 + x) * pitch + pitch / 2).toFixed(1);
+          const cy = (r * pitch + pitch / 2).toFixed(1);
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="${dotRadius}"/>`);
+        }
+      }
+    }
+  }
+  svg.setAttribute("fill", "currentColor");
+  svg.innerHTML = parts.join("");
+  return svg;
+}
