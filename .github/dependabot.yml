@@ -5,18 +5,45 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      go-deps:
+        patterns:
+          - "*"
 
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      web-dev:
+        patterns:
+          - "*"
+    ignore:
+      # ES5 build toolchain (AGENTS.md invariant #7): bump majors deliberately with ES5 gate verification.
+      # TypeScript 7 removes target: "es5"; Babel 8 and es-check 9 carry breaking toolchain changes.
+      - dependency-name: typescript
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@babel/core"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@babel/preset-env"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: es-check
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: docker
     directory: /clients/android

@@ -8,6 +8,12 @@
 *.dylib
 *.test
 *.out
+coverage.out
+*.cov
+*.log
+*.orig
+*.rej
+*.bak
 /cyberdeck
 /cyberdeck-satellite
 cmd/cyberdeck/rsrc_windows_*.syso
@@ -20,14 +26,20 @@ internal/transport/static/legacy/
 internal/transport/static/runtime/
 !internal/transport/static/.gitkeep
 
-# Local runtime state
+# Local runtime state & secrets
 .cyberdeck/
+.env
+.env.*
+!.env.example
 *.db
 *.db-wal
 *.db-shm
 launch.secret
 *.pem
 *.key
+*.p12
+*.pfx
+*.csr
 
 # Android
 clients/android/build/
