@@ -1,0 +1,200 @@
+package transport
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+)
+
+const (
+	// IdempotencyKeyHeader is optionally supplied by clients on supported state-changing POST endpoints.
+	IdempotencyKeyHeader = "Idempotency-Key"
+	maxIdempotencyKeyLen = 128
+	maxIdempotencyItems  = 512
+	idempotencyTTL       = 24 * time.Hour
+)
+
+type idemState int
+
+const (
+	idemNew idemState = iota
+	idemInFlight
+	idemCompleted
+	idemConflictPayload
+)
+
+type idemEntry struct {
+	reqHash   string
+	inFlight  bool
+	status    int
+	body      []byte
+	createdAt time.Time
+}
+
+type idempotencyStore struct {
+	mu      sync.Mutex
+	entries map[string]*idemEntry
+	order   []string
+	ttl     time.Duration
+	maxSize int
+	now     func() time.Time
+}
+
+func newIdempotencyStore() *idempotencyStore {
+	return &idempotencyStore{
+		entries: make(map[string]*idemEntry),
+		ttl:     idempotencyTTL,
+		maxSize: maxIdempotencyItems,
+		now:     time.Now,
+	}
+}
+
+// claim atomically reserves key for reqHash.
+// Zero TOCTOU: check and reservation execute inside a single mutex critical section.
+func (s *idempotencyStore) claim(key, reqHash string) (idemState, int, []byte) {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(now)
+
+	if existing, ok := s.entries[key]; ok {
+		if existing.reqHash != reqHash {
+			return idemConflictPayload, 0, nil
+		}
+		if existing.inFlight {
+			return idemInFlight, 0, nil
+		}
+		cp := make([]byte, len(existing.body))
+		copy(cp, existing.body)
+		return idemCompleted, existing.status, cp
+	}
+
+	if len(s.entries) >= s.maxSize && len(s.order) > 0 {
+		evict := s.order[0]
+		s.order = s.order[1:]
+		delete(s.entries, evict)
+	}
+	s.entries[key] = &idemEntry{
+		reqHash:   reqHash,
+		inFlight:  true,
+		createdAt: now,
+	}
+	s.order = append(s.order, key)
+	return idemNew, 0, nil
+}
+
+func (s *idempotencyStore) complete(key string, status int, body []byte) {
+	cp := make([]byte, len(body))
+	copy(cp, body)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e, ok := s.entries[key]; ok {
+		e.inFlight = false
+		e.status = status
+		e.body = cp
+	}
+}
+
+func (s *idempotencyStore) release(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.entries, key)
+}
+
+func (s *idempotencyStore) pruneLocked(now time.Time) {
+	kept := s.order[:0]
+	for _, k := range s.order {
+		e, ok := s.entries[k]
+		if !ok {
+			continue
+		}
+		if !e.inFlight && now.Sub(e.createdAt) > s.ttl {
+			delete(s.entries, k)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	s.order = kept
+}
+
+func hashRequestBody(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func normalizeIdempotencyKey(raw string) (string, bool) {
+	k := strings.TrimSpace(raw)
+	if len(k) > maxIdempotencyKeyLen {
+		return "", false
+	}
+	return k, true
+}
+
+// DeckETag returns a deterministic strong ETag for a canonical Deck.
+func DeckETag(d domain.Deck) string {
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf(`"deck-%s"`, hex.EncodeToString(sum[:])[:16])
+}
+
+func statusToErrorCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "BAD_REQUEST"
+	case http.StatusUnauthorized:
+		return "UNAUTHORIZED"
+	case http.StatusForbidden:
+		return "FORBIDDEN"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusConflict:
+		return "CONFLICT"
+	case http.StatusPreconditionFailed:
+		return "PRECONDITION_FAILED"
+	case http.StatusRequestEntityTooLarge:
+		return "PAYLOAD_TOO_LARGE"
+	case http.StatusUnprocessableEntity:
+		return "UNPROCESSABLE_ENTITY"
+	case http.StatusNotImplemented:
+		return "NOT_IMPLEMENTED"
+	case http.StatusBadGateway:
+		return "BAD_GATEWAY"
+	case http.StatusServiceUnavailable:
+		return "SERVICE_UNAVAILABLE"
+	default:
+		if status >= 500 {
+			return "INTERNAL_ERROR"
+		}
+		return "ERROR"
+	}
+}
+
+// WriteJSON sends a JSON response with an explicit application/json Content-Type header.
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// WriteError sends a consistent JSON error payload containing both "error" (legacy contract) and "code".
+func WriteError(w http.ResponseWriter, status int, msg string) {
+	WriteErrorCode(w, status, statusToErrorCode(status), msg)
+}
+
+// WriteErrorCode sends a consistent JSON error payload with an explicit machine-readable code.
+func WriteErrorCode(w http.ResponseWriter, status int, code, msg string) {
+	WriteJSON(w, status, map[string]string{
+		"error": msg,
+		"code":  code,
+	})
+}

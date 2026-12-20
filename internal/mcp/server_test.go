@@ -159,7 +159,7 @@ func TestMCPExtendedTools(t *testing.T) {
 		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
 		"params": map[string]any{"name": "cyberdeck_get_telemetry"},
 	}).Result))
-	for _, key := range []string{`"netRxBps":12345`, `"netTxBps":6789`, `"fanRpm":1400`, `"gpuName":"RTX Test"`, `"containers":3`, `"uptimeSec":7200`, `"topProcs"`} {
+	for _, key := range []string{`"diskPct":`, `"diskPercent":`, `"netRxBps":12345`, `"netTxBps":6789`, `"fanRpm":1400`, `"gpuName":"RTX Test"`, `"containers":3`, `"uptimeSec":7200`, `"topProcs"`} {
 		if !strings.Contains(telRaw, key) {
 			t.Fatalf("cyberdeck_get_telemetry missing %s in %s", key, telRaw)
 		}

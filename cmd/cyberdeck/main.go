@@ -163,13 +163,13 @@ func main() {
 	defer pluginHost.Close()
 
 	engine := app.NewEngine(st, ms, hub, bundle, logger)
-	if fp, ok := bundle.Feeds.(*feeds.Provider); ok && fp != nil {
+	if ps, ok := bundle.Feeds.(providers.ServiceProbeSetter); ok && ps != nil {
 		engine.SetProbeSyncer(func(probes []domain.ServiceProbe) {
-			converted := make([]feeds.ServiceProbe, 0, len(probes))
+			converted := make([]providers.ServiceProbe, 0, len(probes))
 			for _, p := range probes {
-				converted = append(converted, feeds.ServiceProbe{Name: p.Name, Target: p.Target})
+				converted = append(converted, providers.ServiceProbe{Name: p.Name, Target: p.Target})
 			}
-			fp.SetServiceProbes(converted)
+			ps.SetServiceProbes(converted)
 		})
 	}
 	engine.SyncServiceProbes(st.GetDeck().ServiceProbes)
@@ -252,41 +252,41 @@ func main() {
 		srv.OnFilesList = func(w http.ResponseWriter, r *http.Request) {
 			files, err := bundle.Feeds.ListFiles()
 			if err != nil {
-				http.Error(w, `{"error":"list failed"}`, http.StatusInternalServerError)
+				logger.Error("list drop files failed", "error", err)
+				transport.WriteError(w, http.StatusInternalServerError, "failed to list files")
 				return
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
+			transport.WriteJSON(w, http.StatusOK, map[string]any{"files": files})
 		}
 		srv.OnFilesUpload = func(w http.ResponseWriter, r *http.Request) {
 			r.Body = http.MaxBytesReader(w, r.Body, feeds.MaxDropFileBytes+(1<<20))
 			if err := r.ParseMultipartForm(8 << 20); err != nil {
-				http.Error(w, `{"error":"invalid or oversized multipart payload"}`, http.StatusRequestEntityTooLarge)
+				transport.WriteError(w, http.StatusRequestEntityTooLarge, "invalid or oversized multipart payload")
 				return
 			}
 			file, header, err := r.FormFile("file")
 			if err != nil {
-				http.Error(w, `{"error":"missing file field"}`, http.StatusBadRequest)
+				transport.WriteError(w, http.StatusBadRequest, "missing file field")
 				return
 			}
 			defer file.Close()
 			data, err := io.ReadAll(io.LimitReader(file, feeds.MaxDropFileBytes+1))
 			if err != nil || len(data) > feeds.MaxDropFileBytes {
-				http.Error(w, `{"error":"file too large"}`, http.StatusRequestEntityTooLarge)
+				transport.WriteError(w, http.StatusRequestEntityTooLarge, "file too large")
 				return
 			}
 			entry, err := bundle.Feeds.SaveFile(header.Filename, data)
 			if err != nil {
-				http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
+				logger.Warn("drop file upload rejected", "error", err)
+				transport.WriteError(w, http.StatusBadRequest, "file rejected")
 				return
 			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(entry)
+			transport.WriteJSON(w, http.StatusOK, entry)
 		}
 		srv.OnFilesGet = func(w http.ResponseWriter, r *http.Request, name string) {
 			path, err := bundle.Feeds.OpenFilePath(name)
 			if err != nil {
-				http.Error(w, `{"error":"file rejected or missing"}`, http.StatusBadRequest)
+				transport.WriteError(w, http.StatusBadRequest, "file rejected or missing")
 				return
 			}
 			base := filepath.Base(path)
@@ -324,8 +324,8 @@ func main() {
 			activeTile = t
 		}
 		var svcs []transport.EInkServiceStatus
-		if fp, ok := bundle.Feeds.(*feeds.Provider); ok && fp != nil {
-			cached := fp.Cached()
+		if cr, ok := bundle.Feeds.(providers.FeedCacheReader); ok && cr != nil {
+			cached := cr.Cached()
 			for _, s := range cached.Services {
 				svcs = append(svcs, transport.EInkServiceStatus{Name: s.Name, Up: s.Up, LatencyMs: s.LatencyMs})
 			}
@@ -361,7 +361,8 @@ func main() {
 		opts, _, _, _, _ := buildEInkOpts(r)
 		pngBytes, etag, _, err := transport.RenderEInkFrameWithMeta(opts)
 		if err != nil {
-			http.Error(w, `{"error":"render failed"}`, http.StatusInternalServerError)
+			logger.Error("render e-ink failed", "error", err)
+			transport.WriteError(w, http.StatusInternalServerError, "render failed")
 			return
 		}
 		w.Header().Set("ETag", etag)
@@ -379,7 +380,8 @@ func main() {
 		opts, width, height, theme, layout := buildEInkOpts(r)
 		_, etag, shortHash, err := transport.RenderEInkFrameWithMeta(opts)
 		if err != nil {
-			http.Error(w, `{"error":"render failed"}`, http.StatusInternalServerError)
+			logger.Error("render e-ink failed", "error", err)
+			transport.WriteError(w, http.StatusInternalServerError, "render failed")
 			return
 		}
 		hostState := opts.HostState

@@ -16,10 +16,36 @@ export interface ProcessStat {
   memMb: number;
 }
 
+export type AgentStepStatus = "running" | "done" | "error" | "info";
+export type AgentState = "idle" | "running" | "blocked" | "done" | "error";
+export type ApprovalStatus = "pending" | "approved" | "denied" | "timeout";
+export type MacroStepKind = "macro" | "media" | "audio" | "note" | "delay";
+export type FeedbackKind = "boolean" | "advanced";
+export type WidgetActionKind = "macro" | "page" | "audio" | "media" | "command" | "plugin" | "none";
+export type WidgetType =
+  | "button"
+  | "toggle"
+  | "fader"
+  | "sparkline"
+  | "gauge"
+  | "media"
+  | "mixer"
+  | "touchpad"
+  | "mirror"
+  | "terminal"
+  | "feed"
+  | "agent_status"
+  | "clock"
+  | "files"
+  | "notes"
+  | "processes"
+  | "sensors"
+  | "unknown";
+
 export interface AgentStep {
   at: string;
   label: string;
-  status: string; // running | done | error | info
+  status: AgentStepStatus | string;
 }
 
 export interface ServiceProbe {
@@ -37,7 +63,7 @@ export interface GridPlacement {
 }
 
 export interface MacroStep {
-  kind: string; // macro | media | audio | note | delay
+  kind: MacroStepKind | string;
   target?: string;
   args?: string[];
   delayMs?: number;
@@ -81,7 +107,7 @@ export interface TelemetrySnapshot {
 
 export interface FeedbackDef {
   id: string;
-  kind: string;
+  kind: FeedbackKind | string;
   metric?: string;
   expression: string;
   trueStyle?: string;
@@ -101,14 +127,14 @@ export interface FeedbackResult {
 }
 
 export interface WidgetAction {
-  kind: string;
+  kind: WidgetActionKind | string;
   target: string;
   params?: Record<string, unknown>;
 }
 
 export interface MultiSpanWidget {
   id: string;
-  type: string;
+  type: WidgetType | string;
   title: string;
   col: number;
   row: number;
@@ -159,7 +185,7 @@ export interface DeckDef {
 
 export interface AgentTileStatus {
   tileId: string;
-  state: string;
+  state: AgentState | string;
   progress: number;
   message: string;
   badge?: string;
@@ -182,7 +208,7 @@ export interface ApprovalPrompt {
   source: string;
   createdAt?: string;
   expiresAt?: string;
-  status: string;
+  status: ApprovalStatus | string;
   deviceId?: string;
   reason?: string;
 }

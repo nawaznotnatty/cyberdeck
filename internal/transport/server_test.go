@@ -562,3 +562,137 @@ func TestProfileProjectionApprovalsMirrorDisplaysAndAdminDeck(t *testing.T) {
 		t.Fatalf("expected 200 with 2 displays, got code=%d out=%+v", rMD2.StatusCode, mdOut)
 	}
 }
+
+func TestErrorCodesETagIfMatchAndIdempotency(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// 1. Consistent JSON error envelope with machine-readable code.
+	r401, err := client.Get(adminBase + "/admin/v1/status")
+	if err != nil {
+		t.Fatalf("admin 401 req: %v", err)
+	}
+	var errBody map[string]string
+	_ = json.NewDecoder(r401.Body).Decode(&errBody)
+	r401.Body.Close()
+	if r401.StatusCode != http.StatusUnauthorized || !strings.Contains(r401.Header.Get("Content-Type"), "application/json") || errBody["code"] == "" || errBody["error"] == "" {
+		t.Fatalf("unexpected error envelope: status=%d ct=%q body=%+v", r401.StatusCode, r401.Header.Get("Content-Type"), errBody)
+	}
+
+	// 2. Optimistic concurrency via ETag / If-Match on /admin/v1/deck.
+	reqGet, _ := http.NewRequest("GET", adminBase+"/admin/v1/deck", nil)
+	reqGet.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rGet, err := client.Do(reqGet)
+	if err != nil || rGet.StatusCode != http.StatusOK {
+		t.Fatalf("get admin deck: %v %v", rGet, err)
+	}
+	etag := rGet.Header.Get("ETag")
+	deckRaw := new(bytes.Buffer)
+	_, _ = deckRaw.ReadFrom(rGet.Body)
+	rGet.Body.Close()
+	if etag == "" {
+		t.Fatal("expected ETag header on GET /admin/v1/deck")
+	}
+
+	// Stale If-Match returns 412 PRECONDITION_FAILED.
+	reqBad, _ := http.NewRequest("POST", adminBase+"/admin/v1/deck", bytes.NewReader(deckRaw.Bytes()))
+	reqBad.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	reqBad.Header.Set("If-Match", `"deck-0000000000000000"`)
+	rBad, _ := client.Do(reqBad)
+	var preErr map[string]string
+	_ = json.NewDecoder(rBad.Body).Decode(&preErr)
+	rBad.Body.Close()
+	if rBad.StatusCode != http.StatusPreconditionFailed || preErr["code"] != "PRECONDITION_FAILED" {
+		t.Fatalf("expected 412 PRECONDITION_FAILED, got %d %+v", rBad.StatusCode, preErr)
+	}
+
+	// Matching If-Match succeeds.
+	reqOK, _ := http.NewRequest("POST", adminBase+"/admin/v1/deck", bytes.NewReader(deckRaw.Bytes()))
+	reqOK.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	reqOK.Header.Set("If-Match", etag)
+	rOK, _ := client.Do(reqOK)
+	rOK.Body.Close()
+	if rOK.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 with matching If-Match, got %d", rOK.StatusCode)
+	}
+
+	// 3. Idempotency-Key on POST /admin/v1/backups/create.
+	bkpReq := func(key string) (*http.Response, []byte) {
+		req, _ := http.NewRequest("POST", adminBase+"/admin/v1/backups/create", nil)
+		req.Header.Set(security.LaunchSecretHeader, sec.Hex)
+		if key != "" {
+			req.Header.Set(IdempotencyKeyHeader, key)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("backup req: %v", err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		resp.Body.Close()
+		return resp, buf.Bytes()
+	}
+	rB1, bodyB1 := bkpReq("bkp-key-1")
+	rB2, bodyB2 := bkpReq("bkp-key-1")
+	if rB1.StatusCode != http.StatusOK || rB2.StatusCode != http.StatusOK || rB2.Header.Get("Idempotency-Replayed") != "true" || !bytes.Equal(bytes.TrimSpace(bodyB1), bytes.TrimSpace(bodyB2)) {
+		t.Fatalf("backup idempotency replay failed: s1=%d s2=%d replay=%q", rB1.StatusCode, rB2.StatusCode, rB2.Header.Get("Idempotency-Replayed"))
+	}
+
+	// 4. Idempotency-Key on POST /api/v1/notes (replay + 422 payload mismatch + atomic in-flight 409).
+	reqOpen, _ := http.NewRequest("POST", adminBase+"/admin/v1/pairing/open", bytes.NewReader([]byte(`{}`)))
+	reqOpen.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rOpen, _ := client.Do(reqOpen)
+	var openRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(rOpen.Body).Decode(&openRes)
+	rOpen.Body.Close()
+	pairBody, _ := json.Marshal(map[string]any{"deviceName": "Owner", "pairToken": openRes.Token})
+	rPair, _ := client.Post(pubBase+"/api/v1/pair/request", "application/json", bytes.NewReader(pairBody))
+	var dev security.PairResult
+	_ = json.NewDecoder(rPair.Body).Decode(&dev)
+	rPair.Body.Close()
+
+	noteReq := func(key, payload string) (*http.Response, []byte) {
+		req, _ := http.NewRequest("POST", pubBase+"/api/v1/notes", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+dev.LegacySessionToken)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(IdempotencyKeyHeader, key)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("note req: %v", err)
+		}
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		resp.Body.Close()
+		return resp, buf.Bytes()
+	}
+	rN1, bodyN1 := noteReq("note-k1", `{"text":"alpha"}`)
+	rN2, bodyN2 := noteReq("note-k1", `{"text":"alpha"}`)
+	if rN1.StatusCode != http.StatusOK || rN2.StatusCode != http.StatusOK || rN2.Header.Get("Idempotency-Replayed") != "true" || !bytes.Equal(bytes.TrimSpace(bodyN1), bytes.TrimSpace(bodyN2)) {
+		t.Fatalf("note idempotency replay failed: s1=%d s2=%d replay=%q", rN1.StatusCode, rN2.StatusCode, rN2.Header.Get("Idempotency-Replayed"))
+	}
+	rN3, bodyN3 := noteReq("note-k1", `{"text":"beta"}`)
+	if rN3.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(bodyN3), "IDEMPOTENCY_KEY_REUSED") {
+		t.Fatalf("expected 422 IDEMPOTENCY_KEY_REUSED, got %d %s", rN3.StatusCode, string(bodyN3))
+	}
+
+	// Oversized key rejected with 400.
+	rLong, _ := noteReq(strings.Repeat("x", 129), `{"text":"ok"}`)
+	if rLong.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on oversized Idempotency-Key, got %d", rLong.StatusCode)
+	}
+
+	// Atomic in-flight conflict check on idempotencyStore.
+	is := newIdempotencyStore()
+	st1, _, _ := is.claim("k-flight", "h1")
+	st2, _, _ := is.claim("k-flight", "h1")
+	if st1 != idemNew || st2 != idemInFlight {
+		t.Fatalf("expected idemNew then idemInFlight, got %v %v", st1, st2)
+	}
+	is.release("k-flight")
+}

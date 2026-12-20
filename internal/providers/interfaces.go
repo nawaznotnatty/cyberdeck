@@ -228,6 +228,22 @@ type FileEntry struct {
 	ModTime time.Time `json:"modTime"`
 }
 
+// ServiceProbe configures a Service Radar TCP/HTTP health probe.
+type ServiceProbe struct {
+	Name   string `json:"name"`
+	Target string `json:"target"` // http(s)://... or tcp://host:port
+}
+
+// FeedCacheReader is optionally implemented by FeedsProviders exposing a non-blocking cached snapshot.
+type FeedCacheReader interface {
+	Cached() FeedSnapshot
+}
+
+// ServiceProbeSetter is optionally implemented by FeedsProviders supporting live Service Radar probe updates.
+type ServiceProbeSetter interface {
+	SetServiceProbes(probes []ServiceProbe)
+}
+
 // FeedsProvider manages external feeds, probes, notes, clipboard, file drop, and macros.
 type FeedsProvider interface {
 	Capability() CapabilityInfo

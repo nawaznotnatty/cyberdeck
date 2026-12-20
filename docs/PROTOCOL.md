@@ -83,8 +83,8 @@ All envelopes use JSON:
 | `GET` | `/api/v1/pair/info` | none | Public host ID, TLS fingerprint, legacy HTTP flag (no secrets) |
 | `POST` | `/api/v1/pair/request` | none | Submit PIN or QR token to request pairing |
 | `GET` | `/api/v1/capabilities` | `hud:view` | Real OS provider capabilities + host lock state |
-| `GET` | `/api/v1/deck` | `hud:view` | Active deck, pages, sticky widgets, expressions, triggers, collections, `serviceProbes`; optional `?profile=default\|phone\|tablet\|desktop` returns a non-mutating projected view |
-| `PUT` | `/api/v1/deck` | `ops:admin` + ARMED | Validate & atomically persist updated canonical deck config |
+| `GET` | `/api/v1/deck` | `hud:view` | Active deck, pages, sticky widgets, expressions, triggers, collections, `serviceProbes`; returns `ETag` when unprojected; optional `?profile=default\|phone\|tablet\|desktop` returns a non-mutating projected view |
+| `PUT` | `/api/v1/deck` | `ops:admin` + ARMED | Validate & atomically persist updated canonical deck config; honors optional `If-Match` (`412 PRECONDITION_FAILED` on concurrent modification) |
 | `GET` | `/api/v1/approvals` | `hud:view` | List active and recent MCP approval prompts |
 | `GET` | `/api/v1/telemetry` | `telemetry:read` | Latest cached telemetry snapshot (including `cpuCores`, `topProcs`, `netRxBps`, `netTxBps`, `fanRpm`, `gpuName`, `containers`) |
 | `GET` | `/api/v1/telemetry/history` | `telemetry:read` | Bounded history series from ring buffer / SQLite WAL |
@@ -110,8 +110,18 @@ All envelopes use JSON:
 - `mirror.displays`: Requires `mirror:view`. Returns `{"displays": [...]}`.
 - `feeds.fetch`: Requires `telemetry:read`. Syncs `Deck.ServiceProbes` before probing targets and returning `FeedSnapshot`.
 
+### 6.2 Error Envelope, Optimistic Concurrency & Idempotency
+
+- **Error Envelope (`application/json`):** All HTTP error responses return `{"error":"<message>","code":"<MACHINE_CODE>"}` (`BAD_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `PRECONDITION_FAILED`, `PAYLOAD_TOO_LARGE`, `UNPROCESSABLE_ENTITY`, `NOT_IMPLEMENTED`, `SERVICE_UNAVAILABLE`, `INTERNAL_ERROR`). Internal `500` details are logged server-side and never returned in responses.
+- **Optimistic Concurrency (`ETag` / `If-Match`):** Canonical `GET /api/v1/deck` (unprojected) and `GET /admin/v1/deck` emit a strong `ETag` (`"deck-<16hex>"`). Passing `If-Match` on `PUT /api/v1/deck` or `POST /admin/v1/deck` enforces an atomic check-and-save (`412 Precondition Failed` on mismatch); omitting `If-Match` remains backwards-compatible.
+- **Idempotency (`Idempotency-Key`):** `POST /api/v1/notes` and `POST /admin/v1/backups/create` accept an optional `Idempotency-Key` header (`<= 128` bytes), claimed atomically under a mutex (`24h` retention, bounded `512` entries):
+  - Same key + identical body after success: replays cached response with `Idempotency-Replayed: true`.
+  - Same key + different body: `422 Unprocessable Entity` (`IDEMPOTENCY_KEY_REUSED`).
+  - Same key while in-flight: `409 Conflict` (`IDEMPOTENCY_IN_FLIGHT`).
+
 ## 7. Loopback Admin Endpoints (`127.0.0.1`, `X-Cyberdeck-Launch-Secret`)
 
+- `GET /admin/v1/ui` — built-in Loopback Admin HTML console (secret stays in browser memory only)
 - `GET /admin/v1/status` — runtime state, listeners, host fingerprint, active clients
 - `POST /admin/v1/pairing/open` — open short-lived PIN + QR pairing window
 - `GET /admin/v1/pairing/qr.png` — PNG QR code for active pairing window
@@ -121,12 +131,13 @@ All envelopes use JSON:
 - `GET /admin/v1/devices` — list paired devices
 - `POST /admin/v1/devices/:id/scopes` — update device scopes
 - `DELETE /admin/v1/devices/:id` — revoke device immediately & disconnect sessions
-- `GET /admin/v1/backups` / `POST /admin/v1/backups/create` / `POST /admin/v1/backups/restore`
+- `GET /admin/v1/backups` / `POST /admin/v1/backups/create` (honors `Idempotency-Key`) / `POST /admin/v1/backups/restore`
 - `GET /admin/v1/export` / `POST /admin/v1/import`
 - `POST /admin/v1/recovery-key/rotate` — rotate & return recovery key once
+- `POST /admin/v1/display-token/rotate` / `DELETE /admin/v1/display-token` — rotate or revoke read-only e-ink display token
 - `GET /admin/v1/plugins` / `POST /admin/v1/plugins/:id/enable` / `POST /admin/v1/plugins/:id/disable`
-- `GET /admin/v1/deck` — read active canonical `Deck` configuration (including `serviceProbes`)
-- `POST /admin/v1/deck` — admin deck update convenience route
+- `GET /admin/v1/deck` — read active canonical `Deck` configuration (including `serviceProbes`, emits `ETag`)
+- `POST /admin/v1/deck` — admin deck update convenience route (honors optional `If-Match`)
 - `GET /admin/v1/approvals` — list pending MCP approval prompts
 
 ## 8. Plugin Host Protocol (`/plugin/v1`)
@@ -147,7 +158,7 @@ Plugins are out-of-process workers speaking local HTTP or WebSocket to `/plugin/
 
 ## 9. Loopback MCP Server (`/mcp`)
 
-JSON-RPC 2.0 over `POST /mcp` (and optional `GET /mcp/events` SSE) mounted exclusively on the Loopback Admin Listener, requiring `X-Cyberdeck-Launch-Secret` or explicit `X-Cyberdeck-MCP-Token`.
+JSON-RPC 2.0 over `POST /mcp` (and metadata probe `GET /mcp`) mounted exclusively on the Loopback Admin Listener, requiring `X-Cyberdeck-Launch-Secret`.
 
 Tools:
 - `cyberdeck_set_tile_status` — update `agent_status` tile (`tileId`, `state`, `progress`, `message`, `badge`, plus optional `agentName`, `model`, `repo`, `branch`, `currentTool`, `tokensUsed`, `tokenLimit`, `costUsd`)
@@ -156,7 +167,7 @@ Tools:
 - `cyberdeck_clear_tile` — clear a finished tile (`tileId`) and publish `agent.cleared`
 - `cyberdeck_send_notification` — push a bounded operator notification toast (`message`, optional `title`, `level`: `info | ok | warn | alert`) via `notify` envelope (`hud:view`)
 - `cyberdeck_request_approval` — push Approve/Deny prompt to paired decks with bounded timeout (`timeoutSec`, max 120s), returning `{ approved, deviceId, reason }`
-- `cyberdeck_get_telemetry` — return sanitized host telemetry snapshot (including `netRxBps`, `netTxBps`, `fanRpm`, `gpuName`, `containers`, `uptimeSec`, `load1`, `topProcs`)
+- `cyberdeck_get_telemetry` — return sanitized host telemetry snapshot (including `diskPercent` alongside legacy `diskPct`, plus `netRxBps`, `netTxBps`, `fanRpm`, `gpuName`, `containers`, `uptimeSec`, `load1`, `topProcs`)
 - `cyberdeck_list_pages` — list deck pages & widget summaries
 - `cyberdeck_trigger_action` — invoke strictly allowlisted macro/action IDs
 

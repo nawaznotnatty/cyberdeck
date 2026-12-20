@@ -23,11 +23,8 @@ import (
 
 const MaxDropFileBytes = 50 << 20 // 50 MB hard cap per LAN file drop
 
-// ServiceProbe configures a Service Radar TCP/HTTP health probe.
-type ServiceProbe struct {
-	Name   string `json:"name"`
-	Target string `json:"target"` // http(s)://... or tcp://host:port
-}
+// ServiceProbe aliases providers.ServiceProbe for backwards compatibility.
+type ServiceProbe = providers.ServiceProbe
 
 // Config configures optional feed integrations.
 type Config struct {

@@ -208,7 +208,7 @@ func (s *LaunchSecret) Middleware(next http.Handler) http.Handler {
 		if !s.Verify(cand) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":"invalid or missing launch secret"}`))
+			_, _ = w.Write([]byte(`{"error":"invalid or missing launch secret","code":"UNAUTHORIZED"}`))
 			return
 		}
 		next.ServeHTTP(w, r)

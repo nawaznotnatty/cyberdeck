@@ -102,7 +102,9 @@ type Server struct {
 	adminListenAddr  string
 	publicListenAddr string
 	mu               sync.RWMutex
+	deckMu           sync.Mutex
 	pairMu           sync.Mutex
+	idem             *idempotencyStore
 	displayTokenHash string
 	paused           bool
 	autoApproveQR    bool
@@ -170,6 +172,7 @@ func NewServer(
 		pairing:       security.NewPairManager(),
 		arm:           security.NewArmManager(30 * time.Second),
 		hub:           hub,
+		idem:          newIdempotencyStore(),
 		adminMux:      http.NewServeMux(),
 		publicMux:     http.NewServeMux(),
 		autoApproveQR: true,
@@ -422,7 +425,8 @@ func (s *Server) registerAdminRoutes() {
 		}
 		win, qrJSON, err := s.OpenPairingWindow(ttl)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("open pairing window failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to open pairing window")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -450,12 +454,14 @@ func (s *Server) registerAdminRoutes() {
 			ExpiresAt: win.ExpiresAt.UTC().Format(time.RFC3339),
 		})
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("encode pairing QR payload failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to encode pairing QR")
 			return
 		}
 		pngBytes, err := discovery.RenderQRPNG(payload, 256)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("render pairing QR failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to render pairing QR")
 			return
 		}
 		w.Header().Set("Content-Type", "image/png")
@@ -557,17 +563,50 @@ func (s *Server) registerAdminRoutes() {
 	m.HandleFunc("GET /admin/v1/backups", func(w http.ResponseWriter, r *http.Request) {
 		list, err := s.store.ListBackups()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("list backups failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to list backups")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"backups": list})
 	})
 
 	m.HandleFunc("POST /admin/v1/backups/create", func(w http.ResponseWriter, r *http.Request) {
+		idemKey, ok := normalizeIdempotencyKey(r.Header.Get(IdempotencyKeyHeader))
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid Idempotency-Key header")
+			return
+		}
+		scopedKey := ""
+		if idemKey != "" {
+			scopedKey = "admin:backup:" + idemKey
+			state, cachedStatus, cachedBody := s.idem.claim(scopedKey, hashRequestBody(nil))
+			switch state {
+			case idemConflictPayload:
+				WriteErrorCode(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", "idempotency key reused with a different payload")
+				return
+			case idemInFlight:
+				WriteErrorCode(w, http.StatusConflict, "IDEMPOTENCY_IN_FLIGHT", "request with this idempotency key is already in progress")
+				return
+			case idemCompleted:
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Idempotency-Replayed", "true")
+				w.WriteHeader(cachedStatus)
+				_, _ = w.Write(cachedBody)
+				return
+			}
+		}
 		info, err := s.store.CreateBackup()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			if scopedKey != "" {
+				s.idem.release(scopedKey)
+			}
+			s.logger.Error("create backup failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to create backup")
 			return
+		}
+		if scopedKey != "" {
+			raw, _ := json.Marshal(info)
+			s.idem.complete(scopedKey, http.StatusOK, raw)
 		}
 		writeJSON(w, http.StatusOK, info)
 	})
@@ -590,7 +629,8 @@ func (s *Server) registerAdminRoutes() {
 	m.HandleFunc("GET /admin/v1/export", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := s.store.Export()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("export failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to export state")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -615,14 +655,19 @@ func (s *Server) registerAdminRoutes() {
 	m.HandleFunc("POST /admin/v1/recovery-key/rotate", func(w http.ResponseWriter, r *http.Request) {
 		newKey, err := s.escrow.Rotate()
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("rotate recovery key failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to rotate recovery key")
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"recoveryKey": newKey})
 	})
 
 	m.HandleFunc("GET /admin/v1/deck", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, s.store.GetDeck())
+		deck := s.store.GetDeck()
+		if etag := DeckETag(deck); etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		writeJSON(w, http.StatusOK, deck)
 	})
 
 	m.HandleFunc("POST /admin/v1/deck", func(w http.ResponseWriter, r *http.Request) {
@@ -631,11 +676,23 @@ func (s *Server) registerAdminRoutes() {
 			writeError(w, http.StatusBadRequest, "invalid deck JSON")
 			return
 		}
+		s.deckMu.Lock()
+		defer s.deckMu.Unlock()
+		if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" {
+			if cur := DeckETag(s.store.GetDeck()); cur != "" && !ETagMatches(ifMatch, cur) {
+				WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", "deck modified concurrently; reload and retry")
+				return
+			}
+		}
 		if err := s.store.SaveDeck(deck); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, s.store.GetDeck())
+		saved := s.store.GetDeck()
+		if etag := DeckETag(saved); etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		writeJSON(w, http.StatusOK, saved)
 	})
 
 	m.HandleFunc("GET /admin/v1/plugins", func(w http.ResponseWriter, r *http.Request) {
@@ -681,12 +738,14 @@ func (s *Server) registerAdminRoutes() {
 	m.HandleFunc("POST /admin/v1/display-token/rotate", func(w http.ResponseWriter, r *http.Request) {
 		tok, err := security.RandomHex(24)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("generate display token failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to rotate display token")
 			return
 		}
 		hash := security.HashToken(tok)
 		if err := store.WriteFileAtomic(filepath.Join(s.store.Dir(), "display.hash"), []byte(hash+"\n"), 0o600); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("persist display token hash failed", "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to persist display token")
 			return
 		}
 		s.mu.Lock()
@@ -746,6 +805,8 @@ func (s *Server) registerPublicRoutes() {
 		profile := strings.TrimSpace(r.URL.Query().Get("profile"))
 		if profile != "" && profile != "default" {
 			deck = projectDeckProfile(deck, profile)
+		} else if etag := DeckETag(deck); etag != "" {
+			w.Header().Set("ETag", etag)
 		}
 		writeJSON(w, http.StatusOK, deck)
 	})))
@@ -762,11 +823,23 @@ func (s *Server) registerPublicRoutes() {
 			writeError(w, http.StatusBadRequest, "invalid deck JSON")
 			return
 		}
+		s.deckMu.Lock()
+		defer s.deckMu.Unlock()
+		if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" {
+			if cur := DeckETag(s.store.GetDeck()); cur != "" && !ETagMatches(ifMatch, cur) {
+				WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", "deck modified concurrently; reload and retry")
+				return
+			}
+		}
 		if err := s.store.SaveDeck(deck); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, s.store.GetDeck())
+		saved := s.store.GetDeck()
+		if etag := DeckETag(saved); etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		writeJSON(w, http.StatusOK, saved)
 	})))
 	m.Handle("GET /api/v1/telemetry", s.requireScope(domain.ScopeTelemetryRead, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnTelemetry != nil {
@@ -797,19 +870,59 @@ func (s *Server) registerPublicRoutes() {
 		writeJSON(w, http.StatusOK, map[string]any{"notes": s.store.ListNotes()})
 	})))
 	m.Handle("POST /api/v1/notes", s.requireScope(domain.ScopeMacrosExec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 8192))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read body")
+			return
+		}
+		idemKey, ok := normalizeIdempotencyKey(r.Header.Get(IdempotencyKeyHeader))
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid Idempotency-Key header")
+			return
+		}
+		scopedKey := ""
+		if idemKey != "" {
+			dc, _ := DeviceFromRequest(r)
+			scopedKey = "note:" + dc.Device.ID + ":" + idemKey
+			state, cachedStatus, cachedBody := s.idem.claim(scopedKey, hashRequestBody(rawBody))
+			switch state {
+			case idemConflictPayload:
+				WriteErrorCode(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED", "idempotency key reused with a different payload")
+				return
+			case idemInFlight:
+				WriteErrorCode(w, http.StatusConflict, "IDEMPOTENCY_IN_FLIGHT", "request with this idempotency key is already in progress")
+				return
+			case idemCompleted:
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Idempotency-Replayed", "true")
+				w.WriteHeader(cachedStatus)
+				_, _ = w.Write(cachedBody)
+				return
+			}
+		}
 		var body struct {
 			Text string `json:"text"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil {
+		if err := json.Unmarshal(rawBody, &body); err != nil {
+			if scopedKey != "" {
+				s.idem.release(scopedKey)
+			}
 			writeError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
 		entry, err := s.store.AddNote(body.Text)
 		if err != nil {
+			if scopedKey != "" {
+				s.idem.release(scopedKey)
+			}
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		s.hub.Publish(Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
+		if scopedKey != "" {
+			respRaw, _ := json.Marshal(entry)
+			s.idem.complete(scopedKey, http.StatusOK, respRaw)
+		}
 		writeJSON(w, http.StatusOK, entry)
 	})))
 	m.Handle("GET /api/v1/ws", s.requireScopeQuery(domain.ScopeHUDView, http.HandlerFunc(s.handleWS)))
@@ -1437,13 +1550,11 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	WriteJSON(w, status, v)
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	WriteError(w, status, msg)
 }
 
 // projectDeckProfile returns a deep-copied Deck with responsive profile overrides applied
