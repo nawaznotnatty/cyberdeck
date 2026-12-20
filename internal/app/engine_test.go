@@ -135,4 +135,32 @@ func TestEngineStickyProfilesTriggersAndWindowRouter(t *testing.T) {
 	if got := eng.lookupCachedIdent("var.last_event"); got != "connected" {
 		t.Fatalf("expected trigger set_var last_event=connected, got %v", got)
 	}
+
+	// Verify least-privilege guest restrictions on HandleCommand.
+	guest := transport.DeviceContext{
+		Device: domain.PairedDevice{ID: "dev-guest", Owner: false, Scopes: domain.DefaultNonOwnerScopes()},
+		Scopes: domain.DefaultNonOwnerScopes(),
+	}
+	for _, req := range []transport.CommandRequest{
+		{Action: "page.select", Target: "overview"},
+		{Action: "approval.respond", Target: "apr-1", Params: map[string]any{"approved": true}},
+		{Action: "note.create", Params: map[string]any{"text": "spam"}},
+	} {
+		if _, code, err := eng.HandleCommand(context.Background(), guest, req); err == nil || code != 403 {
+			t.Fatalf("expected 403 for guest %s, got code=%d err=%v", req.Action, code, err)
+		}
+	}
+
+	// Verify HighRisk macro requires ARMED interlock even with macros:exec.
+	d2 := st.GetDeck()
+	d2.Macros = append(d2.Macros, domain.MacroDef{ID: "danger", Label: "Danger", Command: "echo", Args: []string{"hi"}, HighRisk: true})
+	_ = st.SaveDeck(d2)
+	eng.SetArmVerifier(func(tok, devID string, scope domain.Scope) bool { return tok == "ok-arm" && scope == domain.ScopeOpsAdmin })
+	macroDev := transport.DeviceContext{
+		Device: domain.PairedDevice{ID: "dev-m", Scopes: []domain.Scope{domain.ScopeMacrosExec}},
+		Scopes: []domain.Scope{domain.ScopeMacrosExec},
+	}
+	if _, code, err := eng.HandleCommand(context.Background(), macroDev, transport.CommandRequest{Action: "macro.exec", Target: "danger"}); err == nil || code != 403 {
+		t.Fatalf("expected 403 for unarmed high-risk macro, got code=%d err=%v", code, err)
+	}
 }

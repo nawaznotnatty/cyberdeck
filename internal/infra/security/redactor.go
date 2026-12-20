@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -10,33 +11,40 @@ import (
 const redactedValue = "[REDACTED]"
 
 var sensitiveKeyNames = map[string]bool{
-	"token":               true,
-	"secret":              true,
-	"launch_secret":       true,
-	"launchsecret":        true,
-	"pin":                 true,
-	"pairtoken":           true,
-	"pair_token":          true,
-	"recovery_key":        true,
-	"recoverykey":         true,
-	"password":            true,
-	"credential":          true,
-	"credentialhash":      true,
-	"authorization":       true,
-	"cookie":              true,
-	"set-cookie":          true,
+	"token":                     true,
+	"secret":                    true,
+	"launch_secret":             true,
+	"launchsecret":              true,
+	"pin":                       true,
+	"pairtoken":                 true,
+	"pair_token":                true,
+	"displaytoken":              true,
+	"display_token":             true,
+	"recovery_key":              true,
+	"recoverykey":               true,
+	"password":                  true,
+	"passphrase":                true,
+	"apikey":                    true,
+	"api_key":                   true,
+	"x-api-key":                 true,
+	"credential":                true,
+	"credentialhash":            true,
+	"authorization":             true,
+	"cookie":                    true,
+	"set-cookie":                true,
 	"x-cyberdeck-launch-secret": true,
 	"x-cyberdeck-arm-token":     true,
 	"x-cyberdeck-mcp-token":     true,
-	"armtoken":            true,
-	"arm_token":           true,
-	"legacysessiontoken":  true,
-	"private_key":         true,
-	"privatekey":          true,
+	"x-cyberdeck-display-token": true,
+	"armtoken":                  true,
+	"arm_token":                 true,
+	"legacysessiontoken":        true,
+	"private_key":               true,
+	"privatekey":                true,
 }
 
 var bearerRegex = regexp.MustCompile(`(?i)(bearer|basic)\s+[A-Za-z0-9\-._~+/]+=*`)
-var pinRegex = regexp.MustCompile(`(?i)\b(pin|secret|token|recovery[_-]?key)\s*[:=]\s*["']?[^\s"',;}]+`)
+var pinRegex = regexp.MustCompile(`(?i)\b(pin|launch[_-]?secret|secret|arm[_-]?token|pair[_-]?token|display[_-]?token|token|recovery[_-]?key|password|passphrase|api[_-]?key|set-cookie|cookie)\s*[:=]\s*["']?[^\s"',;}]+`)
 
 // RedactingHandler wraps any slog.Handler to automatically scrub secrets, tokens, PINs,
 // recovery keys, and Authorization/Cookie headers from all structured log output.
@@ -89,6 +97,25 @@ func redactAttr(a slog.Attr) slog.Attr {
 			out[i] = redactAttr(ga)
 		}
 		return slog.Group(a.Key, attrsToAny(out)...)
+	case slog.KindAny:
+		switch v := a.Value.Any().(type) {
+		case error:
+			raw := v.Error()
+			clean := redactString(raw)
+			if clean != raw {
+				return slog.String(a.Key, clean)
+			}
+			return a
+		case fmt.Stringer:
+			raw := v.String()
+			clean := redactString(raw)
+			if clean != raw {
+				return slog.String(a.Key, clean)
+			}
+			return a
+		default:
+			return a
+		}
 	default:
 		return a
 	}
@@ -109,10 +136,15 @@ func isSensitiveKey(k string) bool {
 	return strings.Contains(k, "secret") ||
 		strings.Contains(k, "token") ||
 		strings.Contains(k, "password") ||
+		strings.Contains(k, "passphrase") ||
+		strings.Contains(k, "apikey") ||
+		strings.Contains(k, "api_key") ||
+		strings.Contains(k, "api-key") ||
 		strings.Contains(k, "recovery") ||
 		strings.Contains(k, "authorization") ||
 		strings.Contains(k, "cookie") ||
 		strings.Contains(k, "credential") ||
+		strings.Contains(k, "session") ||
 		k == "pin"
 }
 

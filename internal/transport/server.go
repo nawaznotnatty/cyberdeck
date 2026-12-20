@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,10 +53,11 @@ type Config struct {
 
 // CommandRequest is submitted via POST /api/v1/command or WebSocket.
 type CommandRequest struct {
-	ID     string         `json:"id,omitempty"`
-	Action string         `json:"action"`
-	Target string         `json:"target,omitempty"`
-	Params map[string]any `json:"params,omitempty"`
+	ID       string         `json:"id,omitempty"`
+	Action   string         `json:"action"`
+	Target   string         `json:"target,omitempty"`
+	Params   map[string]any `json:"params,omitempty"`
+	ArmToken string         `json:"armToken,omitempty"`
 }
 
 // DeviceContext is attached to authenticated public requests.
@@ -98,6 +102,8 @@ type Server struct {
 	adminListenAddr  string
 	publicListenAddr string
 	mu               sync.RWMutex
+	pairMu           sync.Mutex
+	displayTokenHash string
 	paused           bool
 	autoApproveQR    bool
 
@@ -167,6 +173,9 @@ func NewServer(
 		publicMux:     http.NewServeMux(),
 		autoApproveQR: true,
 	}
+	if rawHash, err := os.ReadFile(filepath.Join(st.Dir(), "display.hash")); err == nil {
+		s.displayTokenHash = strings.TrimSpace(string(rawHash))
+	}
 	s.registerAdminRoutes()
 	s.registerPublicRoutes()
 	return s
@@ -230,6 +239,20 @@ func (s *Server) MountStatic(h http.Handler) {
 	s.OnWebStatic = h
 }
 
+// ArmManager exposes interlock consume/verify hooks for high-risk engine actions.
+func (s *Server) ConsumeArmToken(token, deviceID string, scope domain.Scope) bool {
+	return s.arm.Consume(token, deviceID, scope)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		next.ServeHTTP(w, r)
+	})
+}
+
 // Start binds both isolated listeners and begins serving until Shutdown.
 func (s *Server) Start(ctx context.Context) error {
 	// Guarantee admin listener binds exclusively to loopback.
@@ -257,12 +280,16 @@ func (s *Server) Start(ctx context.Context) error {
 	s.mu.Unlock()
 
 	s.adminSrv = &http.Server{
-		Handler:           s.secret.Middleware(s.adminMux),
+		Handler:           securityHeaders(s.secret.Middleware(s.adminMux)),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	s.publicSrv = &http.Server{
-		Handler:           s.publicMux,
+		Handler:           securityHeaders(s.publicMux),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	errCh := make(chan error, 2)
@@ -641,6 +668,31 @@ func (s *Server) registerAdminRoutes() {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"approvals": []any{}})
 	})
+
+	m.HandleFunc("POST /admin/v1/display-token/rotate", func(w http.ResponseWriter, r *http.Request) {
+		tok, err := security.RandomHex(24)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		hash := security.HashToken(tok)
+		if err := store.WriteFileAtomic(filepath.Join(s.store.Dir(), "display.hash"), []byte(hash+"\n"), 0o600); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.mu.Lock()
+		s.displayTokenHash = hash
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"displayToken": tok})
+	})
+
+	m.HandleFunc("DELETE /admin/v1/display-token", func(w http.ResponseWriter, r *http.Request) {
+		_ = os.Remove(filepath.Join(s.store.Dir(), "display.hash"))
+		s.mu.Lock()
+		s.displayTokenHash = ""
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
+	})
 }
 
 func (s *Server) registerPublicRoutes() {
@@ -683,7 +735,7 @@ func (s *Server) registerPublicRoutes() {
 	m.Handle("GET /api/v1/deck", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.store.GetDeck())
 	})))
-	m.Handle("PUT /api/v1/deck", s.requireArmedScope(domain.ScopeOpsAdmin, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("PUT /api/v1/deck", s.requireArmedScope(domain.ScopeOpsAdmin, false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var deck domain.Deck
 		if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&deck); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid deck JSON")
@@ -723,7 +775,7 @@ func (s *Server) registerPublicRoutes() {
 	m.Handle("GET /api/v1/notes", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"notes": s.store.ListNotes()})
 	})))
-	m.Handle("POST /api/v1/notes", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("POST /api/v1/notes", s.requireScope(domain.ScopeMacrosExec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Text string `json:"text"`
 		}
@@ -739,13 +791,13 @@ func (s *Server) registerPublicRoutes() {
 		s.hub.Publish(Envelope{Type: "note.added", Payload: entry}, domain.ScopeHUDView)
 		writeJSON(w, http.StatusOK, entry)
 	})))
-	m.Handle("GET /api/v1/ws", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handleWS)))
-	m.Handle("GET /api/v1/events", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handleSSE)))
+	m.Handle("GET /api/v1/ws", s.requireScopeQuery(domain.ScopeHUDView, http.HandlerFunc(s.handleWS)))
+	m.Handle("GET /api/v1/events", s.requireScopeQuery(domain.ScopeHUDView, http.HandlerFunc(s.handleSSE)))
 	m.Handle("GET /api/v1/poll", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handlePoll)))
 	m.Handle("POST /api/v1/command", s.requireAuth(http.HandlerFunc(s.handleCommand)))
 
 	// Mirror, PTY, Files, and E-Ink hooks.
-	m.Handle("GET /api/v1/mirror/frame.jpg", s.requireScope(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("GET /api/v1/mirror/frame.jpg", s.requireScopeQuery(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnMirrorFrame == nil {
 			writeError(w, http.StatusNotImplemented, "mirror unavailable")
 			return
@@ -768,7 +820,7 @@ func (s *Server) registerPublicRoutes() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(jpg)
 	})))
-	m.Handle("GET /api/v1/mirror/stream", s.requireScope(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("GET /api/v1/mirror/stream", s.requireScopeQuery(domain.ScopeMirrorView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnMirrorStream == nil {
 			writeError(w, http.StatusNotImplemented, "mirror unavailable")
 			return
@@ -782,7 +834,7 @@ func (s *Server) registerPublicRoutes() {
 		}
 		s.OnMirrorOffer(w, r)
 	})))
-	m.Handle("GET /api/v1/pty/ws", s.requireArmedScope(domain.ScopeTerminalPTY, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("GET /api/v1/pty/ws", s.requireArmedScope(domain.ScopeTerminalPTY, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnPTY == nil {
 			writeError(w, http.StatusNotImplemented, "pty unavailable")
 			return
@@ -804,21 +856,21 @@ func (s *Server) registerPublicRoutes() {
 		}
 		s.OnFilesUpload(w, r)
 	})))
-	m.Handle("GET /api/v1/files/download/{name}", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("GET /api/v1/files/download/{name}", s.requireScopeQuery(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnFilesGet == nil {
 			writeError(w, http.StatusNotFound, "not found")
 			return
 		}
 		s.OnFilesGet(w, r, r.PathValue("name"))
 	})))
-	m.HandleFunc("GET /api/v1/render/frame.png", func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("GET /api/v1/render/frame.png", s.requireHUDOrDisplayToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnRenderPNG == nil {
 			writeError(w, http.StatusNotImplemented, "e-ink renderer unavailable")
 			return
 		}
 		s.OnRenderPNG(w, r)
-	})
-	m.HandleFunc("GET /api/v1/display", func(w http.ResponseWriter, r *http.Request) {
+	})))
+	m.Handle("GET /api/v1/display", s.requireHUDOrDisplayToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnDisplayJSON == nil {
 			hostState := "active"
 			if s.OnHostState != nil {
@@ -835,7 +887,7 @@ func (s *Server) registerPublicRoutes() {
 			return
 		}
 		s.OnDisplayJSON(w, r)
-	})
+	})))
 
 	// Reject any unknown /api/* route instead of falling through to static HTML.
 	m.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -874,34 +926,50 @@ func (s *Server) handlePairRequest(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(body.DeviceType) == "" {
 		body.DeviceType = "tablet"
 	}
-	usedQR, ok := s.pairing.ValidatePINOrToken(body.PIN, body.PairToken)
+	remoteHost, _, splitErr := net.SplitHostPort(r.RemoteAddr)
+	if splitErr != nil {
+		remoteHost = r.RemoteAddr
+	}
+	usedQR, ok, rateErr := s.pairing.ValidatePINOrToken(remoteHost, body.PIN, body.PairToken)
+	if errors.Is(rateErr, security.ErrPairingRateLimited) {
+		w.Header().Set("Retry-After", "30")
+		writeError(w, http.StatusTooManyRequests, rateErr.Error())
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "invalid or expired pairing code")
 		return
 	}
 
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
+
 	isFirst := s.store.DeviceCount() == 0
-	var granted []domain.Scope
+	var requested []domain.Scope
 	if isFirst {
-		// First/owner device may request scopes on explicit approval; default safe set if unspecified.
 		if len(body.RequestedScopes) > 0 {
 			norm, err := domain.NormalizeScopes(body.RequestedScopes)
 			if err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			granted = norm
+			requested = norm
 		} else {
-			granted = domain.DefaultOwnerSafeScopes()
+			requested = domain.DefaultOwnerSafeScopes()
 		}
 	} else {
 		// Subsequent devices STRICTLY default to hud:view + telemetry:read.
-		granted = domain.DefaultNonOwnerScopes()
+		requested = domain.DefaultNonOwnerScopes()
 	}
 
-	// If QR token was scanned during an open pairing window, issue immediately (or require admin approve if PIN only).
+	// QR auto-approve NEVER grants high-risk scopes (input:*, terminal:pty, ops:admin);
+	// those strictly require explicit Loopback Admin approval or scope grant.
 	if usedQR && s.autoApproveQR {
-		res, err := s.issueDevice(body.DeviceName, body.DeviceType, isFirst, granted, body.ClientPubKey, body.Fingerprint)
+		autoGranted := domain.DefaultNonOwnerScopes()
+		if isFirst {
+			autoGranted = domain.DefaultOwnerSafeScopes()
+		}
+		res, err := s.issueDevice(body.DeviceName, body.DeviceType, isFirst, autoGranted, body.ClientPubKey, body.Fingerprint)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -913,14 +981,17 @@ func (s *Server) handlePairRequest(w http.ResponseWriter, r *http.Request) {
 			HttpOnly: true,
 			Secure:   !s.cfg.AllowLegacyHTTP,
 			SameSite: http.SameSiteLaxMode,
-			MaxAge:   30 * 24 * 3600,
+			MaxAge:   7 * 24 * 3600,
 		})
+		if !s.cfg.AllowLegacyHTTP {
+			res.LegacySessionToken = ""
+		}
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
 
 	// Otherwise queue for explicit Loopback Admin confirmation.
-	pending, err := s.pairing.AddPending(body.DeviceName, body.DeviceType, granted, body.ClientPubKey, body.Fingerprint)
+	pending, err := s.pairing.AddPending(body.DeviceName, body.DeviceType, requested, body.ClientPubKey, body.Fingerprint)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -962,11 +1033,15 @@ func (s *Server) issueDevice(name, devType string, owner bool, scopes []domain.S
 	if err := s.store.UpsertDevice(dev); err != nil {
 		return nil, err
 	}
+	tokenTTL := 7 * 24 * time.Hour
+	if s.cfg.AllowLegacyHTTP {
+		tokenTTL = 24 * time.Hour
+	}
 	tok, err := s.signer.Sign(security.LegacyTokenPayload{
 		DeviceID: dev.ID,
 		Scopes:   norm,
 		IssuedAt: now.Unix(),
-		Exp:      now.Add(30 * 24 * time.Hour).Unix(),
+		Exp:      now.Add(tokenTTL).Unix(),
 	})
 	if err != nil {
 		return nil, err
@@ -983,8 +1058,8 @@ func (s *Server) issueDevice(name, devType string, owner bool, scopes []domain.S
 	}, nil
 }
 
-func (s *Server) authenticateRequest(r *http.Request) (DeviceContext, bool) {
-	raw := security.ExtractBearerOrCookie(r)
+func (s *Server) authenticateRequest(r *http.Request, allowQuery bool) (DeviceContext, bool) {
+	raw := security.ExtractBearerOrCookie(r, allowQuery)
 	if raw == "" {
 		return DeviceContext{}, false
 	}
@@ -1003,9 +1078,47 @@ func (s *Server) authenticateRequest(r *http.Request) (DeviceContext, bool) {
 	return DeviceContext{}, false
 }
 
-func (s *Server) requireAuth(next http.Handler) http.Handler {
+func (s *Server) verifyDisplayToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	s.mu.RLock()
+	want := s.displayTokenHash
+	s.mu.RUnlock()
+	if want == "" {
+		return false
+	}
+	got := security.HashToken(tok)
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+func (s *Server) requireHUDOrDisplayToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		dc, ok := s.authenticateRequest(r)
+		if s.verifyDisplayToken(security.ExtractDisplayToken(r)) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		dc, ok := s.authenticateRequest(r, true)
+		if !ok {
+			writeError(w, http.StatusUnauthorized, "authentication or valid display token required")
+			return
+		}
+		if !dc.HasScope(domain.ScopeHUDView) {
+			writeError(w, http.StatusForbidden, "missing required scope: hud:view")
+			return
+		}
+		ctx := context.WithValue(r.Context(), deviceCtxKey, dc)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) requireAuth(next http.Handler) http.Handler {
+	return s.requireAuthMode(false, next)
+}
+
+func (s *Server) requireAuthMode(allowQuery bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dc, ok := s.authenticateRequest(r, allowQuery)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "authentication required")
 			return
@@ -1016,7 +1129,15 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 }
 
 func (s *Server) requireScope(scope domain.Scope, next http.Handler) http.Handler {
-	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.requireScopeMode(scope, false, next)
+}
+
+func (s *Server) requireScopeQuery(scope domain.Scope, next http.Handler) http.Handler {
+	return s.requireScopeMode(scope, true, next)
+}
+
+func (s *Server) requireScopeMode(scope domain.Scope, allowQuery bool, next http.Handler) http.Handler {
+	return s.requireAuthMode(allowQuery, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dc, _ := DeviceFromRequest(r)
 		if !dc.HasScope(scope) {
 			writeError(w, http.StatusForbidden, fmt.Sprintf("missing required scope: %s", scope))
@@ -1026,14 +1147,15 @@ func (s *Server) requireScope(scope domain.Scope, next http.Handler) http.Handle
 	}))
 }
 
-func (s *Server) requireArmedScope(scope domain.Scope, next http.Handler) http.Handler {
-	return s.requireScope(scope, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func (s *Server) requireArmedScope(scope domain.Scope, allowQuery bool, next http.Handler) http.Handler {
+	return s.requireScopeMode(scope, allowQuery, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dc, _ := DeviceFromRequest(r)
 		armTok := r.Header.Get(security.ArmTokenHeader)
-		if armTok == "" {
+		if allowQuery && armTok == "" {
 			armTok = r.URL.Query().Get("armToken")
 		}
-		if !s.arm.Verify(armTok, dc.Device.ID, scope) {
+		// Single-use consume ensures an armToken cannot be replayed across requests or shells.
+		if !s.arm.Consume(armTok, dc.Device.ID, scope) {
 			writeError(w, http.StatusForbidden, fmt.Sprintf("action requires ARMED interlock for scope %s", scope))
 			return
 		}
@@ -1085,12 +1207,11 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	dc, _ := DeviceFromRequest(r)
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Auth enforced strictly via device credential/HMAC token, not origin.
-	})
+	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(64 * 1024)
 	defer conn.Close(websocket.StatusNormalClosure, "bye")
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -1263,6 +1384,9 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid command JSON")
 		return
+	}
+	if req.ArmToken == "" {
+		req.ArmToken = r.Header.Get(security.ArmTokenHeader)
 	}
 	if s.OnCommand == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "noop"})

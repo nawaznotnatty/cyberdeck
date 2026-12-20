@@ -14,8 +14,8 @@ func TestFileDropSandboxAndTraversalPrevention(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// Reject path traversal and separators.
-	for _, bad := range []string{"../evil.txt", "a/b.txt", `a\b.txt`, "..", ".", "foo..bar", "x\x00y"} {
+	// Reject path traversal, separators, and dotfiles.
+	for _, bad := range []string{"../evil.txt", "a/b.txt", `a\b.txt`, "..", ".", ".htaccess", "foo..bar", "x\x00y"} {
 		if _, err := p.SaveFile(bad, []byte("x")); err == nil {
 			t.Errorf("expected SaveFile(%q) to fail", bad)
 		}

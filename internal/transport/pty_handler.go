@@ -17,10 +17,11 @@ func ServePTYWS(ptyProv providers.PTYProvider, pingInterval, pongTimeout time.Du
 		writeError(w, http.StatusServiceUnavailable, "PTY provider unavailable")
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(64 * 1024)
 	defer conn.Close(websocket.StatusNormalClosure, "pty closed")
 
 	ctx, cancel := context.WithCancel(r.Context())

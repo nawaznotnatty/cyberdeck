@@ -115,6 +115,9 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 with launch secret, got %d", resp.StatusCode)
 	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Frame-Options") != "DENY" || resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("missing security headers: %v", resp.Header)
+	}
 
 	// 2. Public listener blocks unpaired requests AND never exposes admin/mcp routes.
 	for _, p := range []string{"/admin/v1/status", "/mcp"} {
@@ -127,7 +130,7 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 			t.Fatalf("expected 404 on public %s, got %d", p, r.StatusCode)
 		}
 	}
-	for _, p := range []string{"/api/v1/deck", "/api/v1/telemetry"} {
+	for _, p := range []string{"/api/v1/deck", "/api/v1/telemetry", "/api/v1/render/frame.png", "/api/v1/display"} {
 		r, err := client.Get(pubBase + p)
 		if err != nil {
 			t.Fatalf("pub %s: %v", p, err)
@@ -136,6 +139,33 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 		if r.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("expected 401 unpaired on public %s, got %d", p, r.StatusCode)
 		}
+	}
+
+	// Rotate display token via Admin and verify /api/v1/display accepts it and rejects after revoke.
+	req, _ = http.NewRequest("POST", adminBase+"/admin/v1/display-token/rotate", nil)
+	req.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("rotate display token: %v", err)
+	}
+	var dtRes struct {
+		DisplayToken string `json:"displayToken"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&dtRes)
+	resp.Body.Close()
+	rDisp, _ := client.Get(pubBase + "/api/v1/display?displayToken=" + dtRes.DisplayToken)
+	rDisp.Body.Close()
+	if rDisp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/v1/display with displayToken, got %d", rDisp.StatusCode)
+	}
+	req, _ = http.NewRequest("DELETE", adminBase+"/admin/v1/display-token", nil)
+	req.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rDel, _ := client.Do(req)
+	rDel.Body.Close()
+	rDisp2, _ := client.Get(pubBase + "/api/v1/display?displayToken=" + dtRes.DisplayToken)
+	rDisp2.Body.Close()
+	if rDisp2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after displayToken revoke, got %d", rDisp2.StatusCode)
 	}
 
 	// 3. Open pairing window via Admin and pair first (owner) device requesting ops:admin.
@@ -164,14 +194,45 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 	var owner security.PairResult
 	_ = json.NewDecoder(resp.Body).Decode(&owner)
 	resp.Body.Close()
-	if !owner.Owner || len(owner.Scopes) != len(domain.AllScopes()) {
-		t.Fatalf("unexpected owner pair result: %+v", owner)
+	// QR auto-approve must NOT auto-grant high-risk scopes (ops:admin, terminal:pty, input:*).
+	if !owner.Owner || len(owner.Scopes) != len(domain.DefaultOwnerSafeScopes()) {
+		t.Fatalf("QR auto-approve violated safe scope cap: %+v", owner)
 	}
+
+	// Explicitly grant full scopes to owner via Loopback Admin.
+	allJSON, _ := json.Marshal(map[string]any{"scopes": domain.AllScopes()})
+	req, _ = http.NewRequest("POST", adminBase+"/admin/v1/devices/"+owner.DeviceID+"/scopes", bytes.NewReader(allJSON))
+	req.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rGrant, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("grant owner scopes: %v", err)
+	}
+	rGrant.Body.Close()
+
+	// Replay of the same QR token must fail with 401.
+	rReplay, _ := client.Post(pubBase+"/api/v1/pair/request", "application/json", bytes.NewReader(pairBody))
+	rReplay.Body.Close()
+	if rReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed QR token, got %d", rReplay.StatusCode)
+	}
+
+	// Open a fresh pairing window for the second (non-owner) device.
+	req, _ = http.NewRequest("POST", adminBase+"/admin/v1/pairing/open", bytes.NewReader([]byte(`{}`)))
+	req.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("open pairing #2: %v", err)
+	}
+	var openRes2 struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&openRes2)
+	resp.Body.Close()
 
 	// 4. Second (non-owner) device MUST strictly default to hud:view + telemetry:read even when asking for all scopes.
 	pairBody2, _ := json.Marshal(map[string]any{
 		"deviceName":      "Guest Tablet",
-		"pairToken":       openRes.Token,
+		"pairToken":       openRes2.Token,
 		"requestedScopes": domain.AllScopes(),
 	})
 	resp, err = client.Post(pubBase+"/api/v1/pair/request", "application/json", bytes.NewReader(pairBody2))
@@ -234,10 +295,31 @@ func TestDualListenerIsolationAndScopes(t *testing.T) {
 		t.Fatalf("expected 200 armed ops:admin, got %d", resp.StatusCode)
 	}
 
-	// 7. WebSocket + XHR poll + device revocation.
+	// Reusing the same single-use armToken must return 403.
+	req, _ = http.NewRequest("PUT", pubBase+"/api/v1/deck", bytes.NewReader(deckRaw))
+	req.Header.Set("Authorization", "Bearer "+owner.Credential)
+	req.Header.Set(security.ArmTokenHeader, armRes.ArmToken)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("owner reused armToken put deck: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on reused armToken, got %d", resp.StatusCode)
+	}
+
+	// Cross-origin WebSocket upgrade must be rejected (403).
 	wsURL := "ws://" + srv.PublicAddr() + "/api/v1/ws?token=" + guest.LegacySessionToken
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	_, badResp, badErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"https://evil.example"}},
+	})
+	if badErr == nil || (badResp != nil && badResp.StatusCode != http.StatusForbidden) {
+		t.Fatalf("expected cross-origin WS rejection (403), got resp=%v err=%v", badResp, badErr)
+	}
+
+	// 7. WebSocket + XHR poll + device revocation.
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
 		t.Fatalf("ws dial: %v", err)

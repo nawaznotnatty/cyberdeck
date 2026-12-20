@@ -651,7 +651,13 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       for (const s of svcs) {
         const row = document.createElement("div");
         row.className = "list-row";
-        row.innerHTML = `<span>${escapeHTML(s.name)}</span><span style="color:${s.up ? "var(--fg)" : "var(--accent)"}">${s.up ? "UP" : "DOWN"} ${s.latencyMs || 0}ms</span>`;
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = String(s.name || "");
+        const stSpan = document.createElement("span");
+        stSpan.style.color = s.up ? "var(--fg)" : "var(--accent)";
+        stSpan.textContent = (s.up ? "UP" : "DOWN") + " " + String(Number(s.latencyMs) || 0) + "ms";
+        row.appendChild(nameSpan);
+        row.appendChild(stSpan);
         list.appendChild(row);
       }
       const hn: any[] = feedData.hn || [];
@@ -662,7 +668,10 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         list.appendChild(row);
       }
       if (!svcs.length && !hn.length) {
-        list.innerHTML = `<span class="mono tiny muted">Awaiting radar &amp; feed sync...</span>`;
+        const empty = document.createElement("span");
+        empty.className = "mono tiny muted";
+        empty.textContent = "Awaiting radar & feed sync...";
+        list.appendChild(empty);
       }
       body.appendChild(list);
       break;

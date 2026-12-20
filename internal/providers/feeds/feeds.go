@@ -295,8 +295,8 @@ func SanitizeDropName(name string) (string, error) {
 	if name == "" || len(name) > 180 {
 		return "", errors.New("invalid filename length")
 	}
-	if strings.ContainsAny(name, `/\:`+"\x00") || name == "." || name == ".." || strings.Contains(name, "..") {
-		return "", errors.New("path traversal rejected")
+	if strings.ContainsAny(name, `/\:`+"\x00") || name == "." || name == ".." || strings.Contains(name, "..") || strings.HasPrefix(name, ".") {
+		return "", errors.New("path traversal or dotfile rejected")
 	}
 	base := filepath.Base(name)
 	if base != name {

@@ -4,7 +4,9 @@ package window
 
 import (
 	"context"
+	"errors"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	"github.com/cyberdeck-app/cyberdeck/internal/providers"
@@ -35,8 +37,18 @@ func (p *Provider) Watch(ctx context.Context, out chan<- providers.WindowEvent) 
 	return nil
 }
 
+var safeAppIDRE = regexp.MustCompile(`^[A-Za-z0-9._ -]{1,128}$`)
+
 func (p *Provider) FocusWindow(ctx context.Context, appID string) error {
-	return exec.CommandContext(ctx, "osascript", "-e", `tell application "`+strings.ReplaceAll(appID, `"`, "")+`" to activate`).Run()
+	if !safeAppIDRE.MatchString(appID) {
+		return errors.New("invalid appID characters")
+	}
+	return exec.CommandContext(ctx, "osascript",
+		"-e", "on run argv",
+		"-e", "tell application (item 1 of argv) to activate",
+		"-e", "end run",
+		"--", appID,
+	).Run()
 }
 
 func (p *Provider) CloseActive(ctx context.Context) error {

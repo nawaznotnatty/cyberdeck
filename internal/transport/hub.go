@@ -22,13 +22,12 @@ type Envelope struct {
 
 // ClientSession represents a single connected remote device stream (WS or SSE).
 type ClientSession struct {
-	ID            string
-	DeviceID      string
-	Scopes        []domain.Scope
-	Transport     string // ws | sse
-	send          chan Envelope
-	cancel        context.CancelFunc
-	requiredScope domain.Scope
+	ID        string
+	DeviceID  string
+	Scopes    []domain.Scope
+	Transport string // ws | sse
+	send      chan Envelope
+	cancel    context.CancelFunc
 }
 
 func (c *ClientSession) hasScope(s domain.Scope) bool {
@@ -38,11 +37,16 @@ func (c *ClientSession) hasScope(s domain.Scope) bool {
 	return slices.Contains(c.Scopes, s)
 }
 
+type historyEntry struct {
+	env           Envelope
+	requiredScope domain.Scope
+}
+
 // Hub multiplexes events to WebSocket, SSE, and XHR polling clients with bounded history.
 type Hub struct {
 	mu           sync.RWMutex
 	seq          uint64
-	history      []Envelope
+	history      []historyEntry
 	historyCap   int
 	clients      map[string]*ClientSession
 	notifyCh     chan struct{}
@@ -58,7 +62,7 @@ func NewHub(historyCap int) *Hub {
 	}
 	return &Hub{
 		historyCap: historyCap,
-		history:    make([]Envelope, 0, historyCap),
+		history:    make([]historyEntry, 0, historyCap),
 		clients:    make(map[string]*ClientSession),
 		notifyCh:   make(chan struct{}),
 	}
@@ -164,11 +168,12 @@ func (h *Hub) Publish(env Envelope, requiredScope domain.Scope) Envelope {
 	h.mu.Lock()
 	h.seq++
 	env.Seq = h.seq
+	item := historyEntry{env: env, requiredScope: requiredScope}
 	if len(h.history) >= h.historyCap {
 		copy(h.history, h.history[1:])
-		h.history[len(h.history)-1] = env
+		h.history[len(h.history)-1] = item
 	} else {
-		h.history = append(h.history, env)
+		h.history = append(h.history, item)
 	}
 	for _, s := range h.clients {
 		if !s.hasScope(requiredScope) {
@@ -198,12 +203,12 @@ func (h *Hub) PollSince(ctx context.Context, since uint64, scopes []domain.Scope
 		h.mu.RLock()
 		defer h.mu.RUnlock()
 		var out []Envelope
-		for _, e := range h.history {
-			if e.Seq > since {
-				if e.Type == "telemetry.snapshot" && !slices.Contains(scopes, domain.ScopeTelemetryRead) {
+		for _, item := range h.history {
+			if item.env.Seq > since {
+				if item.requiredScope != "" && !slices.Contains(scopes, item.requiredScope) {
 					continue
 				}
-				out = append(out, e)
+				out = append(out, item.env)
 			}
 		}
 		return h.seq, out, h.notifyCh

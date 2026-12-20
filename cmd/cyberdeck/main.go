@@ -189,6 +189,7 @@ func main() {
 	}, st, ms, esc, id, launchSecret, signer, hub)
 
 	srv.OnCommand = engine.HandleCommand
+	engine.SetArmVerifier(srv.ConsumeArmToken)
 	srv.OnTelemetry = func(ctx context.Context) domain.TelemetrySnapshot { return engine.LatestTelemetry() }
 	srv.OnHostState = engine.HostState
 	srv.OnCapabilities = func(ctx context.Context) domain.CapabilityManifest {
@@ -239,8 +240,9 @@ func main() {
 			_ = json.NewEncoder(w).Encode(map[string]any{"files": files})
 		}
 		srv.OnFilesUpload = func(w http.ResponseWriter, r *http.Request) {
-			if err := r.ParseMultipartForm(feeds.MaxDropFileBytes); err != nil {
-				http.Error(w, `{"error":"invalid multipart payload"}`, http.StatusBadRequest)
+			r.Body = http.MaxBytesReader(w, r.Body, feeds.MaxDropFileBytes+(1<<20))
+			if err := r.ParseMultipartForm(8 << 20); err != nil {
+				http.Error(w, `{"error":"invalid or oversized multipart payload"}`, http.StatusRequestEntityTooLarge)
 				return
 			}
 			file, header, err := r.FormFile("file")
@@ -268,6 +270,11 @@ func main() {
 				http.Error(w, `{"error":"file rejected or missing"}`, http.StatusBadRequest)
 				return
 			}
+			base := filepath.Base(path)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, base))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Security-Policy", "sandbox")
 			http.ServeFile(w, r, path)
 		}
 	}

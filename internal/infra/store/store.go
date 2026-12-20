@@ -320,7 +320,7 @@ func (s *Store) Export() ([]byte, error) {
 	return json.MarshalIndent(bundle, "", "  ")
 }
 
-// Import validates and restores a bundle atomically.
+// Import validates all bundle sections completely before writing atomically.
 func (s *Store) Import(data []byte) error {
 	var bundle ExportBundle
 	if err := json.Unmarshal(data, &bundle); err != nil {
@@ -329,27 +329,38 @@ func (s *Store) Import(data []byte) error {
 	if err := bundle.Deck.Validate(); err != nil {
 		return fmt.Errorf("invalid deck in bundle: %w", err)
 	}
-	if err := s.SaveDeck(bundle.Deck); err != nil {
-		return err
+	if len(bundle.Notes) > 200 {
+		return errors.New("backup bundle exceeds 200 notes limit")
+	}
+	for i := range bundle.Notes {
+		if len(bundle.Notes[i].Text) > 4096 {
+			bundle.Notes[i].Text = bundle.Notes[i].Text[:4096]
+		}
 	}
 	devMap := make(map[string]domain.PairedDevice, len(bundle.Devices))
 	for _, d := range bundle.Devices {
-		if d.ID != "" {
-			if norm, err := domain.NormalizeScopes(d.Scopes); err == nil {
-				d.Scopes = norm
-				devMap[d.ID] = d
-			}
+		if strings.TrimSpace(d.ID) == "" {
+			continue
 		}
+		norm, err := domain.NormalizeScopes(d.Scopes)
+		if err != nil {
+			return fmt.Errorf("invalid device %q scopes in bundle: %w", d.ID, err)
+		}
+		d.Scopes = norm
+		devMap[d.ID] = d
 	}
 	rawDevs, err := json.MarshalIndent(devMap, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
-		return err
-	}
 	rawNotes, err := json.MarshalIndent(bundle.Notes, "", "  ")
 	if err != nil {
+		return err
+	}
+	if err := s.SaveDeck(bundle.Deck); err != nil {
+		return err
+	}
+	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
 		return err
 	}
 	if err := WriteFileAtomic(filepath.Join(s.dir, "notes.json"), rawNotes, 0o600); err != nil {
@@ -404,14 +415,32 @@ func (s *Store) ListBackups() ([]BackupInfo, error) {
 	return out, nil
 }
 
-// RestoreBackup restores a named backup safely preventing path traversal.
+// RestoreBackup restores a named backup safely preventing path traversal and symlink escapes.
 func (s *Store) RestoreBackup(name string) error {
 	clean := filepath.Base(name)
-	if clean != name || !strings.HasSuffix(clean, ".json") {
+	if clean != name || strings.Contains(name, "..") || !strings.HasSuffix(clean, ".json") {
 		return errors.New("invalid backup name")
 	}
 	path := filepath.Join(s.backupDir, clean)
-	data, err := os.ReadFile(path)
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
+		return errors.New("disallowed backup file type")
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	absBackupDir, err := filepath.EvalSymlinks(s.backupDir)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(resolved, absBackupDir+string(os.PathSeparator)) {
+		return errors.New("backup symlink escaped backup directory")
+	}
+	data, err := os.ReadFile(resolved)
 	if err != nil {
 		return err
 	}
@@ -461,6 +490,14 @@ func (s *Store) loadDevices() error {
 	m := make(map[string]domain.PairedDevice)
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return fmt.Errorf("parse devices.json: %w", err)
+	}
+	for id, dev := range m {
+		norm, err := domain.NormalizeScopes(dev.Scopes)
+		if err != nil {
+			return fmt.Errorf("invalid scopes for device %q in devices.json: %w", id, err)
+		}
+		dev.Scopes = norm
+		m[id] = dev
 	}
 	s.devices = m
 	return nil

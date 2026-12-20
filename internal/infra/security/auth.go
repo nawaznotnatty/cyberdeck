@@ -331,7 +331,28 @@ func (a *ArmManager) Arm(deviceID string, scope domain.Scope) (string, time.Time
 	return tok, exp, nil
 }
 
-// Verify checks whether token is valid for deviceID and scope.
+// Consume atomically validates and invalidates a single-use interlock token for deviceID and scope.
+func (a *ArmManager) Consume(token, deviceID string, scope domain.Scope) bool {
+	if token == "" {
+		return false
+	}
+	now := time.Now()
+	h := HashToken(token)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.gcLocked(now)
+	entry, ok := a.tokens[h]
+	if !ok {
+		return false
+	}
+	if entry.deviceID != deviceID || entry.scope != scope || !now.Before(entry.expiresAt) {
+		return false
+	}
+	delete(a.tokens, h)
+	return true
+}
+
+// Verify checks whether token is valid for deviceID and scope without consuming it.
 func (a *ArmManager) Verify(token, deviceID string, scope domain.Scope) bool {
 	if token == "" {
 		return false
@@ -370,8 +391,11 @@ func (a *ArmManager) gcLocked(now time.Time) {
 	}
 }
 
-// ExtractBearerOrCookie retrieves auth credentials from Authorization header, cookie, or query fallback (for WS/MJPEG).
-func ExtractBearerOrCookie(r *http.Request) string {
+const DisplayTokenHeader = "X-Cyberdeck-Display-Token"
+
+// ExtractBearerOrCookie retrieves auth credentials from Authorization header or HttpOnly cookie.
+// Query-parameter tokens (?token=) are only accepted when allowQuery is true (legacy WS/SSE/MJPEG/download routes).
+func ExtractBearerOrCookie(r *http.Request, allowQuery bool) string {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(auth) > 7 && strings.EqualFold(auth[:7], "bearer ") {
 		return strings.TrimSpace(auth[7:])
@@ -379,10 +403,20 @@ func ExtractBearerOrCookie(r *http.Request) string {
 	if c, err := r.Cookie(LegacyCookieName); err == nil && strings.TrimSpace(c.Value) != "" {
 		return strings.TrimSpace(c.Value)
 	}
-	if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
-		return tok
+	if allowQuery {
+		if tok := strings.TrimSpace(r.URL.Query().Get("token")); tok != "" {
+			return tok
+		}
 	}
 	return ""
+}
+
+// ExtractDisplayToken reads a read-only e-ink display token from header or query string.
+func ExtractDisplayToken(r *http.Request) string {
+	if tok := strings.TrimSpace(r.Header.Get(DisplayTokenHeader)); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(r.URL.Query().Get("displayToken"))
 }
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {

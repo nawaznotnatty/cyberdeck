@@ -39,6 +39,14 @@ type Engine struct {
 	approvals    map[string]*approvalWaiter
 
 	onPluginInvoke func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error)
+	onArmVerify    func(token, deviceID string, scope domain.Scope) bool
+}
+
+// SetArmVerifier wires the single-use LOCKED -> ARMED interlock checker for high-risk macros.
+func (e *Engine) SetArmVerifier(fn func(token, deviceID string, scope domain.Scope) bool) {
+	e.mu.Lock()
+	e.onArmVerify = fn
+	e.mu.Unlock()
 }
 
 type approvalWaiter struct {
@@ -573,8 +581,8 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		return map[string]any{"unsubscribed": true}, http.StatusOK, nil
 
 	case "page.select":
-		if !dev.HasScope(domain.ScopeHUDView) {
-			return nil, http.StatusForbidden, errors.New("missing scope hud:view")
+		if !dev.HasScope(domain.ScopeOpsAdmin) {
+			return nil, http.StatusForbidden, errors.New("missing scope ops:admin")
 		}
 		deck := e.store.GetDeck()
 		deck.ActivePageID = req.Target
@@ -584,8 +592,8 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		return map[string]any{"activePageId": req.Target}, http.StatusOK, nil
 
 	case "approval.respond":
-		if !dev.HasScope(domain.ScopeHUDView) {
-			return nil, http.StatusForbidden, errors.New("missing scope hud:view")
+		if !dev.Device.Owner && !dev.HasScope(domain.ScopeOpsAdmin) {
+			return nil, http.StatusForbidden, errors.New("owner or ops:admin scope required to respond to approvals")
 		}
 		approved, _ := req.Params["approved"].(bool)
 		reason, _ := req.Params["reason"].(string)
@@ -599,7 +607,19 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		if !dev.HasScope(domain.ScopeMacrosExec) {
 			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
 		}
-		out, err := e.runMacroByID(ctx, e.store.GetDeck(), req.Target)
+		deck := e.store.GetDeck()
+		for _, m := range deck.Macros {
+			if m.ID == req.Target && m.HighRisk {
+				e.mu.RLock()
+				verify := e.onArmVerify
+				e.mu.RUnlock()
+				if verify == nil || !verify(req.ArmToken, dev.Device.ID, domain.ScopeOpsAdmin) {
+					return nil, http.StatusForbidden, errors.New("high-risk macro requires ARMED interlock for ops:admin")
+				}
+				break
+			}
+		}
+		out, err := e.runMacroByID(ctx, deck, req.Target)
 		if err != nil {
 			return nil, http.StatusBadRequest, err
 		}
@@ -768,6 +788,9 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		return res, http.StatusOK, nil
 
 	case "note.create":
+		if !dev.HasScope(domain.ScopeMacrosExec) {
+			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
+		}
 		text, _ := req.Params["text"].(string)
 		entry, err := e.store.AddNote(text)
 		if err != nil {

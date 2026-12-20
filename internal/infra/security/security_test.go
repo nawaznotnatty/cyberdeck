@@ -2,6 +2,7 @@ package security
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"net"
 	"os"
@@ -104,23 +105,58 @@ func TestArmManager(t *testing.T) {
 	if arm.Verify(tok, "dev-1", domain.ScopeTerminalPTY) {
 		t.Fatal("expected disarmed token to fail")
 	}
+	tok2, _, _ := arm.Arm("dev-1", domain.ScopeOpsAdmin)
+	if !arm.Consume(tok2, "dev-1", domain.ScopeOpsAdmin) {
+		t.Fatal("expected first Consume to succeed")
+	}
+	if arm.Consume(tok2, "dev-1", domain.ScopeOpsAdmin) {
+		t.Fatal("expected second Consume of single-use armToken to fail")
+	}
+}
+
+func TestPairingOneTimeQRAndRateLimit(t *testing.T) {
+	t.Parallel()
+	pm := NewPairManager()
+	win, err := pm.Open(time.Minute)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	usedQR, ok, err := pm.ValidatePINOrToken("10.0.0.1", "", win.Token)
+	if !usedQR || !ok || err != nil {
+		t.Fatalf("first QR use failed: usedQR=%v ok=%v err=%v", usedQR, ok, err)
+	}
+	// Replay of one-time QR token must fail.
+	_, ok, _ = pm.ValidatePINOrToken("10.0.0.1", "", win.Token)
+	if ok {
+		t.Fatal("expected replayed QR token to be rejected")
+	}
+	// Trigger per-IP lockout after 5 failures (1 already happened above).
+	for i := 0; i < 4; i++ {
+		_, _, _ = pm.ValidatePINOrToken("10.0.0.1", "000000", "")
+	}
+	_, _, err = pm.ValidatePINOrToken("10.0.0.1", win.PIN, "")
+	if !errors.Is(err, ErrPairingRateLimited) {
+		t.Fatalf("expected ErrPairingRateLimited, got %v", err)
+	}
 }
 
 func TestLogRedactor(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
 	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&buf, nil)))
-	logger.Info("auth check pin=123456 Bearer supersecret999",
+	logger.Info("auth check pin=123456 armToken=arm999 pairToken=pair888 Bearer supersecret999",
 		"token", "tok-xyz",
 		"launch_secret", "sec-abc",
 		"recovery_key", "rec-999",
+		"x-api-key", "api-secret-77",
 		"Authorization", "Bearer headersecret",
 		"Cookie", "cyberdeck_session=cookieval",
 		"pin", "654321",
+		"err", errors.New("upstream failed: Bearer errsecret123"),
 		"safe", "visible",
 	)
 	out := buf.String()
-	for _, leaked := range []string{"123456", "supersecret999", "tok-xyz", "sec-abc", "rec-999", "headersecret", "cookieval", "654321"} {
+	for _, leaked := range []string{"123456", "arm999", "pair888", "supersecret999", "tok-xyz", "sec-abc", "rec-999", "api-secret-77", "headersecret", "cookieval", "654321", "errsecret123"} {
 		if strings.Contains(out, leaked) {
 			t.Fatalf("sensitive value %q leaked in logs: %s", leaked, out)
 		}

@@ -12,10 +12,20 @@ import (
 	"github.com/cyberdeck-app/cyberdeck/internal/domain"
 )
 
+// ErrPairingRateLimited is returned when too many failed pairing attempts occur in a window.
+var ErrPairingRateLimited = errors.New("too many failed pairing attempts; try again later")
+
+const (
+	maxFailuresPerIP     = 5
+	maxFailuresGlobal    = 15
+	pairingLockoutPeriod = 30 * time.Second
+)
+
 // PairingWindow represents an active short-lived PIN + QR token pairing session.
 type PairingWindow struct {
 	PIN       string    `json:"pin"`
 	Token     string    `json:"token"`
+	TokenUsed bool      `json:"-"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
 
@@ -45,21 +55,31 @@ type PairResult struct {
 	HostCertFP         string         `json:"hostCertFp"`
 }
 
-// PairManager coordinates short-lived pairing windows and pending approval requests.
+type ipFailState struct {
+	count       int
+	lockedUntil time.Time
+}
+
+// PairManager coordinates short-lived pairing windows, rate limits, and pending approval requests.
 type PairManager struct {
-	mu      sync.Mutex
-	window  *PairingWindow
-	pending map[string]*PendingPairRequest
+	mu           sync.Mutex
+	window       *PairingWindow
+	pending      map[string]*PendingPairRequest
+	ipFails      map[string]*ipFailState
+	globalFails  int
+	globalLocked time.Time
 }
 
 // NewPairManager creates a new pairing coordinator.
 func NewPairManager() *PairManager {
 	return &PairManager{
 		pending: make(map[string]*PendingPairRequest),
+		ipFails: make(map[string]*ipFailState),
 	}
 }
 
-// Open starts a short-lived pairing window with a 6-digit PIN and QR nonce token.
+// Open starts a short-lived pairing window with a 6-digit PIN and one-time QR nonce token,
+// resetting rate-limit failure counters for the new window.
 func (pm *PairManager) Open(ttl time.Duration) (PairingWindow, error) {
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
@@ -79,6 +99,9 @@ func (pm *PairManager) Open(ttl time.Duration) (PairingWindow, error) {
 	}
 	pm.mu.Lock()
 	pm.window = &w
+	pm.ipFails = make(map[string]*ipFailState)
+	pm.globalFails = 0
+	pm.globalLocked = time.Time{}
 	pm.mu.Unlock()
 	return w, nil
 }
@@ -94,21 +117,54 @@ func (pm *PairManager) ActiveWindow() (PairingWindow, bool) {
 	return *pm.window, true
 }
 
-// ValidatePINOrToken validates either the 6-digit PIN or one-time QR pair token in constant time.
-func (pm *PairManager) ValidatePINOrToken(pin, token string) (usedQRToken bool, ok bool) {
+// ValidatePINOrToken validates either the 6-digit PIN or one-time QR pair token in constant time,
+// enforcing per-IP and global failure lockouts and consuming the QR token on first valid use.
+func (pm *PairManager) ValidatePINOrToken(remoteIP, pin, token string) (usedQRToken bool, ok bool, err error) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	if pm.window == nil || !time.Now().Before(pm.window.ExpiresAt) {
-		pm.window = nil
-		return false, false
+	now := time.Now()
+	if now.Before(pm.globalLocked) {
+		return false, false, ErrPairingRateLimited
 	}
-	if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(pm.window.Token)) == 1 {
-		return true, true
+	if remoteIP != "" {
+		if st, exists := pm.ipFails[remoteIP]; exists && now.Before(st.lockedUntil) {
+			return false, false, ErrPairingRateLimited
+		}
+	}
+	if pm.window == nil || !now.Before(pm.window.ExpiresAt) {
+		pm.window = nil
+		pm.recordFailureLocked(remoteIP, now)
+		return false, false, nil
+	}
+	if token != "" && !pm.window.TokenUsed && subtle.ConstantTimeCompare([]byte(token), []byte(pm.window.Token)) == 1 {
+		pm.window.TokenUsed = true
+		return true, true, nil
 	}
 	if pin != "" && subtle.ConstantTimeCompare([]byte(pin), []byte(pm.window.PIN)) == 1 {
-		return false, true
+		return false, true, nil
 	}
-	return false, false
+	pm.recordFailureLocked(remoteIP, now)
+	return false, false, nil
+}
+
+func (pm *PairManager) recordFailureLocked(remoteIP string, now time.Time) {
+	pm.globalFails++
+	if pm.globalFails >= maxFailuresGlobal {
+		pm.globalLocked = now.Add(pairingLockoutPeriod)
+		pm.globalFails = 0
+	}
+	if remoteIP != "" {
+		st, exists := pm.ipFails[remoteIP]
+		if !exists {
+			st = &ipFailState{}
+			pm.ipFails[remoteIP] = st
+		}
+		st.count++
+		if st.count >= maxFailuresPerIP {
+			st.lockedUntil = now.Add(pairingLockoutPeriod)
+			st.count = 0
+		}
+	}
 }
 
 // Close closes the active pairing window.

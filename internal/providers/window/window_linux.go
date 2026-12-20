@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/cyberdeck-app/cyberdeck/internal/providers"
@@ -185,7 +186,12 @@ func watchLogindLock(ctx context.Context, out chan<- providers.WindowEvent) {
 	}
 }
 
+var safeAppIDRE = regexp.MustCompile(`^[A-Za-z0-9._ -]{1,128}$`)
+
 func (p *Provider) FocusWindow(ctx context.Context, appID string) error {
+	if !safeAppIDRE.MatchString(appID) {
+		return fmt.Errorf("invalid appID characters")
+	}
 	if p.backend == "hyprland-ipc" {
 		return exec.CommandContext(ctx, "hyprctl", "dispatch", "focuswindow", "class:"+appID).Run()
 	}

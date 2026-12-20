@@ -86,10 +86,29 @@ OWNER_JSON="$(curl -sf -X POST "${PUB_URL}/api/v1/pair/request" \
   -H "Content-Type: application/json" \
   -d "{\"deviceName\":\"Smoke Owner\",\"pairToken\":\"${PAIR_TOKEN}\",\"requestedScopes\":[\"hud:view\",\"telemetry:read\",\"macros:exec\",\"ops:admin\",\"terminal:pty\"]}")"
 OWNER_CRED="$(printf '%s' "$OWNER_JSON" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).credential)')"
+OWNER_ID="$(printf '%s' "$OWNER_JSON" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).deviceId)')"
+
+# Verify QR token is one-time use (replay rejected with 401).
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${PUB_URL}/api/v1/pair/request" \
+  -H "Content-Type: application/json" -d "{\"deviceName\":\"Replay\",\"pairToken\":\"${PAIR_TOKEN}\"}")"
+[[ "$CODE" == "401" ]] || { echo "FAIL: replayed QR token expected 401, got $CODE"; exit 1; }
+
+# Verify QR auto-approve did NOT grant ops:admin automatically; grant explicitly via Loopback Admin.
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${PUB_URL}/api/v1/deck" -H "Authorization: Bearer ${OWNER_CRED}" -d '{}')"
+[[ "$CODE" == "403" ]] || { echo "FAIL: QR owner PUT /api/v1/deck before explicit grant expected 403, got $CODE"; exit 1; }
+curl -sf -X POST "${ADMIN_URL}/admin/v1/devices/${OWNER_ID}/scopes" \
+  -H "X-Cyberdeck-Launch-Secret: $SECRET" \
+  -H "Content-Type: application/json" \
+  -d '{"scopes":["hud:view","telemetry:read","macros:exec","ops:admin","terminal:pty"]}' >/dev/null
+
+# Open fresh pairing window for guest device.
+PAIR_TOKEN_2="$(curl -sf -X POST "${ADMIN_URL}/admin/v1/pairing/open" \
+  -H "X-Cyberdeck-Launch-Secret: $SECRET" \
+  -H "Content-Type: application/json" -d '{}' | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).token)')"
 
 GUEST_JSON="$(curl -sf -X POST "${PUB_URL}/api/v1/pair/request" \
   -H "Content-Type: application/json" \
-  -d "{\"deviceName\":\"Smoke Guest\",\"pairToken\":\"${PAIR_TOKEN}\",\"requestedScopes\":[\"hud:view\",\"telemetry:read\",\"ops:admin\",\"terminal:pty\"]}")"
+  -d "{\"deviceName\":\"Smoke Guest\",\"pairToken\":\"${PAIR_TOKEN_2}\",\"requestedScopes\":[\"hud:view\",\"telemetry:read\",\"ops:admin\",\"terminal:pty\"]}")"
 GUEST_CRED="$(printf '%s' "$GUEST_JSON" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).legacySessionToken)')"
 GUEST_ID="$(printf '%s' "$GUEST_JSON" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).deviceId)')"
 
@@ -107,13 +126,18 @@ curl -sf -X POST "${ADMIN_URL}/admin/v1/devices/${GUEST_ID}/scopes" \
 CODE="$(curl -s -o /dev/null -w '%{http_code}' "${PUB_URL}/api/v1/pty/ws" -H "Authorization: Bearer ${GUEST_CRED}")"
 [[ "$CODE" == "403" ]] || { echo "FAIL: unarmed terminal:pty expected 403, got $CODE"; exit 1; }
 
-# 4. Pure-Go e-ink PNG renderer & TRMNL display JSON.
-curl -sf -D "$TMP_DIR/frame.hdr" -o "$TMP_DIR/frame.png" "${PUB_URL}/api/v1/render/frame.png?w=800&h=480"
+# 4. Pure-Go e-ink PNG renderer & TRMNL display JSON require auth or displayToken.
+CODE="$(curl -s -o /dev/null -w '%{http_code}' "${PUB_URL}/api/v1/render/frame.png")"
+[[ "$CODE" == "401" ]] || { echo "FAIL: unauthenticated frame.png expected 401, got $CODE"; exit 1; }
+DISPLAY_TOK="$(curl -sf -X POST "${ADMIN_URL}/admin/v1/display-token/rotate" \
+  -H "X-Cyberdeck-Launch-Secret: $SECRET" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).displayToken)')"
+curl -sf -D "$TMP_DIR/frame.hdr" -o "$TMP_DIR/frame.png" "${PUB_URL}/api/v1/render/frame.png?w=800&h=480&displayToken=${DISPLAY_TOK}"
 PNG_SIZE="$(stat -c '%s' "$TMP_DIR/frame.png")"
 PNG_MAGIC="$(od -An -tx1 -N8 "$TMP_DIR/frame.png" | tr -d ' \n')"
 [[ "$PNG_MAGIC" == "89504e470d0a1a0a" ]] || { echo "FAIL: invalid PNG magic $PNG_MAGIC"; exit 1; }
 (( PNG_SIZE <= 92160 )) || { echo "FAIL: frame.png size ${PNG_SIZE} > 90 KB"; exit 1; }
-curl -sf "${PUB_URL}/api/v1/display" | grep -q '"refresh_rate"' || { echo "FAIL: /api/v1/display missing refresh_rate"; exit 1; }
+grep -qi '^X-Content-Type-Options: nosniff' "$TMP_DIR/frame.hdr" || { echo "FAIL: missing nosniff header"; exit 1; }
+curl -sf -H "X-Cyberdeck-Display-Token: ${DISPLAY_TOK}" "${PUB_URL}/api/v1/display" | grep -q '"refresh_rate"' || { echo "FAIL: /api/v1/display missing refresh_rate"; exit 1; }
 
 # 5. Loopback MCP tile status propagation + live WS, SSE, and XHR poll verification.
 node -e '

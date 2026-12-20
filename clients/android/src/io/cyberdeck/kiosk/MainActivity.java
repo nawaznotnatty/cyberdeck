@@ -1,9 +1,7 @@
 package io.cyberdeck.kiosk;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -64,7 +62,9 @@ public class MainActivity extends Activity {
     private WifiManager.MulticastLock multicastLock;
     private volatile boolean scanning = false;
 
-    private String pinnedOrigin = "";
+    private String pinnedScheme = "";
+    private String pinnedHost = "";
+    private int pinnedPort = -1;
     private long lastCornerTapMs = 0L;
     private boolean volDownHeld = false;
 
@@ -170,6 +170,10 @@ public class MainActivity extends Activity {
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowContentAccess(false);
+        ws.setAllowFileAccessFromFileURLs(false);
+        ws.setAllowUniversalAccessFromFileURLs(false);
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
@@ -231,20 +235,28 @@ public class MainActivity extends Activity {
         webView.setVisibility(View.GONE);
     }
 
+    private static int effectivePort(String scheme, int port) {
+        if (port > 0) return port;
+        if ("https".equals(scheme)) return 443;
+        if ("http".equals(scheme)) return 80;
+        return -1;
+    }
+
     private void openHost(String rawUrl) {
         String normalized = rawUrl.trim();
         if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
             normalized = "https://" + normalized;
         }
         Uri uri = Uri.parse(normalized);
-        String scheme = uri.getScheme();
-        String host = uri.getHost();
-        if (scheme == null || host == null) {
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+        if ((!"http".equals(scheme) && !"https".equals(scheme)) || host.isEmpty() || uri.getUserInfo() != null) {
             discoveryLog.setText("Invalid host URL: " + rawUrl);
             return;
         }
-        int port = uri.getPort();
-        pinnedOrigin = scheme.toLowerCase() + "://" + host.toLowerCase() + (port > 0 ? ":" + port : "");
+        pinnedScheme = scheme;
+        pinnedHost = host;
+        pinnedPort = effectivePort(scheme, uri.getPort());
         prefs.edit().putString(KEY_HOST, normalized).apply();
 
         setupContainer.setVisibility(View.GONE);
@@ -254,10 +266,17 @@ public class MainActivity extends Activity {
     }
 
     private boolean isPinnedOrigin(String url) {
-        if (pinnedOrigin.isEmpty() || url == null) {
+        if (pinnedHost.isEmpty() || pinnedScheme.isEmpty() || url == null) {
             return false;
         }
-        return url.toLowerCase().startsWith(pinnedOrigin);
+        Uri uri = Uri.parse(url);
+        if (uri == null || uri.getUserInfo() != null) {
+            return false;
+        }
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+        int port = effectivePort(scheme, uri.getPort());
+        return pinnedScheme.equals(scheme) && pinnedHost.equals(host) && pinnedPort == port;
     }
 
     private void saveProfile(String target) {
