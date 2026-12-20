@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,8 +14,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -250,75 +247,14 @@ func main() {
 		transport.ServePTYWS(bundle.PTY, 15*time.Second, 10*time.Second, w, r)
 	}
 	if bundle.Feeds != nil {
-		srv.OnFilesList = func(w http.ResponseWriter, r *http.Request) {
-			files, err := bundle.Feeds.ListFiles()
-			if err != nil {
-				logger.Error("list drop files failed", "error", err)
-				transport.WriteError(w, http.StatusInternalServerError, "failed to list files")
-				return
-			}
-			transport.WriteJSON(w, http.StatusOK, map[string]any{"files": files})
-		}
-		srv.OnFilesUpload = func(w http.ResponseWriter, r *http.Request) {
-			r.Body = http.MaxBytesReader(w, r.Body, feeds.MaxDropFileBytes+(1<<20))
-			if err := r.ParseMultipartForm(8 << 20); err != nil {
-				transport.WriteError(w, http.StatusRequestEntityTooLarge, "invalid or oversized multipart payload")
-				return
-			}
-			file, header, err := r.FormFile("file")
-			if err != nil {
-				transport.WriteError(w, http.StatusBadRequest, "missing file field")
-				return
-			}
-			defer file.Close()
-			data, err := io.ReadAll(io.LimitReader(file, feeds.MaxDropFileBytes+1))
-			if err != nil || len(data) > feeds.MaxDropFileBytes {
-				transport.WriteError(w, http.StatusRequestEntityTooLarge, "file too large")
-				return
-			}
-			entry, err := bundle.Feeds.SaveFile(header.Filename, data)
-			if err != nil {
-				logger.Warn("drop file upload rejected", "error", err)
-				transport.WriteError(w, http.StatusBadRequest, "file rejected")
-				return
-			}
-			transport.WriteJSON(w, http.StatusOK, entry)
-		}
-		srv.OnFilesGet = func(w http.ResponseWriter, r *http.Request, name string) {
-			path, err := bundle.Feeds.OpenFilePath(name)
-			if err != nil {
-				transport.WriteError(w, http.StatusBadRequest, "file rejected or missing")
-				return
-			}
-			base := filepath.Base(path)
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, base))
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Content-Security-Policy", "sandbox")
-			http.ServeFile(w, r, path)
-		}
+		dropHandler := transport.NewFileDropHandler(bundle.Feeds, feeds.MaxDropFileBytes, logger)
+		srv.OnFilesList = dropHandler.ServeList
+		srv.OnFilesUpload = dropHandler.ServeUpload
+		srv.OnFilesGet = dropHandler.ServeDownload
 	}
 
-	var (
-		einkFrameCount atomic.Uint64
-		einkMu         sync.Mutex
-		lastEinkHash   string
-		lastEinkState  string
-	)
-	buildEInkOpts := func(r *http.Request) (transport.EInkOptions, int, int, string, string) {
-		width, _ := strconv.Atoi(r.URL.Query().Get("w"))
-		if width <= 0 {
-			width = 800
-		}
-		height, _ := strconv.Atoi(r.URL.Query().Get("h"))
-		if height <= 0 {
-			height = 480
-		}
-		theme := r.URL.Query().Get("theme")
-		if theme == "" {
-			theme = "eink"
-		}
-		layout := transport.NormalizeEInkLayout(r.URL.Query().Get("layout"))
+	einkSvc := transport.NewEInkService(func(r *http.Request) transport.EInkOptions {
+		width, height, theme, layout := transport.ParseEInkQuery(r)
 		tiles := engine.AgentTiles()
 		var activeTile domain.AgentTileStatus
 		if t, ok := tiles["agent-1"]; ok {
@@ -342,7 +278,7 @@ func main() {
 			}
 			cancel()
 		}
-		opts := transport.EInkOptions{
+		return transport.EInkOptions{
 			Width:      width,
 			Height:     height,
 			Theme:      theme,
@@ -356,64 +292,9 @@ func main() {
 			Services:   svcs,
 			MediaTitle: mediaTitle,
 		}
-		return opts, width, height, theme, layout
-	}
-	srv.OnRenderPNG = func(w http.ResponseWriter, r *http.Request) {
-		opts, _, _, _, _ := buildEInkOpts(r)
-		pngBytes, etag, _, err := transport.RenderEInkFrameWithMeta(opts)
-		if err != nil {
-			logger.Error("render e-ink failed", "error", err)
-			transport.WriteError(w, http.StatusInternalServerError, "render failed")
-			return
-		}
-		w.Header().Set("ETag", etag)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "no-store")
-		if transport.ETagMatches(r.Header.Get("If-None-Match"), etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		w.Header().Set("Content-Type", "image/png")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(pngBytes)
-	}
-	srv.OnDisplayJSON = func(w http.ResponseWriter, r *http.Request) {
-		opts, width, height, theme, layout := buildEInkOpts(r)
-		_, etag, shortHash, err := transport.RenderEInkFrameWithMeta(opts)
-		if err != nil {
-			logger.Error("render e-ink failed", "error", err)
-			transport.WriteError(w, http.StatusInternalServerError, "render failed")
-			return
-		}
-		hostState := opts.HostState
-		refresh := transport.ComputeRefreshRate(opts.Now, hostState)
-		fullRefresh := false
-		einkMu.Lock()
-		stateChanged := lastEinkState != "" && lastEinkState != hostState
-		if shortHash != lastEinkHash {
-			lastEinkHash = shortHash
-			n := einkFrameCount.Add(1)
-			if n%10 == 0 {
-				fullRefresh = true
-			}
-		}
-		if stateChanged {
-			fullRefresh = true
-		}
-		lastEinkState = hostState
-		einkMu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"filename":        "cyberdeck-" + shortHash + ".png",
-			"image_url":       fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=%d&theme=%s&layout=%s", width, height, theme, layout),
-			"refresh_rate":    refresh,
-			"host_state":      hostState,
-			"etag":            etag,
-			"full_refresh":    fullRefresh,
-			"reset_firmware":  false,
-			"update_firmware": false,
-		})
-	}
+	}, nil, logger)
+	srv.OnRenderPNG = einkSvc.ServePNG
+	srv.OnDisplayJSON = einkSvc.ServeDisplayJSON
 	srv.MountStatic(transport.NewStaticHandler())
 
 	mcpSrv := mcp.NewServer(engine, st)
