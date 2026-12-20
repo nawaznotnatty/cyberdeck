@@ -88,6 +88,39 @@ export class CyberdeckClient {
     xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
   }
 
+  public uploadFile(
+    path: string,
+    file: File,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", path, true);
+    if (this.token) {
+      xhr.setRequestHeader("Authorization", "Bearer " + this.token);
+    }
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState !== 4) return;
+      if (xhr.status === 401) {
+        this.onUnauthorized();
+      }
+      var parsed: any = null;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch (_e) {
+        parsed = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        cb(null, xhr.status, parsed);
+      } else {
+        var msg = parsed && parsed.error ? String(parsed.error) : xhr.status === 0 ? "network error" : "HTTP " + xhr.status;
+        cb(new Error(msg), xhr.status, parsed);
+      }
+    };
+    var fd = new FormData();
+    fd.append("file", file);
+    xhr.send(fd);
+  }
+
   /**
    * Sends a command. When a response callback or armToken is provided, always routes via HTTP POST
    * so callers reliably receive the server JSON payload and never stall the WebSocket keepalive loop.

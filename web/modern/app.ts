@@ -1,4 +1,6 @@
 import { CyberdeckClient, TransportKind } from "../runtime/client";
+import { formatBytesPerSec } from "../runtime/format";
+import { getThemePalette } from "../runtime/theme";
 import {
   DotShape,
   drawDotClock,
@@ -173,25 +175,11 @@ function getTheme(): string {
 }
 
 function getDotShape(): DotShape {
-  const t = getTheme();
-  return t === "eink" || t === "braun" || t === "field" ? "square" : "circle";
+  return getThemePalette(getTheme()).shape;
 }
 
 function getPalette() {
-  const theme = getTheme();
-  if (theme === "light") {
-    return { fg: "#0A0A0A", dim: "#C8C8C0", grid: "#B8B8B0", accent: "#D71921", clockDim: "#E2E2DC" };
-  }
-  if (theme === "braun") {
-    return { fg: "#111110", dim: "#D0D1CA", grid: "#B8B9B2", accent: "#D71921", clockDim: "#E5E6E0" };
-  }
-  if (theme === "field") {
-    return { fg: "#F0EFEA", dim: "#34342E", grid: "#3D3D37", accent: "#D71921", clockDim: "#282824" };
-  }
-  if (theme === "eink") {
-    return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: "#D71921", clockDim: "#EFEFEF" };
-  }
-  return { fg: "#F4F4F4", dim: "#262626", grid: "#2E2E2E", accent: "#D71921", clockDim: "#1D1D1D" };
+  return getThemePalette(getTheme());
 }
 
 function setBtnContent(btn: HTMLElement, iconName: string, label: string): void {
@@ -744,13 +732,13 @@ function handleEnvelope(env: WireEnvelope): void {
     case "agent.status":
       if (env.payload && env.payload.tileId) {
         agentTiles[env.payload.tileId] = env.payload;
-        renderDeck();
+        patchTilesByType("agent_status");
       }
       break;
     case "agent.cleared":
       if (env.payload && env.payload.tileId) {
         delete agentTiles[env.payload.tileId];
-        renderDeck();
+        patchTilesByType("agent_status");
       }
       break;
     case "feedback.update":
@@ -783,7 +771,7 @@ function handleEnvelope(env: WireEnvelope): void {
     case "note.added":
       if (env.payload) {
         notes.unshift(env.payload);
-        renderDeck();
+        patchTilesByType("notes");
       }
       break;
   }
@@ -1050,11 +1038,29 @@ function renderDeck(): void {
   }
 }
 
-function formatBytesPerSec(bps: number): string {
-  const v = Math.max(0, Number(bps) || 0);
-  if (v >= 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + " MB/s";
-  if (v >= 1024) return Math.round(v / 1024) + " KB/s";
-  return Math.round(v) + " B/s";
+function patchTilesByType(tileType: string): void {
+  if (!deck) return;
+  const grid = document.getElementById("deck-grid");
+  if (!grid) return;
+  const nodes = grid.querySelectorAll('[data-type="' + tileType + '"]');
+  if (!nodes.length) return;
+  const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
+  const byId: Record<string, MultiSpanWidget> = {};
+  const lists = [deck.stickyWidgets || [], page ? page.widgets || [] : []];
+  for (let l = 0; l < lists.length; l++) {
+    for (let i = 0; i < lists[l].length; i++) {
+      const w = lists[l][i];
+      if (w && w.id) byId[w.id] = w;
+    }
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i] as HTMLElement;
+    const id = node.dataset.id || "";
+    const w = byId[id];
+    if (w && node.parentNode) {
+      node.parentNode.replaceChild(buildTile(w), node);
+    }
+  }
 }
 
 function formatUptime(sec: number): string {
@@ -2194,36 +2200,22 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         isUploading = true;
         uploadStatus = "Uploading " + chosen.name + "...";
         renderDeck();
-        const fd = new FormData();
-        fd.append("file", chosen);
-        fetch("/api/v1/files/upload", {
-          method: "POST",
-          headers: client.getToken() ? { Authorization: "Bearer " + client.getToken() } : {},
-          body: fd,
-        })
-          .then(async (res) => {
-            if (!res.ok) {
-              let detail = "HTTP " + res.status;
-              try {
-                const j = await res.json();
-                if (j && j.error) detail = String(j.error);
-              } catch (_e) {}
-              throw new Error(detail);
-            }
+        client.uploadFile("/api/v1/files/upload", chosen, (err) => {
+          if (err) {
             isUploading = false;
-            uploadStatus = "";
-            showToast("Uploaded " + chosen.name, "ok");
-            client.requestJSON("GET", "/api/v1/files", null, (_e, _s, d) => {
-              if (d && Array.isArray(d.files)) files = d.files;
-              renderDeck();
-            });
-          })
-          .catch((err) => {
-            isUploading = false;
-            uploadStatus = "Upload failed: " + String(err && err.message ? err.message : "network error");
+            uploadStatus = "Upload failed: " + String(err.message || "network error");
             showToast(uploadStatus, "error");
-            renderDeck();
+            patchTilesByType("files");
+            return;
+          }
+          isUploading = false;
+          uploadStatus = "";
+          showToast("Uploaded " + chosen.name, "ok");
+          client.requestJSON("GET", "/api/v1/files", null, (_e, _s, d) => {
+            if (d && Array.isArray(d.files)) files = d.files;
+            patchTilesByType("files");
           });
+        });
       };
       upLabel.appendChild(up);
       const list = document.createElement("div");
