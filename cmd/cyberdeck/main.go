@@ -40,7 +40,8 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/transport"
 )
 
-const version = "1.1.0"
+// version is overridden at release build time via -ldflags "-X main.version=X.Y.Z".
+var version = "1.1.0"
 
 func defaultStateDir() string {
 	if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
@@ -416,6 +417,7 @@ func main() {
 	srv.MountStatic(transport.NewStaticHandler())
 
 	mcpSrv := mcp.NewServer(engine, st)
+	mcpSrv.SetVersion(version)
 	srv.MountPluginAndMCP(mcpSrv.Handler(), pluginHost.Handler())
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

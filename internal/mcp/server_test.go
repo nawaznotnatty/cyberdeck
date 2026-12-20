@@ -40,12 +40,23 @@ func TestMCPToolsAndApprovalTimeout(t *testing.T) {
 	}
 	hub := transport.NewHub(16)
 	eng := app.NewEngine(st, nil, hub, providers.Bundle{}, nil)
-	h := NewServer(eng, st).Handler()
+	mcpSrv := NewServer(eng, st)
+	h := mcpSrv.Handler()
+
+	// Default serverInfo.version before SetVersion is "dev".
+	initDefault := callMCP(t, h, map[string]any{"jsonrpc": "2.0", "id": 0, "method": "initialize"})
+	if !strings.Contains(string(mustJSON(initDefault.Result)), `"version":"dev"`) {
+		t.Fatalf("expected default MCP version dev, got %+v", initDefault.Result)
+	}
+	mcpSrv.SetVersion("1.2.3")
 
 	// Initialize & list tools.
 	initResp := callMCP(t, h, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
 	if initResp.Error != nil {
 		t.Fatalf("initialize error: %+v", initResp.Error)
+	}
+	if !strings.Contains(string(mustJSON(initResp.Result)), `"version":"1.2.3"`) {
+		t.Fatalf("expected propagated MCP version 1.2.3, got %+v", initResp.Result)
 	}
 	listResp := callMCP(t, h, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 	if !strings.Contains(string(mustJSON(listResp.Result)), "cyberdeck_set_tile_status") {

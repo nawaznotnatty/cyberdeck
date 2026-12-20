@@ -36,13 +36,21 @@ type rpcError struct {
 // Server exposes a loopback-only, policy-gated Model Context Protocol (JSON-RPC 2.0) server.
 // Mount exclusively behind the Loopback Admin secret middleware.
 type Server struct {
-	engine *app.Engine
-	store  *store.Store
+	engine  *app.Engine
+	store   *store.Store
+	version string
 }
 
 // NewServer creates an MCP server backed by the authoritative engine and store.
 func NewServer(engine *app.Engine, st *store.Store) *Server {
-	return &Server{engine: engine, store: st}
+	return &Server{engine: engine, store: st, version: "dev"}
+}
+
+// SetVersion sets the reported MCP serverInfo version. Empty values keep the default.
+func (s *Server) SetVersion(v string) {
+	if v != "" {
+		s.version = v
+	}
 }
 
 // Handler returns the HTTP handler for /mcp.
@@ -53,7 +61,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"protocolVersion": "2025-03-26",
-			"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": "1.1.0"},
+			"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": s.version},
 			"transport":       "jsonrpc-http",
 		})
 	})
@@ -74,7 +82,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 			Result: map[string]any{
 				"protocolVersion": "2025-03-26",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": "1.1.0"},
+				"serverInfo":      map[string]string{"name": "cyberdeck-mcp", "version": s.version},
 			},
 		})
 	case "notifications/initialized":

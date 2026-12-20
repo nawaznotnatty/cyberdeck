@@ -18,7 +18,8 @@ import (
 	"time"
 )
 
-const version = "1.1.0"
+// version is overridden at release build time via -ldflags "-X main.version=X.Y.Z".
+var version = "1.1.0"
 
 // SatelliteStats reports edge battery/thermal telemetry read from sysfs.
 type SatelliteStats struct {
