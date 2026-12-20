@@ -40,6 +40,7 @@ jobs:
           npm --prefix web ci
           npm --prefix web audit --audit-level=high
           ./scripts/verify.sh
+          ./scripts/verify_features.sh
 
       - name: Build Android Kiosk APK and checksum
         run: |

@@ -96,6 +96,9 @@ jobs:
       - name: Run master Cyberdeck verification gate
         run: ./scripts/verify.sh
 
+      - name: Run extended feature verification suite
+        run: ./scripts/verify_features.sh
+
       - name: Generate Go coverage summary
         run: |
           go test -race -count=1 -coverprofile=coverage.out ./cmd/... ./internal/...
