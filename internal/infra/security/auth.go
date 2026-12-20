@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
 )
 
 const (
@@ -36,13 +37,13 @@ const (
 
 // Identity holds the persistent Ed25519 host identity and self-signed TLS certificate.
 type Identity struct {
-	HostID      string
-	PublicKey   ed25519.PublicKey
-	PrivateKey  ed25519.PrivateKey
-	CertPEM     []byte
-	KeyPEM      []byte
-	CertFP      string // SHA-256 hex of leaf DER certificate
-	TLSCert     tls.Certificate
+	HostID     string
+	PublicKey  ed25519.PublicKey
+	PrivateKey ed25519.PrivateKey
+	CertPEM    []byte
+	KeyPEM     []byte
+	CertFP     string // SHA-256 hex of leaf DER certificate
+	TLSCert    tls.Certificate
 }
 
 // LoadOrCreateIdentity loads or generates persistent Ed25519 host keys and a self-signed TLS cert
@@ -79,7 +80,7 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 			return nil, fmt.Errorf("marshal ed25519 key: %w", err)
 		}
 		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
-		if err := writeFileAtomic(keyPath, pemBytes, 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(keyPath, pemBytes, 0o600); err != nil {
 			return nil, fmt.Errorf("persist ed25519 key: %w", err)
 		}
 	}
@@ -149,7 +150,7 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 		return nil, fmt.Errorf("marshal key for tls: %w", err)
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
-	if err := writeFileAtomic(certPath, certPEM, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomic(certPath, certPEM, 0o644); err != nil {
 		return nil, fmt.Errorf("persist tls cert: %w", err)
 	}
 	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
@@ -187,7 +188,7 @@ func GenerateLaunchSecret(stateDir string) (*LaunchSecret, error) {
 	}
 	secretHex := hex.EncodeToString(raw)
 	path := filepath.Join(stateDir, "launch.secret")
-	if err := writeFileAtomic(path, []byte(secretHex+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(path, []byte(secretHex+"\n"), 0o600); err != nil {
 		return nil, fmt.Errorf("write launch secret: %w", err)
 	}
 	return &LaunchSecret{Raw: raw, Hex: secretHex, Path: path}, nil
@@ -417,43 +418,4 @@ func ExtractDisplayToken(r *http.Request) string {
 		return tok
 	}
 	return strings.TrimSpace(r.URL.Query().Get("displayToken"))
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	cleanup = false
-	return nil
 }

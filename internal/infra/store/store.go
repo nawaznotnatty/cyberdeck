@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 )
 
@@ -140,6 +141,26 @@ func (s *Store) DeviceCount() int {
 	return n
 }
 
+// mutateDevicesLocked clones, mutates, validates/marshals, and atomically persists devices.json while holding s.mu.
+func (s *Store) mutateDevicesLocked(fn func(snapshot map[string]domain.PairedDevice) error) error {
+	snapshot := make(map[string]domain.PairedDevice, len(s.devices)+1)
+	for k, v := range s.devices {
+		snapshot[k] = v
+	}
+	if err := fn(snapshot); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
+		return err
+	}
+	s.devices = snapshot
+	return nil
+}
+
 // UpsertDevice validates and atomically persists a paired device record.
 func (s *Store) UpsertDevice(dev domain.PairedDevice) error {
 	if strings.TrimSpace(dev.ID) == "" {
@@ -152,23 +173,11 @@ func (s *Store) UpsertDevice(dev domain.PairedDevice) error {
 	dev.Scopes = scopes
 
 	s.mu.Lock()
-	snapshot := make(map[string]domain.PairedDevice, len(s.devices)+1)
-	for k, v := range s.devices {
-		snapshot[k] = v
-	}
-	snapshot[dev.ID] = dev
-	raw, err := json.MarshalIndent(snapshot, "", "  ")
-	if err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	s.devices = snapshot
-	s.mu.Unlock()
-	return nil
+	defer s.mu.Unlock()
+	return s.mutateDevicesLocked(func(snapshot map[string]domain.PairedDevice) error {
+		snapshot[dev.ID] = dev
+		return nil
+	})
 }
 
 // GetDevice fetches a device record by ID.
@@ -207,59 +216,39 @@ func (s *Store) UpdateDeviceScopes(id string, scopes []domain.Scope) (domain.Pub
 	if err != nil {
 		return domain.PublicDevice{}, err
 	}
+	var updated domain.PublicDevice
 	s.mu.Lock()
-	dev, ok := s.devices[id]
-	if !ok {
-		s.mu.Unlock()
-		return domain.PublicDevice{}, errors.New("device not found")
-	}
-	dev.Scopes = norm
-	snapshot := make(map[string]domain.PairedDevice, len(s.devices))
-	for k, v := range s.devices {
-		snapshot[k] = v
-	}
-	snapshot[id] = dev
-	raw, err := json.MarshalIndent(snapshot, "", "  ")
-	if err != nil {
-		s.mu.Unlock()
-		return domain.PublicDevice{}, err
-	}
-	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
-		s.mu.Unlock()
-		return domain.PublicDevice{}, err
-	}
-	s.devices = snapshot
+	err = s.mutateDevicesLocked(func(snapshot map[string]domain.PairedDevice) error {
+		dev, ok := snapshot[id]
+		if !ok {
+			return errors.New("device not found")
+		}
+		dev.Scopes = norm
+		snapshot[id] = dev
+		updated = dev.Public()
+		return nil
+	})
 	s.mu.Unlock()
-	return dev.Public(), nil
+	if err != nil {
+		return domain.PublicDevice{}, err
+	}
+	return updated, nil
 }
 
 // RevokeDevice marks a device revoked and persists atomically.
 func (s *Store) RevokeDevice(id string) error {
 	s.mu.Lock()
-	dev, ok := s.devices[id]
-	if !ok {
-		s.mu.Unlock()
-		return errors.New("device not found")
-	}
-	dev.Revoked = true
-	dev.CredentialHash = ""
-	snapshot := make(map[string]domain.PairedDevice, len(s.devices))
-	for k, v := range s.devices {
-		snapshot[k] = v
-	}
-	snapshot[id] = dev
-	raw, err := json.MarshalIndent(snapshot, "", "  ")
-	if err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), raw, 0o600); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	s.devices = snapshot
-	s.mu.Unlock()
-	return nil
+	defer s.mu.Unlock()
+	return s.mutateDevicesLocked(func(snapshot map[string]domain.PairedDevice) error {
+		dev, ok := snapshot[id]
+		if !ok {
+			return errors.New("device not found")
+		}
+		dev.Revoked = true
+		dev.CredentialHash = ""
+		snapshot[id] = dev
+		return nil
+	})
 }
 
 // ListNotes returns quick Markdown notes newest first.
@@ -349,6 +338,14 @@ func (s *Store) Import(data []byte) error {
 		d.Scopes = norm
 		devMap[d.ID] = d
 	}
+	bundle.Deck.UpdatedAt = time.Now().UTC()
+	if bundle.Deck.Version <= 0 {
+		bundle.Deck.Version = 1
+	}
+	rawDeck, err := json.MarshalIndent(bundle.Deck, "", "  ")
+	if err != nil {
+		return err
+	}
 	rawDevs, err := json.MarshalIndent(devMap, "", "  ")
 	if err != nil {
 		return err
@@ -357,19 +354,24 @@ func (s *Store) Import(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := s.SaveDeck(bundle.Deck); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "deck.json"), rawDeck, 0o600); err != nil {
 		return err
 	}
-	if err := WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
 		return err
 	}
-	if err := WriteFileAtomic(filepath.Join(s.dir, "notes.json"), rawNotes, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "notes.json"), rawNotes, 0o600); err != nil {
 		return err
 	}
 	s.mu.Lock()
+	s.deck = cloneDeck(bundle.Deck)
 	s.devices = devMap
 	s.notes = append([]domain.NoteEntry(nil), bundle.Notes...)
+	hook := s.onDeckUpdate
 	s.mu.Unlock()
+	if hook != nil {
+		hook(cloneDeck(bundle.Deck))
+	}
 	return nil
 }
 
@@ -424,28 +426,12 @@ func (s *Store) ListBackups() ([]BackupInfo, error) {
 
 // RestoreBackup restores a named backup safely preventing path traversal and symlink escapes.
 func (s *Store) RestoreBackup(name string) error {
-	clean := filepath.Base(name)
-	if clean != name || strings.Contains(name, "..") || !strings.HasSuffix(clean, ".json") {
+	if !strings.HasSuffix(name, ".json") {
 		return errors.New("invalid backup name")
 	}
-	path := filepath.Join(s.backupDir, clean)
-	fi, err := os.Lstat(path)
+	resolved, err := fsutil.NewSandboxDir(s.backupDir).ResolveRead(name)
 	if err != nil {
 		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
-		return errors.New("disallowed backup file type")
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	absBackupDir, err := filepath.EvalSymlinks(s.backupDir)
-	if err != nil {
-		return err
-	}
-	if !strings.HasPrefix(resolved, absBackupDir+string(os.PathSeparator)) {
-		return errors.New("backup symlink escaped backup directory")
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
@@ -529,46 +515,7 @@ func (s *Store) loadNotes() error {
 
 // WriteFileAtomic persists data safely using temp file -> fsync -> atomic rename.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".cyberdeck-tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	// Best-effort directory fsync for crash durability on Unix.
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	keep = true
-	return nil
+	return fsutil.WriteFileAtomic(path, data, perm)
 }
 
 func cloneDeck(d domain.Deck) domain.Deck {

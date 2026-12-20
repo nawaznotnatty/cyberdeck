@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
@@ -336,66 +337,14 @@ func (p *Provider) ListFiles() ([]providers.FileEntry, error) {
 
 // SanitizeDropName rejects traversal (..), absolute paths, separators, and control characters.
 func SanitizeDropName(name string) (string, error) {
-	if name == "" || len(name) > 180 {
-		return "", errors.New("invalid filename length")
-	}
-	if strings.ContainsAny(name, `/\:`+"\x00") || name == "." || name == ".." || strings.Contains(name, "..") || strings.HasPrefix(name, ".") {
-		return "", errors.New("path traversal or dotfile rejected")
-	}
-	base := filepath.Base(name)
-	if base != name {
-		return "", errors.New("invalid filename")
-	}
-	return base, nil
+	return fsutil.SanitizeName(name, 180)
 }
 
 func (p *Provider) SaveFile(name string, data []byte) (providers.FileEntry, error) {
-	clean, err := SanitizeDropName(name)
-	if err != nil {
-		return providers.FileEntry{}, err
-	}
 	if len(data) > MaxDropFileBytes {
 		return providers.FileEntry{}, fmt.Errorf("file exceeds %d byte cap", MaxDropFileBytes)
 	}
-	target := filepath.Join(p.cfg.DropDir, clean)
-	if !strings.HasPrefix(target, p.cfg.DropDir+string(os.PathSeparator)) {
-		return providers.FileEntry{}, errors.New("sandbox root escape rejected")
-	}
-	// Reject existing symlinks inside sandbox.
-	if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return providers.FileEntry{}, errors.New("symlink target rejected")
-	}
-	tmp, err := os.CreateTemp(p.cfg.DropDir, ".drop-*")
-	if err != nil {
-		return providers.FileEntry{}, err
-	}
-	tmpName := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return providers.FileEntry{}, err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return providers.FileEntry{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return providers.FileEntry{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return providers.FileEntry{}, err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return providers.FileEntry{}, err
-	}
-	keep = true
-	info, err := os.Stat(target)
+	clean, info, err := fsutil.NewSandboxDir(p.cfg.DropDir).WriteAtomic(name, data, 0o600)
 	if err != nil {
 		return providers.FileEntry{}, err
 	}
@@ -403,24 +352,5 @@ func (p *Provider) SaveFile(name string, data []byte) (providers.FileEntry, erro
 }
 
 func (p *Provider) OpenFilePath(name string) (string, error) {
-	clean, err := SanitizeDropName(name)
-	if err != nil {
-		return "", err
-	}
-	target := filepath.Join(p.cfg.DropDir, clean)
-	fi, err := os.Lstat(target)
-	if err != nil {
-		return "", err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
-		return "", errors.New("disallowed file type")
-	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", err
-	}
-	if !strings.HasPrefix(resolved, p.cfg.DropDir+string(os.PathSeparator)) {
-		return "", errors.New("symlink escaped sandbox root")
-	}
-	return resolved, nil
+	return fsutil.NewSandboxDir(p.cfg.DropDir).ResolveRead(name)
 }
