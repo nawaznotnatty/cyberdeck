@@ -27,13 +27,22 @@ sha256sum -c checksums.txt --ignore-missing
 GitHub Actions workflows (`.github/workflows/{ci.yml,release.yml,release-rollback.yml}`) target Node 24 action majors (`actions/checkout@v7`, `actions/setup-go@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `goreleaser/goreleaser-action@v7`, `sigstore/cosign-installer@v4.1.4`).
 
 Before tagging a release:
-1. Bump version metadata consistently: `cmd/cyberdeck/main.go`, `cmd/cyberdeck-satellite/main.go`, `cmd/cyberdeck/winres/winres.json`, `internal/mcp/server.go`, `web/package.json`, `web/package-lock.json`, `clients/android/AndroidManifest.xml` (`versionCode` + `versionName`), and add `clients/android/fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (`<= 500` chars).
-2. Run locally:
+1. Bump version metadata consistently: `cmd/cyberdeck/main.go`, `cmd/cyberdeck-satellite/main.go`, `cmd/cyberdeck/winres/winres.json`, `web/package.json`, `web/package-lock.json`, `clients/android/AndroidManifest.xml` (`versionCode` + `versionName`), and add `clients/android/fastlane/metadata/android/en-US/changelogs/<versionCode>.txt` (`<= 500` chars). (MCP `serverInfo.version` derives automatically from `main.version`, which GoReleaser overrides from the tag via `-ldflags "-X main.version={{ .Version }}"`.)
+2. Move curated user-facing notes from `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md` and update the compare links at the bottom of the file.
+3. Run locally:
    ```bash
-   ./scripts/verify.sh && ./scripts/verify_features.sh
+   ./scripts/check-version.sh && ./scripts/verify.sh && ./scripts/verify_features.sh
    ```
-3. Commit and push an annotated tag (`git tag -a vX.Y.Z -m "..." && git push origin main vX.Y.Z`).
-4. `.github/workflows/release.yml` automatically runs `npm ci`, `npm audit --audit-level=high`, `./scripts/verify.sh`, `./scripts/verify_features.sh`, builds `cyberdeck-kiosk.apk` + SHA-256 (cleaning `/src/build` and fixing ownership inside Docker so GoReleaser archive globs stay clean), executes GoReleaser, signs `checksums.txt`, and uploads all 12 assets to the GitHub Release.
+4. Commit and push an annotated tag (`git tag -a vX.Y.Z -m "..." && git push origin main vX.Y.Z`). Note: `scripts/check-version.sh --tag "$TAG"` runs inside `.github/workflows/release.yml` and rejects tags that disagree with version metadata or lack a `CHANGELOG.md` entry.
+5. `.github/workflows/release.yml` automatically runs `npm ci`, `npm audit --audit-level=high`, `./scripts/verify.sh`, `./scripts/verify_features.sh`, builds `cyberdeck-kiosk.apk` + SHA-256 (cleaning `/src/build` and fixing ownership inside Docker so GoReleaser archive globs stay clean), executes GoReleaser (with pinned `go-winres@v0.3.3`), signs `checksums.txt`, and uploads all 12 assets to the GitHub Release.
+
+### Local Git Hooks (Recommended)
+
+Enable the version-controlled pre-commit hook (secret checks, `gofmt`, banned-invariant audit, and version parity when version files are staged):
+
+```bash
+git config core.hooksPath .githooks
+```
 
 ### Rollback Procedure
 
