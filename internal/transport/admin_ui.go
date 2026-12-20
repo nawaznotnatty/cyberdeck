@@ -13,22 +13,27 @@ const adminConsoleHTML = `<!doctype html>
   <title>CYBERDECK // LOOPBACK ADMIN</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; background: #0A0A0A; color: #F4F4F4; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 20px; }
+    body { margin: 0; background: #0A0A0A; color: #F4F4F4; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 20px; line-height: 1.4; }
     h1 { font-size: 18px; letter-spacing: 0.14em; margin: 0 0 16px; display: flex; align-items: center; gap: 10px; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: #D71921; display: inline-block; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; max-width: 1200px; }
-    .card { background: #141414; border: 1px solid #2A2A2A; padding: 16px; }
-    .label { font-size: 11px; color: #8E8E8E; letter-spacing: 0.1em; margin-bottom: 8px; display: block; }
-    .input { width: 100%; min-height: 48px; background: #0A0A0A; color: #F4F4F4; border: 1px solid #2A2A2A; padding: 8px 10px; font-family: inherit; margin-bottom: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #D71921; display: inline-block; flex-shrink: 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; max-width: 1200px; }
+    .card { background: #141414; border: 1px solid #2A2A2A; border-radius: 2px; padding: 16px; min-width: 0; }
+    .label { font-size: 11px; font-weight: 600; color: #969696; letter-spacing: 0.1em; padding-bottom: 6px; margin-bottom: 10px; border-bottom: 1px solid #2A2A2A; display: block; }
+    .input { width: 100%; min-height: 48px; background: #050505; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 2px; padding: 8px 10px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+    .input:focus { outline: 2px solid #D71921; outline-offset: -1px; border-color: #D71921; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .btn { min-height: 48px; min-width: 48px; padding: 0 14px; background: #141414; color: #F4F4F4; border: 1px solid #2A2A2A; font-family: inherit; font-weight: 600; cursor: pointer; text-transform: uppercase; }
-    .btn:hover { border-color: #F4F4F4; }
-    .btn-crimson { background: #D71921; border-color: #D71921; }
-    .qr-box { background: #FFFFFF; padding: 12px; display: inline-block; margin-top: 10px; }
+    .btn { min-height: 48px; min-width: 48px; padding: 0 14px; background: #141414; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 2px; font-family: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; cursor: pointer; text-transform: uppercase; }
+    .btn:hover { background: #1E1E1E; border-color: #F4F4F4; }
+    .btn:active { background: #F4F4F4; color: #0A0A0A; }
+    .btn:focus-visible { outline: 2px solid #D71921; outline-offset: 2px; }
+    .btn-crimson { background: #D71921; border-color: #D71921; color: #F4F4F4; }
+    .btn-crimson:hover { background: #B8141B; border-color: #B8141B; }
+    .qr-box { background: #FFFFFF; border: 1px solid #2A2A2A; padding: 12px; display: inline-block; margin-top: 10px; }
     .qr-box img { display: block; width: 220px; height: 220px; }
-    .mono-out { word-break: break-all; font-size: 12px; background: #0A0A0A; border: 1px solid #2A2A2A; padding: 8px; margin-top: 8px; min-height: 36px; }
-    .muted { color: #8E8E8E; font-size: 12px; }
+    .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; padding: 10px; margin-top: 10px; min-height: 36px; max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; }
+    .muted { color: #969696; font-size: 12px; }
     .hidden { display: none !important; }
+    @media (max-width: 640px) { body { padding: 12px; } .grid { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>

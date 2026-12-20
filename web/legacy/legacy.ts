@@ -79,8 +79,10 @@ function updateTelemetry(t: any): void {
 
   byId("l-cpu-val").textContent = cpu + "%";
   cpuPts = pushCappedPoint(cpuPts, cpu, MAX_CHART_POINTS);
-  var fg = themeList[themeIdx] === "dark" ? "#F4F4F4" : "#0A0A0A";
-  drawSparkline(byId("l-cpu-spark"), cpuPts, fg, "#D71921", 80);
+  var theme = themeList[themeIdx];
+  var fg = theme === "dark" ? "#F4F4F4" : "#0A0A0A";
+  var gc = theme === "dark" ? "#2A2A2A" : theme === "light" ? "#D0D0D0" : "#888888";
+  drawSparkline(byId("l-cpu-spark"), cpuPts, fg, "#D71921", 80, gc);
 
   byId("l-mem-val").textContent = mem + "%";
   byId("l-mem-bar").style.width = Math.max(0, Math.min(100, mem)) + "%";
@@ -105,9 +107,14 @@ function updateClock(): void {
 function start(): void {
   byId("l-theme-btn").onclick = function () {
     themeIdx = (themeIdx + 1) % themeList.length;
-    document.body.className = "theme-" + themeList[themeIdx];
+    var cls = "theme-" + themeList[themeIdx];
+    document.documentElement.className = cls;
+    document.body.className = cls;
     byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
     updateClock();
+    var fg2 = themeList[themeIdx] === "dark" ? "#F4F4F4" : "#0A0A0A";
+    var gc2 = themeList[themeIdx] === "dark" ? "#2A2A2A" : themeList[themeIdx] === "light" ? "#D0D0D0" : "#888888";
+    drawSparkline(byId("l-cpu-spark"), cpuPts, fg2, "#D71921", 80, gc2);
   };
   byId("l-modern-btn").onclick = function () {
     window.location.href = "/app/";
@@ -200,8 +207,10 @@ function bootSession(): void {
         for (var i = 0; i < h.points.length; i++) {
           cpuPts = pushCappedPoint(cpuPts, Number(h.points[i].cpuPercent) || 0, MAX_CHART_POINTS);
         }
-        var fg = themeList[themeIdx] === "dark" ? "#F4F4F4" : "#0A0A0A";
-        drawSparkline(byId("l-cpu-spark"), cpuPts, fg, "#D71921", 80);
+        var lt = themeList[themeIdx];
+        var fg = lt === "dark" ? "#F4F4F4" : "#0A0A0A";
+        var gc = lt === "dark" ? "#2A2A2A" : lt === "light" ? "#D0D0D0" : "#888888";
+        drawSparkline(byId("l-cpu-spark"), cpuPts, fg, "#D71921", 80, gc);
       }
     });
     client.requestJSON("GET", "/api/v1/telemetry", null, function (tErr, _ts, t) {

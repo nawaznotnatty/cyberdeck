@@ -6,22 +6,31 @@
   box-sizing: border-box;
 }
 
-html, body {
+html {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: #0A0A0A;
+}
+
+body {
+  min-height: 100%;
   margin: 0;
   padding: 0;
   font-family: Menlo, Consolas, monospace;
   font-size: 14px;
+  line-height: 1.4;
   background: #0A0A0A;
   color: #F4F4F4;
   overflow-x: hidden;
 }
 
-body.theme-light {
+html.theme-light, body.theme-light {
   background: #F4F4F4;
   color: #0A0A0A;
 }
 
-body.theme-eink {
+html.theme-eink, body.theme-eink {
   background: #FFFFFF;
   color: #000000;
 }
@@ -52,15 +61,21 @@ body.theme-eink .l-topbar { background: #FFFFFF; border-bottom-color: #000000; }
   border-radius: 5px;
   vertical-align: middle;
 }
-.l-dot-off { background: #2A2A2A; }
+.l-dot-off { background: #4A4A4A; }
+body.theme-light .l-dot-off { background: #999999; }
+body.theme-eink .l-dot-off { background: #FFFFFF; border: 1px solid #000000; }
 
 .l-tag {
   display: inline-block;
   border: 1px solid #2A2A2A;
+  background: #0A0A0A;
   padding: 3px 6px;
   font-size: 11px;
+  letter-spacing: 1px;
   margin-left: 6px;
 }
+body.theme-light .l-tag { background: #EAEAEA; border-color: #999999; color: #0A0A0A; }
+body.theme-eink .l-tag { background: #FFFFFF; border-color: #000000; color: #000000; }
 
 .l-btn {
   display: inline-block;
@@ -74,20 +89,32 @@ body.theme-eink .l-topbar { background: #FFFFFF; border-bottom-color: #000000; }
   font-family: Menlo, Consolas, monospace;
   font-size: 12px;
   font-weight: bold;
+  letter-spacing: 1px;
   cursor: pointer;
 }
+.l-btn:active { background: #F4F4F4; color: #0A0A0A; }
+.l-btn:focus { outline: 2px solid #D71921; outline-offset: 2px; }
 body.theme-light .l-btn { background: #FFFFFF; color: #0A0A0A; border-color: #999999; }
+body.theme-light .l-btn:active { background: #0A0A0A; color: #FFFFFF; }
 body.theme-eink .l-btn { background: #FFFFFF; color: #000000; border-color: #000000; }
+body.theme-eink .l-btn:active { background: #000000; color: #FFFFFF; }
 
 .l-btn-accent {
   background: #D71921;
   border-color: #D71921;
   color: #F4F4F4;
 }
+body.theme-light .l-btn-accent { background: #D71921; border-color: #D71921; color: #FFFFFF; }
+body.theme-eink .l-btn-accent { background: #D71921; border-color: #000000; color: #FFFFFF; }
+
 .l-btn-armed {
   border-color: #D71921;
+  border-width: 2px;
   color: #D71921;
 }
+body.theme-light .l-btn-armed { border-color: #D71921; color: #B01219; }
+body.theme-eink .l-btn-armed { border-color: #D71921; color: #D71921; }
+
 .l-btn-block { width: 100%; display: block; margin: 0; }
 
 .l-banner {
@@ -95,32 +122,44 @@ body.theme-eink .l-btn { background: #FFFFFF; color: #000000; border-color: #000
   border-bottom: 2px solid #D71921;
   padding: 8px 12px;
 }
+body.theme-light .l-banner { background: #FFFFFF; color: #0A0A0A; }
+body.theme-eink .l-banner { background: #FFFFFF; color: #000000; }
+
 .l-badge {
   display: inline-block;
   background: #D71921;
   color: #F4F4F4;
   padding: 4px 8px;
   font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 1px;
   margin-right: 8px;
 }
 
 .l-pair {
-  max-width: 420px;
+  max-width: 440px;
   margin: 32px auto;
   padding: 0 12px;
 }
-.l-wordmark { font-size: 18px; font-weight: bold; margin-bottom: 10px; }
-.l-label { display: block; font-size: 11px; color: #8E8E8E; margin-top: 10px; margin-bottom: 4px; }
+.l-wordmark { font-size: 18px; font-weight: bold; letter-spacing: 2px; margin-bottom: 10px; }
+.l-label { display: block; font-size: 11px; color: #969696; letter-spacing: 1px; margin-top: 12px; margin-bottom: 4px; }
+body.theme-light .l-label { color: #525252; }
+body.theme-eink .l-label { color: #000000; }
+
 .l-input {
   width: 100%;
   min-height: 48px;
   padding: 8px 10px;
-  background: #0A0A0A;
+  background: #050505;
   color: #F4F4F4;
   border: 1px solid #2A2A2A;
   font-family: Menlo, Consolas, monospace;
   font-size: 14px;
 }
+.l-input:focus { outline: 2px solid #D71921; outline-offset: -1px; border-color: #D71921; }
+body.theme-light .l-input { background: #FFFFFF; color: #0A0A0A; border-color: #999999; }
+body.theme-eink .l-input { background: #FFFFFF; color: #000000; border-color: #000000; }
+
 .l-spacer { height: 10px; }
 
 .l-container {
@@ -144,28 +183,46 @@ body.theme-eink .l-btn { background: #FFFFFF; color: #000000; border-color: #000
   background: #141414;
   border: 1px solid #2A2A2A;
   padding: 12px;
+  overflow: hidden;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
 }
 body.theme-light .l-card { background: #FFFFFF; border-color: #C4C4C4; }
 body.theme-eink .l-card { background: #FFFFFF; border-color: #000000; }
 
+.l-pair .l-card {
+  border-top: 2px solid #D71921;
+  padding: 18px;
+}
+
 .l-card-head {
   font-size: 11px;
-  color: #8E8E8E;
+  font-weight: bold;
+  color: #969696;
   margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #222222;
   letter-spacing: 1px;
 }
-body.theme-eink .l-card-head { color: #000000; }
+body.theme-light .l-card-head { color: #525252; border-bottom-color: #E0E0E0; }
+body.theme-eink .l-card-head { color: #000000; border-bottom-color: #000000; }
 
-.l-muted { color: #8E8E8E; font-size: 12px; }
+.l-muted {
+  color: #969696;
+  font-size: 12px;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+body.theme-light .l-muted { color: #525252; }
 body.theme-eink .l-muted { color: #000000; }
 
-.l-big { font-size: 28px; font-weight: bold; margin-bottom: 8px; }
-.l-big-sm { font-size: 20px; font-weight: bold; margin-bottom: 4px; }
+.l-big { font-size: 28px; font-weight: bold; line-height: 1.1; margin-bottom: 8px; }
+.l-big-sm { font-size: 20px; font-weight: bold; line-height: 1.2; margin-bottom: 4px; word-wrap: break-word; }
 
 .l-track {
   width: 100%;
   height: 10px;
-  background: #0A0A0A;
+  background: #050505;
   border: 1px solid #2A2A2A;
 }
 body.theme-light .l-track { background: #EAEAEA; border-color: #999999; }
@@ -193,8 +250,10 @@ body.theme-eink .l-fill { background: #000000; }
   border: 1px solid #2A2A2A;
   background: #000000;
 }
+body.theme-eink .l-mirror { border-color: #000000; }
 
 @media (max-width: 640px) {
   .l-col-half, .l-col-third { width: 100%; }
   .l-bar-left, .l-bar-right { display: block; text-align: left; }
+  .l-bar-right { margin-top: 6px; }
 }

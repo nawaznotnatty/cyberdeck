@@ -84,6 +84,7 @@ function bootstrap(): void {
     localStorage.setItem(THEME_KEY, next);
     el("btn-theme").textContent = next.toUpperCase();
     renderClocks();
+    updateLiveMeters();
   };
 
   el("btn-oled").onclick = () => {
@@ -100,11 +101,13 @@ function bootstrap(): void {
 
   el("btn-edit").onclick = () => {
     editMode = !editMode;
+    el("btn-edit").setAttribute("aria-pressed", editMode ? "true" : "false");
     el("editor-panel").classList.toggle("hidden", !editMode);
     if (editMode) renderEditor();
   };
   el("btn-close-editor").onclick = () => {
     editMode = false;
+    el("btn-edit").setAttribute("aria-pressed", "false");
     el("editor-panel").classList.add("hidden");
   };
   el("btn-add-widget").onclick = () => {
@@ -292,6 +295,7 @@ function resetArmUI(): void {
   }
   const btn = el("btn-arm");
   btn.textContent = "LOCKED";
+  btn.setAttribute("aria-pressed", "false");
   btn.classList.remove("armed");
 }
 
@@ -315,6 +319,7 @@ function toggleArm(): void {
     }
     armToken = data.armToken;
     btn.textContent = "ARMED";
+    btn.setAttribute("aria-pressed", "true");
     btn.classList.add("armed");
     if (armTimer !== null) window.clearTimeout(armTimer);
     armTimer = window.setTimeout(() => {
@@ -331,6 +336,7 @@ function renderDeck(): void {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn tab-btn" + (p.id === activePageId ? " active" : "");
+    if (p.id === activePageId) b.setAttribute("aria-current", "page");
     b.textContent = p.title;
     b.onclick = () => {
       activePageId = p.id;
@@ -369,6 +375,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
   head.appendChild(title);
   if (w.sticky) {
     const tag = document.createElement("span");
+    tag.className = "tile-pin";
     tag.textContent = "PIN";
     head.appendChild(tag);
   }
@@ -439,7 +446,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     }
     case "media": {
       const t = document.createElement("div");
-      t.className = "mono";
+      t.className = "mono media-title";
       t.textContent = mediaState.title || "No Active Media";
       const a = document.createElement("div");
       a.className = "tiny muted";
@@ -466,6 +473,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       slider.type = "range";
       slider.min = "0";
       slider.max = "100";
+      slider.setAttribute("aria-label", "Master volume");
       slider.value = String(Math.round((audioState.masterVolume || 0) * 100));
       const read = document.createElement("span");
       read.className = "mono";
@@ -506,12 +514,13 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
           const row = document.createElement("div");
           row.className = "fader-row";
           const lbl = document.createElement("span");
-          lbl.className = "mono tiny";
+          lbl.className = "mono tiny mixer-label";
           lbl.textContent = String(app.name || app.id).slice(0, 18);
           const sl = document.createElement("input");
           sl.type = "range";
           sl.min = "0";
           sl.max = "100";
+          sl.setAttribute("aria-label", String(app.name || app.id) + " volume");
           sl.value = String(Math.round((app.volume || 0) * 100));
           sl.onchange = () => client.sendCommand("audio.set", String(app.id), { volume: Number(sl.value) / 100 });
           row.appendChild(lbl);
@@ -662,8 +671,10 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
         const row = document.createElement("div");
         row.className = "list-row";
         const nameSpan = document.createElement("span");
+        nameSpan.className = "list-row-name";
         nameSpan.textContent = String(s.name || "");
         const stSpan = document.createElement("span");
+        stSpan.className = "list-row-status";
         stSpan.style.color = s.up ? "var(--fg)" : "var(--accent)";
         stSpan.textContent = (s.up ? "UP" : "DOWN") + " " + String(Number(s.latencyMs) || 0) + "ms";
         row.appendChild(nameSpan);
@@ -718,9 +729,6 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
     case "files": {
       const upLabel = document.createElement("label");
       upLabel.className = "btn";
-      upLabel.style.display = "flex";
-      upLabel.style.alignItems = "center";
-      upLabel.style.justifyContent = "center";
       upLabel.textContent = "UPLOAD FILE";
       const up = document.createElement("input");
       up.type = "file";
@@ -748,8 +756,7 @@ function buildTile(w: MultiSpanWidget): HTMLElement {
       for (const f of files.slice(0, 4)) {
         const a = document.createElement("a");
         a.href = "/api/v1/files/download/" + encodeURIComponent(f.name) + client.authQuery();
-        a.className = "mono tiny";
-        a.style.color = "var(--fg)";
+        a.className = "mono tiny list-link";
         a.textContent = f.name + " (" + Math.ceil(f.size / 1024) + "KB)";
         list.appendChild(a);
       }
@@ -775,6 +782,7 @@ function updateLiveMeters(): void {
   const all = [...(deck.stickyWidgets || []), ...(page.widgets || [])];
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
   const fg = theme === "dark" ? "#F4F4F4" : "#0A0A0A";
+  const grid = theme === "dark" ? "#2A2A2A" : theme === "light" ? "#D0D0D0" : "#888888";
 
   for (const raw of all) {
     const w = sanitizeWidget(raw);
@@ -785,7 +793,7 @@ function updateLiveMeters(): void {
       const ve = document.getElementById("val-" + w.id);
       if (ve) ve.textContent = Math.round(val) + "%";
       const cv = document.getElementById("spark-" + w.id) as HTMLCanvasElement | null;
-      if (cv) drawSparkline(cv, pts, fg, "#D71921", 80);
+      if (cv) drawSparkline(cv, pts, fg, "#D71921", 80, grid);
     } else if (w.type === "gauge") {
       const metric = String(w.config?.metric || "mem");
       let val = 0;
@@ -828,35 +836,52 @@ function renderEditor(): void {
     const w = page.widgets[i];
     const row = document.createElement("div");
     row.className = "editor-row";
-    const lbl = document.createElement("span");
-    lbl.className = "mono tiny";
-    lbl.style.minWidth = "130px";
-    lbl.textContent = `${w.id} (${w.type})`;
-    const makeNum = (val: number, title: string, onChange: (n: number) => void) => {
+    const lbl = document.createElement("div");
+    lbl.className = "editor-label mono tiny";
+    const lblTitle = document.createElement("span");
+    lblTitle.className = "editor-label-title";
+    lblTitle.textContent = w.title || w.id;
+    const lblMeta = document.createElement("span");
+    lblMeta.className = "muted";
+    lblMeta.textContent = `${w.id} · ${w.type}`;
+    lbl.appendChild(lblTitle);
+    lbl.appendChild(lblMeta);
+    const coords = document.createElement("div");
+    coords.className = "editor-coords";
+    const makeNum = (val: number, label: string, minVal: number, onChange: (n: number) => void) => {
+      const wrap = document.createElement("label");
+      wrap.className = "editor-field";
+      const cap = document.createElement("span");
+      cap.className = "editor-field-lbl";
+      cap.textContent = label;
       const n = document.createElement("input");
       n.type = "number";
-      n.title = title;
+      n.setAttribute("aria-label", `${w.id} ${label}`);
       n.value = String(val);
-      n.min = "0";
+      n.min = String(minVal);
       n.max = "6";
       n.onchange = () => { onChange(Number(n.value)); renderDeck(); };
-      return n;
+      wrap.appendChild(cap);
+      wrap.appendChild(n);
+      return wrap;
     };
     const del = document.createElement("button");
     del.type = "button";
     del.className = "btn";
     del.textContent = "DEL";
+    del.setAttribute("aria-label", `Delete ${w.id}`);
     del.onclick = () => {
       page.widgets.splice(i, 1);
       renderDeck();
       renderEditor();
     };
+    coords.appendChild(makeNum(w.col, "COL", 0, (v) => (w.col = v)));
+    coords.appendChild(makeNum(w.row, "ROW", 0, (v) => (w.row = v)));
+    coords.appendChild(makeNum(w.colSpan, "W", 1, (v) => (w.colSpan = Math.max(1, v))));
+    coords.appendChild(makeNum(w.rowSpan, "H", 1, (v) => (w.rowSpan = Math.max(1, v))));
+    coords.appendChild(del);
     row.appendChild(lbl);
-    row.appendChild(makeNum(w.col, "col", (v) => (w.col = v)));
-    row.appendChild(makeNum(w.row, "row", (v) => (w.row = v)));
-    row.appendChild(makeNum(w.colSpan, "colSpan", (v) => (w.colSpan = Math.max(1, v))));
-    row.appendChild(makeNum(w.rowSpan, "rowSpan", (v) => (w.rowSpan = Math.max(1, v))));
-    row.appendChild(del);
+    row.appendChild(coords);
     list.appendChild(row);
   }
   const cols = el("collections-list");

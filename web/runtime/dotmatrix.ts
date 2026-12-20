@@ -41,13 +41,13 @@ export function drawDotClock(canvas: HTMLCanvasElement, text: string, fg: string
   }
 }
 
-export function drawSparkline(canvas: HTMLCanvasElement, pts: number[], fg: string, accent: string, threshold: number): void {
+export function drawSparkline(canvas: HTMLCanvasElement, pts: number[], fg: string, accent: string, threshold: number, gridColor?: string): void {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-  ctx.strokeStyle = "#2A2A2A";
+  ctx.strokeStyle = gridColor || "#2A2A2A";
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, Math.floor(h / 2) + 0.5);
