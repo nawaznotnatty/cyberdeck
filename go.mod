@@ -6,7 +6,7 @@ require (
 	github.com/charmbracelet/x/conpty v0.2.0
 	github.com/coder/websocket v1.8.17
 	github.com/creack/pty v1.1.24
-	github.com/go-ole/go-ole v1.2.6
+	github.com/go-ole/go-ole v1.3.0
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/gogpu/systray v0.4.2
 	github.com/jfreymuth/pulse v0.1.3
