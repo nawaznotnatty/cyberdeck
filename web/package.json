@@ -15,6 +15,6 @@
     "@babel/preset-env": "^7.28.0",
     "es-check": "^8.0.0",
     "esbuild": "^0.25.0",
-    "typescript": "^5.8.3"
+    "typescript": "^7.0.2"
   }
 }
