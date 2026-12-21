@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -16,10 +17,42 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
+	"github.com/nawaznotnatty/cyberdeck/internal/satellite"
 )
 
 // version is overridden at release build time via -ldflags "-X main.version=X.Y.Z".
 var version = "1.1.0"
+
+var (
+	showVersion     = flag.Bool("version", false, "Print satellite version and exit")
+	doctorFlag      = flag.Bool("doctor", false, "Run satellite diagnostic health checks and exit")
+	allowRoot       = flag.Bool("allow-root", false, "Explicitly permit running as UID 0 on Unix")
+	hostFlag        = flag.String("host", "", "Cyberdeck host public URL (e.g. https://192.168.1.10:9443)")
+	pinFlag         = flag.String("pin", "", "One-time 6-digit pairing PIN from the Cyberdeck host")
+	pairTokenFlag   = flag.String("pair-token", "", "One-time QR/admin pairing token from the Cyberdeck host")
+	tokenFlag       = flag.String("token", "", "Existing device bearer credential (optional when pairing or using saved pairing.json)")
+	hostFPFlag      = flag.String("host-fp", "", "Expected 64-hex SHA-256 fingerprint of host leaf TLS certificate")
+	tierFlag        = flag.String("tier", "eink", "Client tier to advertise during pairing (modern|legacy|eink)")
+	nameFlag        = flag.String("name", "", "Friendly device name for this satellite node")
+	stateDirFlag    = flag.String("state-dir", "", "Satellite state directory (defaults to ~/.config/cyberdeck-satellite)")
+	allowLegacyHTTP = flag.Bool("allow-legacy-http", false, "Allow plaintext http:// host URL (explicit opt-out of TLS)")
+	hardwareFlag    = flag.Bool("satellite-hardware", false, "Explicitly opt in to optional SBC/edge hardware hooks (/dev/uinput, GPIO, backlight)")
+	inputDev        = flag.String("input-dev", "", "Optional /dev/input/eventX device for hardware buttons")
+	batteryPath     = flag.String("battery-path", "/sys/class/power_supply/battery/capacity", "Sysfs battery capacity path")
+	thermalPath     = flag.String("thermal-path", "/sys/class/thermal/thermal_zone0/temp", "Sysfs thermal path")
+	guardPath       = flag.String("charge-guard-path", "", "Optional sysfs charge-limit toggle path")
+	dnsListen       = flag.String("dns-listen", "", "Optional local UDP DNS sinkhole listen address (e.g. 127.0.0.1:5353)")
+	dnsBlock        = flag.String("dns-blocklist", "", "Optional hosts/domain blocklist file for DNS sinkhole")
+	dnsUp           = flag.String("dns-upstream", "1.1.1.1:53", "Upstream DNS server")
+)
+
+type doctorCheck struct {
+	Name   string
+	OK     bool
+	Detail string
+}
 
 // SatelliteStats reports edge battery/thermal telemetry read from sysfs.
 type SatelliteStats struct {
@@ -232,29 +265,149 @@ func watchHWKeys(ctx context.Context, devPath string, logger *slog.Logger) {
 	}
 }
 
-func main() {
-	var (
-		showVersion = flag.Bool("version", false, "Print satellite version and exit")
-		inputDev    = flag.String("input-dev", "", "Optional /dev/input/eventX device for hardware buttons")
-		batteryPath = flag.String("battery-path", "/sys/class/power_supply/battery/capacity", "Sysfs battery capacity path")
-		thermalPath = flag.String("thermal-path", "/sys/class/thermal/thermal_zone0/temp", "Sysfs thermal path")
-		guardPath   = flag.String("charge-guard-path", "", "Optional sysfs charge-limit toggle path")
-		dnsListen   = flag.String("dns-listen", "", "Optional local UDP DNS sinkhole listen address (e.g. 127.0.0.1:5353)")
-		dnsBlock    = flag.String("dns-blocklist", "", "Optional hosts/domain blocklist file for DNS sinkhole")
-		dnsUp       = flag.String("dns-upstream", "1.1.1.1:53", "Upstream DNS server")
-	)
+func defaultStateDir() (string, error) {
+	if base := os.Getenv("XDG_CONFIG_HOME"); base != "" {
+		return filepath.Join(base, "cyberdeck-satellite"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".config", "cyberdeck-satellite"), nil
+}
+
+func runDoctor(dir, hostURL string, allowLegacyHTTPFlag, hwOptIn bool) []doctorCheck {
+	checks := []doctorCheck{
+		{
+			Name:   "Privilege Boundary",
+			OK:     true,
+			Detail: fmt.Sprintf("verified non-root or explicit --allow-root (%s/%s)", runtime.GOOS, runtime.GOARCH),
+		},
+	}
+
+	id, err := satellite.LoadOrCreateIdentity(dir)
+	if err != nil {
+		checks = append(checks, doctorCheck{
+			Name:   "Satellite Identity",
+			OK:     false,
+			Detail: err.Error(),
+		})
+	} else {
+		checks = append(checks, doctorCheck{
+			Name:   "Satellite Identity",
+			OK:     true,
+			Detail: fmt.Sprintf("device_id=%s key=%s (0600)", id.DeviceID, filepath.Join(dir, satellite.IdentityKeyFileName)),
+		})
+	}
+
+	hw := satellite.ProbeHardware(hwOptIn)
+	if !hw.Enabled {
+		checks = append(checks, doctorCheck{
+			Name:   "SBC Hardware Hooks",
+			OK:     true,
+			Detail: fmt.Sprintf("disabled (%s)", hw.Reason),
+		})
+	} else {
+		checks = append(checks, doctorCheck{
+			Name:   "SBC Hardware Hooks",
+			OK:     true,
+			Detail: fmt.Sprintf("enabled (uinput=%v gpio=%v backlight=%v)", hw.UInputAvailable, hw.GPIOAvailable, hw.BacklightAvailable),
+		})
+	}
+
+	if strings.TrimSpace(hostURL) != "" {
+		if err := satellite.ValidateHostURL(hostURL, allowLegacyHTTPFlag); err != nil {
+			checks = append(checks, doctorCheck{
+				Name:   "Host URL Policy",
+				OK:     false,
+				Detail: err.Error(),
+			})
+		} else {
+			checks = append(checks, doctorCheck{
+				Name:   "Host URL Policy",
+				OK:     true,
+				Detail: fmt.Sprintf("validated %s", hostURL),
+			})
+		}
+	}
+
+	if fp := strings.TrimSpace(*hostFPFlag); fp != "" {
+		if norm, _, err := satellite.NormalizeCertFP(fp); err != nil {
+			checks = append(checks, doctorCheck{
+				Name:   "Host TLS Pin",
+				OK:     false,
+				Detail: err.Error(),
+			})
+		} else {
+			checks = append(checks, doctorCheck{
+				Name:   "Host TLS Pin",
+				OK:     true,
+				Detail: fmt.Sprintf("sha256=%s", norm),
+			})
+		}
+	}
+
+	return checks
+}
+
+func runSysfsLoop(ctx context.Context, batPath, thmPath, grdPath string, logger *slog.Logger) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		stats := ReadSysfsStats(batPath, thmPath, grdPath)
+		logger.Info("satellite telemetry", "battery_pct", stats.BatteryPct, "temp_c", stats.TempC, "charge_guard", stats.ChargeGuard)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func run() error {
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("cyberdeck-satellite %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
-		return
+		return nil
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := verifyExecutionPrivileges(*allowRoot); err != nil {
+		return err
+	}
+
+	dir := strings.TrimSpace(*stateDirFlag)
+	if dir == "" {
+		var err error
+		dir, err = defaultStateDir()
+		if err != nil {
+			return fmt.Errorf("resolve state directory: %w", err)
+		}
+	}
+
+	if *doctorFlag {
+		checks := runDoctor(dir, *hostFlag, *allowLegacyHTTP, *hardwareFlag)
+		failed := 0
+		for _, c := range checks {
+			tag := "[OK]"
+			if !c.OK {
+				tag = "[FAIL]"
+				failed++
+			}
+			fmt.Printf("%s %s: %s\n", tag, c.Name, c.Detail)
+		}
+		if failed > 0 {
+			return fmt.Errorf("%d satellite doctor check(s) failed", failed)
+		}
+		return nil
+	}
+
+	logger := slog.New(security.NewRedactingHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger.Info("cyberdeck-satellite started", "version", version, "arch", runtime.GOARCH)
+	hw := satellite.ProbeHardware(*hardwareFlag)
+	logger.Info("cyberdeck-satellite started", "version", version, "arch", runtime.GOARCH, "hardware_enabled", hw.Enabled)
 	go watchHWKeys(ctx, *inputDev, logger)
 
 	if *dnsListen != "" {
@@ -270,15 +423,90 @@ func main() {
 		}
 	}
 
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		stats := ReadSysfsStats(*batteryPath, *thermalPath, *guardPath)
-		logger.Info("satellite telemetry", "battery_pct", stats.BatteryPct, "temp_c", stats.TempC, "charge_guard", stats.ChargeGuard)
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
+	// Standalone mode when --host is omitted.
+	if strings.TrimSpace(*hostFlag) == "" {
+		runSysfsLoop(ctx, *batteryPath, *thermalPath, *guardPath, logger)
+		return nil
+	}
+
+	if err := satellite.ValidateHostURL(*hostFlag, *allowLegacyHTTP); err != nil {
+		return err
+	}
+	if _, _, err := satellite.NormalizeCertFP(*hostFPFlag); err != nil {
+		return err
+	}
+
+	id, err := satellite.LoadOrCreateIdentity(dir)
+	if err != nil {
+		return err
+	}
+
+	devName := strings.TrimSpace(*nameFlag)
+	if devName == "" {
+		if h, err := os.Hostname(); err == nil && h != "" {
+			devName = "satellite-" + h
+		} else {
+			devName = "cyberdeck-satellite"
 		}
+	}
+
+	pinnedFP := strings.TrimSpace(*hostFPFlag)
+	token := strings.TrimSpace(*tokenFlag)
+	if token == "" && strings.TrimSpace(*pairTokenFlag) == "" && strings.TrimSpace(*pinFlag) == "" {
+		if saved, err := satellite.LoadPairingRecord(dir); err == nil {
+			token = saved.Credential
+			if pinnedFP == "" && saved.HostCertFP != "" {
+				pinnedFP = saved.HostCertFP
+			}
+		}
+	}
+
+	client := satellite.NewClient(satellite.ClientConfig{
+		HostURL:      *hostFlag,
+		Identity:     id,
+		Tier:         *tierFlag,
+		DeviceName:   devName,
+		PinnedCertFP: pinnedFP,
+	})
+
+	if token == "" && (strings.TrimSpace(*pairTokenFlag) != "" || strings.TrimSpace(*pinFlag) != "") {
+		pairRes, err := client.Pair(ctx, satellite.PairOptions{
+			PIN:       *pinFlag,
+			PairToken: *pairTokenFlag,
+		})
+		if err != nil {
+			return err
+		}
+		token = pairRes.Token()
+		if err := satellite.SavePairingRecord(dir, satellite.PairingRecord{
+			DeviceID:   pairRes.DeviceID,
+			HostID:     pairRes.HostID,
+			HostCertFP: pairRes.HostCertFP,
+			Credential: token,
+		}); err != nil {
+			logger.Warn("failed to persist pairing state", "error", err)
+		}
+		logger.Info("satellite paired", "device_id", pairRes.DeviceID, "host_id", pairRes.HostID, "owner", pairRes.Owner)
+	}
+	if token == "" {
+		return errors.New("missing session credential: pass --pair-token <qr-token>, --pin <6-digit-pin>, or --token <bearer-credential>")
+	}
+
+	go runSysfsLoop(ctx, *batteryPath, *thermalPath, *guardPath, logger)
+
+	logger.Info("satellite streaming", "host", *hostFlag, "device_id", id.DeviceID, "tier", *tierFlag, "hardware", hw.Enabled)
+	err = client.Stream(ctx, token, func(ev satellite.StreamEvent) {
+		logger.Info("satellite event", "seq", ev.Seq, "type", ev.Type)
+	})
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "cyberdeck-satellite:", err)
+		os.Exit(1)
 	}
 }

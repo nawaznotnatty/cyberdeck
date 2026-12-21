@@ -44,27 +44,53 @@ func RenderQRPNG(payload string, size int) ([]byte, error) {
 	return qr.PNG(size)
 }
 
-// RenderQRTerminal renders a compact ASCII QR block representation for CLI/terminal display.
+// RenderQRTerminal renders a compact ASCII QR block representation for CLI/terminal display
+// with an explicit 2-module light quiet-zone margin on dark terminals.
 func RenderQRTerminal(payload string) (string, error) {
 	qr, err := qrcode.New(payload, qrcode.Low)
 	if err != nil {
 		return "", err
 	}
-	bitmap := qr.Bitmap()
+	qr.DisableBorder = true
+	return renderHalfBlockQR(qr.Bitmap(), 2), nil
+}
+
+// renderHalfBlockQR packs 2 vertical QR rows per terminal line using Unicode
+// half-blocks with an explicit light quiet-zone margin around all edges.
+func renderHalfBlockQR(bitmap [][]bool, margin int) string {
+	h := len(bitmap)
+	if h == 0 {
+		return ""
+	}
+	w := len(bitmap[0])
+	if margin < 0 {
+		margin = 0
+	}
+	totalH := h + 2*margin
+	totalW := w + 2*margin
+
+	isDark := func(r, c int) bool {
+		br, bc := r-margin, c-margin
+		if br < 0 || br >= h || bc < 0 || bc >= w {
+			return false
+		}
+		return bitmap[br][bc]
+	}
+
 	var b strings.Builder
-	for y := 0; y < len(bitmap); y += 2 {
-		for x := 0; x < len(bitmap[y]); x++ {
-			top := bitmap[y][x]
-			bot := false
-			if y+1 < len(bitmap) {
-				bot = bitmap[y+1][x]
+	for r := 0; r < totalH; r += 2 {
+		for c := 0; c < totalW; c++ {
+			topDark := isDark(r, c)
+			botDark := false
+			if r+1 < totalH {
+				botDark = isDark(r+1, c)
 			}
 			switch {
-			case top && bot:
+			case !topDark && !botDark:
 				b.WriteString("█")
-			case top && !bot:
+			case !topDark && botDark:
 				b.WriteString("▀")
-			case !top && bot:
+			case topDark && !botDark:
 				b.WriteString("▄")
 			default:
 				b.WriteString(" ")
@@ -72,5 +98,5 @@ func RenderQRTerminal(payload string) (string, error) {
 		}
 		b.WriteByte('\n')
 	}
-	return b.String(), nil
+	return b.String()
 }

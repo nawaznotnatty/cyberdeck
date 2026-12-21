@@ -2,11 +2,22 @@ package security
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -217,5 +228,159 @@ func TestTokenExtractorsAndPendingApprovalLifecycle(t *testing.T) {
 	pm.mu.Unlock()
 	if count > maxTrackedIPFails {
 		t.Fatalf("ipFails exceeded cap: %d > %d", count, maxTrackedIPFails)
+	}
+}
+
+func TestIdentityTLSAndEd25519TOFUSeparation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ip1 := net.ParseIP("192.168.1.50")
+	id1, err := LoadOrCreateIdentity(dir, []net.IP{ip1})
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity #1: %v", err)
+	}
+
+	ecPriv, ok := id1.TLSCert.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok {
+		t.Fatalf("expected TLSCert.PrivateKey *ecdsa.PrivateKey, got %T", id1.TLSCert.PrivateKey)
+	}
+	if len(id1.PublicKey) != ed25519.PublicKeySize {
+		t.Fatalf("expected Ed25519 PublicKey size %d, got %d", ed25519.PublicKeySize, len(id1.PublicKey))
+	}
+	wantHostSum := sha256.Sum256(id1.PublicKey)
+	if wantHostID := hex.EncodeToString(wantHostSum[:16]); id1.HostID != wantHostID {
+		t.Fatalf("HostID = %q, want %q", id1.HostID, wantHostID)
+	}
+
+	pair, err := tls.X509KeyPair(id1.CertPEM, id1.KeyPEM)
+	if err != nil {
+		t.Fatalf("Identity.CertPEM/KeyPEM failed tls.X509KeyPair: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	leafECPub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || !leafECPub.Equal(&ecPriv.PublicKey) {
+		t.Fatalf("leaf cert public key does not match ECDSA TLS private key")
+	}
+	leafFP := sha256.Sum256(leaf.Raw)
+	if id1.CertFP != hex.EncodeToString(leafFP[:]) {
+		t.Fatalf("CertFP = %q, want %q", id1.CertFP, hex.EncodeToString(leafFP[:]))
+	}
+
+	if runtime.GOOS != "windows" {
+		for _, fname := range []string{"host_ed25519.key", "host_tls.key"} {
+			info, err := os.Stat(filepath.Join(dir, fname))
+			if err != nil {
+				t.Fatalf("stat %s: %v", fname, err)
+			}
+			if perm := info.Mode().Perm(); perm != 0o600 {
+				t.Fatalf("%s mode = %04o, want 0600", fname, perm)
+			}
+		}
+	}
+
+	// Expanding extraIPs regenerates TLS cert SANs while preserving Ed25519 HostID.
+	ip2 := net.ParseIP("100.80.1.2")
+	id2, err := LoadOrCreateIdentity(dir, []net.IP{ip1, ip2})
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity #2 (expanded SANs): %v", err)
+	}
+	if id2.HostID != id1.HostID {
+		t.Fatalf("HostID changed across SAN update: %q vs %q", id1.HostID, id2.HostID)
+	}
+	if id2.CertFP == id1.CertFP {
+		t.Fatal("expected CertFP to rotate when new SAN IP added")
+	}
+	leaf2, err := x509.ParseCertificate(id2.TLSCert.Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate #2: %v", err)
+	}
+	if !ipSliceContains(leaf2.IPAddresses, ip1) || !ipSliceContains(leaf2.IPAddresses, ip2) {
+		t.Fatalf("updated cert SANs missing expected IPs: %v", leaf2.IPAddresses)
+	}
+
+	// Reloading with IPv4-mapped 16-byte form must match via net.IP.Equal and reuse cert.
+	id3, err := LoadOrCreateIdentity(dir, []net.IP{ip1.To16(), ip2.To16()})
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity #3: %v", err)
+	}
+	if id3.CertFP != id2.CertFP {
+		t.Fatalf("expected cert reuse via net.IP.Equal, CertFP changed %q -> %q", id2.CertFP, id3.CertFP)
+	}
+
+	// Pre-existing Ed25519 host_tls.pem must cleanly upgrade to ECDSA P-256 while preserving HostID.
+	upgradeDir := t.TempDir()
+	baseID, err := LoadOrCreateIdentity(upgradeDir, nil)
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity upgrade baseline: %v", err)
+	}
+	legacyTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		Subject:      pkix.Name{CommonName: "legacy-ed25519"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback},
+	}
+	edDER, err := x509.CreateCertificate(rand.Reader, legacyTmpl, legacyTmpl, baseID.PublicKey, baseID.PrivateKey)
+	if err != nil {
+		t.Fatalf("CreateCertificate ed25519: %v", err)
+	}
+	edPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: edDER})
+	if err := os.WriteFile(filepath.Join(upgradeDir, "host_tls.pem"), edPEM, 0o644); err != nil {
+		t.Fatalf("write legacy host_tls.pem: %v", err)
+	}
+	upgraded, err := LoadOrCreateIdentity(upgradeDir, nil)
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity after Ed25519 cert: %v", err)
+	}
+	if upgraded.HostID != baseID.HostID {
+		t.Fatalf("HostID changed during Ed25519->ECDSA TLS upgrade: %q vs %q", baseID.HostID, upgraded.HostID)
+	}
+	if _, ok := upgraded.TLSCert.PrivateKey.(*ecdsa.PrivateKey); !ok {
+		t.Fatalf("expected upgraded TLS private key to be *ecdsa.PrivateKey, got %T", upgraded.TLSCert.PrivateKey)
+	}
+}
+
+func TestLogRedactorNestedGroupAndHeaders(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	base := NewRedactingHandler(slog.NewJSONHandler(&buf, nil))
+	logger := slog.New(base).WithGroup("req").With(slog.String("api_key", "nested-api-secret"))
+
+	logger.Warn("request failed Authorization: Bearer inline-bearer-999",
+		slog.Group("http",
+			slog.String("method", "POST"),
+			slog.String("Authorization", "Bearer top-secret-hdr"),
+			slog.String("Set-Cookie", "cyberdeck_session=sess-secret-1; HttpOnly"),
+			slog.Group("auth",
+				slog.String("x-cyberdeck-arm-token", "arm-secret-hdr"),
+				slog.String("x-cyberdeck-launch-secret", "launch-secret-hdr"),
+				slog.String("note", "pin=445566 display_token=disp-secret-2"),
+				slog.Any("err", errors.New("upstream rejected Bearer err-bearer-xyz")),
+			),
+		),
+		slog.Int("status", 401),
+	)
+
+	out := buf.String()
+	for _, leaked := range []string{
+		"nested-api-secret",
+		"inline-bearer-999",
+		"top-secret-hdr",
+		"sess-secret-1",
+		"arm-secret-hdr",
+		"launch-secret-hdr",
+		"445566",
+		"disp-secret-2",
+		"err-bearer-xyz",
+	} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("nested slog redaction leaked %q in %s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, `"method":"POST"`) || !strings.Contains(out, `"status":401`) {
+		t.Fatalf("expected non-sensitive fields preserved, got: %s", out)
 	}
 }

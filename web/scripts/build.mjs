@@ -91,8 +91,13 @@ if (fs.existsSync(faviconSrc)) {
 }
 
 // 3. Copy built assets into internal/transport/static/ for //go:embed
-cleanDir(goStaticDir);
-fs.writeFileSync(path.join(goStaticDir, ".gitkeep"), "", "utf8");
+// Clean only app/ and legacy/ subdirectories so .gitkeep is preserved without ENOTEMPTY races.
+ensureDir(goStaticDir);
+cleanDir(path.join(goStaticDir, "app"));
+cleanDir(path.join(goStaticDir, "legacy"));
+if (!fs.existsSync(path.join(goStaticDir, ".gitkeep"))) {
+  fs.writeFileSync(path.join(goStaticDir, ".gitkeep"), "", "utf8");
+}
 fs.cpSync(path.join(distDir, "app"), path.join(goStaticDir, "app"), { recursive: true });
 fs.cpSync(path.join(distDir, "legacy"), path.join(goStaticDir, "legacy"), { recursive: true });
 

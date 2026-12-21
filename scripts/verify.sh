@@ -55,6 +55,7 @@ echo "==> [3/6] Go Vet"
 go vet ./cmd/... ./internal/...
 
 echo "==> [4/6] Go Test (with -race)"
+export CYBERDECK_REQUIRE_EMBEDDED_WEB=1
 go test -race -count=1 ./cmd/... ./internal/...
 
 echo "==> [5/6] CGO_ENABLED=0 Cross-Compilation Matrix"

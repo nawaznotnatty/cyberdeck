@@ -237,3 +237,60 @@ func TestStoreDeckNewFieldsCloneAndValidation(t *testing.T) {
 		t.Fatal("expected cyclic macro steps to fail SaveDeck")
 	}
 }
+
+func TestStoreBackupPruningAndCorruptRejection(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := New(dir, 2)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+	deck := st.GetDeck()
+	deck.Name = "Baseline Deck"
+	if err := st.SaveDeck(deck); err != nil {
+		t.Fatalf("SaveDeck: %v", err)
+	}
+
+	// Non-json entries and subdirectories in backups/ must be ignored by ListBackups and not break pruning.
+	_ = os.WriteFile(filepath.Join(dir, "backups", "README.txt"), []byte("ignore"), 0o600)
+	_ = os.MkdirAll(filepath.Join(dir, "backups", "nested.json"), 0o700)
+
+	created := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		info, err := st.CreateBackup()
+		if err != nil {
+			t.Fatalf("CreateBackup #%d: %v", i, err)
+		}
+		created = append(created, info.Name)
+	}
+
+	list, err := st.ListBackups()
+	if err != nil {
+		t.Fatalf("ListBackups: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("expected 2 retained backups, got %d (%+v)", len(list), list)
+	}
+	// ListBackups returns newest-first (descending lexicographical order).
+	if list[0].Name <= list[1].Name {
+		t.Fatalf("expected backups sorted newest-first, got %q then %q", list[0].Name, list[1].Name)
+	}
+	// Oldest 3 backups must have been deleted from disk.
+	for _, oldName := range created[:3] {
+		if _, err := os.Stat(filepath.Join(dir, "backups", oldName)); !os.IsNotExist(err) {
+			t.Fatalf("expected pruned backup %q to be removed, stat err=%v", oldName, err)
+		}
+	}
+
+	// Corrupt/invalid backup restore cases must fail without mutating state.
+	_ = os.WriteFile(filepath.Join(dir, "backups", "corrupt.json"), []byte("{not valid json"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "backups", "bad-deck.json"), []byte(`{"version":1,"deck":{"name":"Bad","columns":99,"rows":4,"pages":[{"id":"p1","title":"P","widgets":[]}]}}`), 0o600)
+	for _, name := range []string{"", "not-json.txt", "missing.json", "corrupt.json", "bad-deck.json"} {
+		if err := st.RestoreBackup(name); err == nil {
+			t.Fatalf("expected RestoreBackup(%q) to fail", name)
+		}
+	}
+	if got := st.GetDeck().Name; got != "Baseline Deck" {
+		t.Fatalf("corrupt backup restore mutated deck name to %q", got)
+	}
+}

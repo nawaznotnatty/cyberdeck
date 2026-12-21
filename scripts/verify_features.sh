@@ -15,6 +15,14 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ -z "$BIN" ]]; then
+  if [[ ! -f internal/transport/static/app/index.html || ! -f internal/transport/static/legacy/legacy.js ]]; then
+    if [[ -f web/package.json && -d web/node_modules ]]; then
+      npm --prefix web run verify
+    else
+      echo "FAIL: embedded web assets missing (internal/transport/static/app/index.html or internal/transport/static/legacy/legacy.js) and web/node_modules is absent; run npm --prefix web install && npm --prefix web run verify" >&2
+      exit 1
+    fi
+  fi
   BIN="$TMP_DIR/cyberdeck"
   CGO_ENABLED=0 go build -tags osusergo,netgo -o "$BIN" ./cmd/cyberdeck
 fi

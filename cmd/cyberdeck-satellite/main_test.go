@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -44,5 +45,52 @@ func TestDNSSinkholeAndSysfs(t *testing.T) {
 	st := ReadSysfsStats(bat, thm, "")
 	if st.BatteryPct != 79 || st.TempC != 36.5 {
 		t.Fatalf("unexpected sysfs stats: %+v", st)
+	}
+}
+
+func TestSatellitePrivilegeAndDoctor(t *testing.T) {
+	t.Parallel()
+	isRoot := runtime.GOOS != "windows" && os.Geteuid() == 0
+	if isRoot {
+		if err := verifyExecutionPrivileges(false); err == nil {
+			t.Fatal("expected verifyExecutionPrivileges(false) to fail as root")
+		}
+	} else {
+		if err := verifyExecutionPrivileges(false); err != nil {
+			t.Fatalf("verifyExecutionPrivileges(false) failed for non-root: %v", err)
+		}
+	}
+	if err := verifyExecutionPrivileges(true); err != nil {
+		t.Fatalf("verifyExecutionPrivileges(true) failed: %v", err)
+	}
+
+	dir := t.TempDir()
+	checks := runDoctor(dir, "https://127.0.0.1:9443", false, false)
+	if len(checks) < 4 {
+		t.Fatalf("expected >= 4 doctor checks with --host, got %d (%+v)", len(checks), checks)
+	}
+	for _, c := range checks {
+		if !c.OK {
+			t.Fatalf("doctor check %q failed: %s", c.Name, c.Detail)
+		}
+	}
+
+	// Plaintext http:// without --allow-legacy-http must fail Host URL Policy in doctor.
+	httpFail := runDoctor(dir, "http://127.0.0.1:9443", false, false)
+	foundFail := false
+	for _, c := range httpFail {
+		if c.Name == "Host URL Policy" && !c.OK {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected doctor Host URL Policy failure for http:// without allowLegacyHTTP: %+v", httpFail)
+	}
+
+	httpPass := runDoctor(dir, "http://127.0.0.1:9443", true, false)
+	for _, c := range httpPass {
+		if !c.OK {
+			t.Fatalf("expected doctor check %q to pass with allowLegacyHTTP=true: %s", c.Name, c.Detail)
+		}
 	}
 }

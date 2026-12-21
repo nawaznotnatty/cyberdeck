@@ -239,6 +239,10 @@ func EvalExpression(src string, lookup func(name string) (any, error)) (any, err
 	if err != nil {
 		return nil, err
 	}
+	return evalTokens(toks, lookup)
+}
+
+func evalTokens(toks []token, lookup func(name string) (any, error)) (any, error) {
 	p := &parser{toks: toks, env: lookup}
 	val, err := p.parseTernary()
 	if err != nil {
@@ -701,6 +705,11 @@ func (r *ExprRateLimiter) Store(key string, val any) {
 
 // ResolveExpressionVars evaluates all global named expressions with DFS cycle detection and rate limiting.
 func ResolveExpressionVars(exprs map[string]string, baseLookup func(string) any, limiter *ExprRateLimiter) (map[string]any, map[string]error) {
+	return ResolveExpressionVarsCached(exprs, baseLookup, limiter, nil)
+}
+
+// ResolveExpressionVarsCached evaluates all global named expressions using cache when non-nil.
+func ResolveExpressionVarsCached(exprs map[string]string, baseLookup func(string) any, limiter *ExprRateLimiter, cache *ExprCache) (map[string]any, map[string]error) {
 	results := make(map[string]any, len(exprs))
 	errs := make(map[string]error)
 	visiting := make(map[string]bool)
@@ -727,7 +736,7 @@ func ResolveExpressionVars(exprs map[string]string, baseLookup func(string) any,
 			}
 		}
 		visiting[name] = true
-		val, err := EvalExpression(src, func(ident string) (any, error) {
+		val, err := EvalExpressionCached(cache, "var."+name, src, func(ident string) (any, error) {
 			if strings.HasPrefix(ident, "var.") {
 				ref := strings.TrimPrefix(ident, "var.")
 				return resolve(ref)

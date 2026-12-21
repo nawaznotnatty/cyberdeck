@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image/png"
 	"net"
+	"strings"
 	"testing"
 )
 
@@ -96,5 +97,99 @@ func TestQRRendering(t *testing.T) {
 	term, err := RenderQRTerminal(payload)
 	if err != nil || len(term) < 50 {
 		t.Fatalf("RenderQRTerminal failed: len=%d err=%v", len(term), err)
+	}
+}
+
+func TestTailscaleCGNATBoundaryAndDedupSort(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		ip   net.IP
+		want bool
+	}{
+		{"nil", nil, false},
+		{"range lower bound", net.ParseIP("100.64.0.0"), true},
+		{"range upper bound", net.ParseIP("100.127.255.255"), true},
+		{"below range", net.ParseIP("100.63.255.255"), false},
+		{"above range", net.ParseIP("100.128.0.0"), false},
+		{"excluded metadata lower", net.ParseIP("100.100.0.0"), false},
+		{"excluded metadata upper", net.ParseIP("100.100.0.255"), false},
+		{"excluded resolver lower", net.ParseIP("100.100.100.0"), false},
+		{"excluded resolver upper", net.ParseIP("100.100.100.255"), false},
+		{"excluded block lower", net.ParseIP("100.115.92.0"), false},
+		{"excluded block upper", net.ParseIP("100.115.93.255"), false},
+		{"tailscale ipv6", net.ParseIP("fd7a:115c:a1e0::1"), false},
+	}
+	for _, tc := range cases {
+		if got := IsTailscaleIP(tc.ip); got != tc.want {
+			t.Errorf("IsTailscaleIP(%s: %v) = %v, want %v", tc.name, tc.ip, got, tc.want)
+		}
+	}
+
+	info := NetworkInfo{
+		LANIPs: []net.IP{
+			net.ParseIP("192.168.1.20"),
+			net.ParseIP("192.168.1.5"),
+			net.ParseIP("192.168.1.20").To16(), // duplicate in 16-byte form
+			nil,
+		},
+		TailscaleIPs: []net.IP{
+			net.ParseIP("100.80.1.1"),
+			net.ParseIP("100.64.0.2"),
+			net.ParseIP("100.80.1.1"),
+			net.ParseIP("192.168.1.5"), // cross-list duplicate
+		},
+	}
+	got := info.AllAdvertisedIPs()
+	want := []string{"192.168.1.5", "192.168.1.20", "100.64.0.2", "100.80.1.1"}
+	if len(got) != len(want) {
+		t.Fatalf("AllAdvertisedIPs len = %d (%v), want %v", len(got), got, want)
+	}
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Fatalf("AllAdvertisedIPs[%d] = %s, want %s (full=%v)", i, got[i], want[i], got)
+		}
+	}
+
+	// DetectNetworks must never emit duplicate LAN/Tailscale IPs on host interfaces.
+	detected := DetectNetworks()
+	seen := make(map[string]struct{})
+	for _, ip := range detected.AllAdvertisedIPs() {
+		k := ip.String()
+		if _, dup := seen[k]; dup {
+			t.Fatalf("DetectNetworks().AllAdvertisedIPs() emitted duplicate %s", k)
+		}
+		seen[k] = struct{}{}
+	}
+	for _, ip := range detected.TailscaleIPs {
+		if !IsTailscaleIP(ip) {
+			t.Fatalf("DetectNetworks().TailscaleIPs returned non-Tailscale IP %s", ip)
+		}
+	}
+}
+
+func TestQRTerminalQuietZone(t *testing.T) {
+	t.Parallel()
+	term, err := RenderQRTerminal(`{"v":1,"hostId":"abc","token":"tok"}`)
+	if err != nil {
+		t.Fatalf("RenderQRTerminal: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(term, "\n"), "\n")
+	if len(lines) < 5 {
+		t.Fatalf("expected >= 5 terminal QR lines, got %d", len(lines))
+	}
+	// Top row packs two quiet-zone rows -> every cell must be light full block "█".
+	if strings.Trim(lines[0], "█") != "" {
+		t.Fatalf("expected solid light quiet-zone top row, got %q", lines[0])
+	}
+	// Every row must preserve the 2-module light quiet-zone border on left & right.
+	for i, line := range lines {
+		runes := []rune(line)
+		if len(runes) < 6 {
+			t.Fatalf("line %d too short: %q", i, line)
+		}
+		if runes[0] != '█' || runes[1] != '█' || runes[len(runes)-2] != '█' || runes[len(runes)-1] != '█' {
+			t.Fatalf("line %d missing 2-module light quiet-zone border: %q", i, line)
+		}
 	}
 }

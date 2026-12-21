@@ -187,7 +187,7 @@ The generated snippet invokes [`scripts/cyberdeck-mcp-bridge.sh`](scripts/cyberd
 | **Legacy Web** | Android 4.4 (`Chromium 30`), iOS 9–12 Safari | `/legacy/` | WS → SSE → XHR | Strict ES5 (`es-check es5`), zero CSS Grid/`aspect-ratio`/`backdrop-filter`, full core control parity |
 | **Android Kiosk APK** | Android 4.4 – 15+ (`minSdk 19`, `targetSdk 35`) | `cyberdeck-kiosk.apk` | mDNS / UDP Beacon / USB `127.0.0.1` | Zero AndroidX, `IMMERSIVE_STICKY`, strict 64-hex TOFU pin, API 28+ cleartext warnings, origin-pinned `CyberdeckNative` |
 | **E-Ink / TRMNL** | ESP32, TRMNL, monochrome panels | `/api/v1/display` · `/api/v1/render/frame.png` | HTTP PNG | `800×480` (configurable), `<= 90 KB`, 6-color palette, `hud\|focus\|agent\|radar`, `ETag`/`304`, `full_refresh` |
-| **Edge Satellite** | Raspberry Pi, ARM SBCs, rooted Linux | `cyberdeck-satellite` | Local sysfs / `/dev/input` / UDP DNS | `linux/arm` (GOARM=7) & `linux/arm64`, optional charge-guard & DNS sinkhole |
+| **Edge Satellite** | Raspberry Pi, ARM SBCs, Linux edge nodes | `cyberdeck-satellite` | WS → `/api/v1/poll` · sysfs / `/dev/input` / UDP DNS | `linux/arm` (GOARM=7) & `linux/arm64`, Ed25519 identity + TOFU TLS (`--host-fp`), refuses UID 0 unless `--allow-root`, optional `--satellite-hardware`, charge-guard & DNS sinkhole |
 
 ---
 
@@ -214,6 +214,18 @@ The generated snippet invokes [`scripts/cyberdeck-mcp-bridge.sh`](scripts/cyberd
 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
+| `--host` | *(empty)* | Cyberdeck host public URL (e.g. `https://192.168.1.10:9443`); if omitted, runs standalone sysfs/hwkey/DNS loop |
+| `--pin` | *(empty)* | One-time 6-digit pairing PIN from the Cyberdeck host |
+| `--pair-token` | *(empty)* | One-time QR/admin pairing token from the Cyberdeck host |
+| `--token` | *(empty)* | Existing device bearer credential (optional when pairing or using saved `pairing.json`) |
+| `--host-fp` | *(empty)* | Expected 64-hex SHA-256 fingerprint of host leaf TLS certificate |
+| `--tier` | `eink` | Client tier to advertise during pairing (`modern\|legacy\|eink`) |
+| `--name` | *(empty)* | Friendly device name for this satellite node (defaults to `satellite-<hostname>`) |
+| `--state-dir` | `~/.config/cyberdeck-satellite` | Satellite state directory (`$XDG_CONFIG_HOME/cyberdeck-satellite`) |
+| `--allow-legacy-http` | `false` | Allow plaintext `http://` host URL (explicit opt-out of TLS) |
+| `--allow-root` | `false` | Explicitly permit running as UID 0 on Unix |
+| `--doctor` | `false` | Run satellite diagnostic health checks and exit |
+| `--satellite-hardware` | `false` | Explicitly opt in to optional SBC/edge hardware hooks (`/dev/uinput`, GPIO, backlight) |
 | `--input-dev` | *(empty)* | Optional `/dev/input/eventX` device for hardware buttons |
 | `--battery-path` | `/sys/class/power_supply/battery/capacity` | Sysfs battery capacity path |
 | `--thermal-path` | `/sys/class/thermal/thermal_zone0/temp` | Sysfs thermal zone path |

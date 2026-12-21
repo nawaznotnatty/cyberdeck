@@ -1,7 +1,9 @@
 package security
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -35,7 +37,8 @@ const (
 	LegacyCookieName   = "cyberdeck_session"
 )
 
-// Identity holds the persistent Ed25519 host identity and self-signed TLS certificate.
+// Identity holds the persistent Ed25519 TOFU host identity and an ECDSA P-256 self-signed TLS certificate.
+// TLS uses ECDSA P-256 because browsers and legacy WebViews do not advertise Ed25519 in TLS signature_algorithms.
 type Identity struct {
 	HostID     string
 	PublicKey  ed25519.PublicKey
@@ -46,65 +49,46 @@ type Identity struct {
 	TLSCert    tls.Certificate
 }
 
-// LoadOrCreateIdentity loads or generates persistent Ed25519 host keys and a self-signed TLS cert
-// whose SANs cover localhost and all detected LAN/Tailscale IP addresses.
+// LoadOrCreateIdentity loads or generates persistent Ed25519 host keys (for TOFU HostID)
+// and a separate ECDSA P-256 TLS key/cert whose SANs cover localhost and all extraIPs.
 func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create state dir: %w", err)
 	}
-	keyPath := filepath.Join(stateDir, "host_ed25519.key")
+	edKeyPath := filepath.Join(stateDir, "host_ed25519.key")
+	tlsKeyPath := filepath.Join(stateDir, "host_tls.key")
 	certPath := filepath.Join(stateDir, "host_tls.pem")
 
-	var priv ed25519.PrivateKey
-	var pub ed25519.PublicKey
-	if rawKey, err := os.ReadFile(keyPath); err == nil {
-		block, _ := pem.Decode(rawKey)
-		if block != nil {
-			parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes)
-			if parseErr == nil {
-				if edPriv, ok := parsed.(ed25519.PrivateKey); ok {
-					priv = edPriv
-					pub = edPriv.Public().(ed25519.PublicKey)
-				}
-			}
-		}
+	priv, pub, err := loadOrCreateEd25519Key(edKeyPath)
+	if err != nil {
+		return nil, err
 	}
-	if priv == nil {
-		var err error
-		pub, priv, err = ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("generate ed25519 key: %w", err)
-		}
-		pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
-		if err != nil {
-			return nil, fmt.Errorf("marshal ed25519 key: %w", err)
-		}
-		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
-		if err := fsutil.WriteFileAtomic(keyPath, pemBytes, 0o600); err != nil {
-			return nil, fmt.Errorf("persist ed25519 key: %w", err)
-		}
-	}
-
 	hostSum := sha256.Sum256(pub)
 	hostID := hex.EncodeToString(hostSum[:16])
 
-	// Try reusing existing TLS cert if valid and covers loopback.
+	tlsPriv, tlsKeyPEM, err := loadOrCreateECDSAKey(tlsKeyPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// Reuse existing ECDSA TLS cert only if valid, matches tlsPriv, is not near expiry,
+	// and covers loopback + every requested extraIP.
 	if certPEM, err := os.ReadFile(certPath); err == nil {
-		keyPEM, kErr := os.ReadFile(keyPath)
-		if kErr == nil {
-			if tlsCert, err := tls.X509KeyPair(certPEM, keyPEM); err == nil && len(tlsCert.Certificate) > 0 {
-				if leaf, err := x509.ParseCertificate(tlsCert.Certificate[0]); err == nil && time.Until(leaf.NotAfter) > 24*time.Hour {
-					fp := sha256.Sum256(tlsCert.Certificate[0])
-					return &Identity{
-						HostID:     hostID,
-						PublicKey:  pub,
-						PrivateKey: priv,
-						CertPEM:    certPEM,
-						KeyPEM:     keyPEM,
-						CertFP:     hex.EncodeToString(fp[:]),
-						TLSCert:    tlsCert,
-					}, nil
-				}
+		if tlsCert, err := tls.X509KeyPair(certPEM, tlsKeyPEM); err == nil && len(tlsCert.Certificate) > 0 {
+			if leaf, err := x509.ParseCertificate(tlsCert.Certificate[0]); err == nil &&
+				time.Until(leaf.NotAfter) > 24*time.Hour &&
+				certMatchesECDSAKey(leaf, tlsPriv) &&
+				certCoversIPs(leaf, extraIPs) {
+				fp := sha256.Sum256(tlsCert.Certificate[0])
+				return &Identity{
+					HostID:     hostID,
+					PublicKey:  pub,
+					PrivateKey: priv,
+					CertPEM:    certPEM,
+					KeyPEM:     tlsKeyPEM,
+					CertFP:     hex.EncodeToString(fp[:]),
+					TLSCert:    tlsCert,
+				}, nil
 			}
 		}
 	}
@@ -113,15 +97,19 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 	if err != nil {
 		return nil, fmt.Errorf("generate cert serial: %w", err)
 	}
-	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
-	seenIP := map[string]bool{"127.0.0.1": true, "::1": true}
+	if serial.Sign() == 0 {
+		serial = big.NewInt(1)
+	}
+
+	ips := []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
 	for _, ip := range extraIPs {
 		if ip == nil {
 			continue
 		}
-		s := ip.String()
-		if !seenIP[s] {
-			seenIP[s] = true
+		if v4 := ip.To4(); v4 != nil {
+			ip = v4
+		}
+		if !ipSliceContains(ips, ip) {
 			ips = append(ips, ip)
 		}
 	}
@@ -134,26 +122,22 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 		},
 		NotBefore:             time.Now().Add(-5 * time.Minute),
 		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
+		SignatureAlgorithm:    x509.ECDSAWithSHA256,
 		DNSNames:              []string{"localhost", "cyberdeck.local"},
 		IPAddresses:           ips,
 	}
-	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	derBytes, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &tlsPriv.PublicKey, tlsPriv)
 	if err != nil {
 		return nil, fmt.Errorf("create self-signed cert: %w", err)
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
-	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		return nil, fmt.Errorf("marshal key for tls: %w", err)
-	}
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
 	if err := fsutil.WriteFileAtomic(certPath, certPEM, 0o644); err != nil {
 		return nil, fmt.Errorf("persist tls cert: %w", err)
 	}
-	tlsCert, err := tls.X509KeyPair(certPEM, keyPEM)
+	tlsCert, err := tls.X509KeyPair(certPEM, tlsKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("load generated tls pair: %w", err)
 	}
@@ -163,10 +147,90 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 		PublicKey:  pub,
 		PrivateKey: priv,
 		CertPEM:    certPEM,
-		KeyPEM:     keyPEM,
+		KeyPEM:     tlsKeyPEM,
 		CertFP:     hex.EncodeToString(fp[:]),
 		TLSCert:    tlsCert,
 	}, nil
+}
+
+func loadOrCreateEd25519Key(path string) (ed25519.PrivateKey, ed25519.PublicKey, error) {
+	if rawKey, err := os.ReadFile(path); err == nil {
+		if block, _ := pem.Decode(rawKey); block != nil {
+			if parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes); parseErr == nil {
+				if edPriv, ok := parsed.(ed25519.PrivateKey); ok {
+					return edPriv, edPriv.Public().(ed25519.PublicKey), nil
+				}
+			}
+		}
+	}
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate ed25519 key: %w", err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal ed25519 key: %w", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	if err := fsutil.WriteFileAtomic(path, pemBytes, 0o600); err != nil {
+		return nil, nil, fmt.Errorf("persist ed25519 key: %w", err)
+	}
+	return priv, pub, nil
+}
+
+func loadOrCreateECDSAKey(path string) (*ecdsa.PrivateKey, []byte, error) {
+	if rawKey, err := os.ReadFile(path); err == nil {
+		if block, _ := pem.Decode(rawKey); block != nil {
+			if parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes); parseErr == nil {
+				if ecPriv, ok := parsed.(*ecdsa.PrivateKey); ok {
+					return ecPriv, rawKey, nil
+				}
+			}
+		}
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate ecdsa tls key: %w", err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(priv)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal ecdsa tls key: %w", err)
+	}
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8})
+	if err := fsutil.WriteFileAtomic(path, pemBytes, 0o600); err != nil {
+		return nil, nil, fmt.Errorf("persist ecdsa tls key: %w", err)
+	}
+	return priv, pemBytes, nil
+}
+
+func certMatchesECDSAKey(leaf *x509.Certificate, priv *ecdsa.PrivateKey) bool {
+	pub, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	return ok && pub.Equal(&priv.PublicKey)
+}
+
+func certCoversIPs(leaf *x509.Certificate, extraIPs []net.IP) bool {
+	if !ipSliceContains(leaf.IPAddresses, net.IPv4(127, 0, 0, 1)) ||
+		!ipSliceContains(leaf.IPAddresses, net.IPv6loopback) {
+		return false
+	}
+	for _, ip := range extraIPs {
+		if ip == nil {
+			continue
+		}
+		if !ipSliceContains(leaf.IPAddresses, ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func ipSliceContains(ips []net.IP, target net.IP) bool {
+	for _, candidate := range ips {
+		if candidate != nil && candidate.Equal(target) {
+			return true
+		}
+	}
+	return false
 }
 
 // LaunchSecret holds the per-launch 32-byte secret enforcing Loopback Admin isolation.
