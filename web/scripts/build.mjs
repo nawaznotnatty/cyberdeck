@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import babel from "@babel/core";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,6 +20,12 @@ function cleanDir(dir) {
   ensureDir(dir);
 }
 
+async function minifyCSS(srcPath, destPath) {
+  const css = fs.readFileSync(srcPath, "utf8");
+  const result = await transform(css, { loader: "css", minify: true });
+  fs.writeFileSync(destPath, result.code, "utf8");
+}
+
 cleanDir(distDir);
 ensureDir(path.join(distDir, "app"));
 ensureDir(path.join(distDir, "legacy"));
@@ -34,7 +40,7 @@ await build({
   outfile: path.join(distDir, "app", "app.js"),
 });
 fs.copyFileSync(path.join(webRoot, "modern", "index.html"), path.join(distDir, "app", "index.html"));
-fs.copyFileSync(path.join(webRoot, "modern", "styles.css"), path.join(distDir, "app", "styles.css"));
+await minifyCSS(path.join(webRoot, "modern", "styles.css"), path.join(distDir, "app", "styles.css"));
 const faviconSrc = path.resolve(webRoot, "..", "assets", "brand", "favicon.svg");
 if (fs.existsSync(faviconSrc)) {
   fs.copyFileSync(faviconSrc, path.join(distDir, "app", "favicon.svg"));
@@ -53,7 +59,9 @@ const rawLegacyCode = legacyBundle.outputFiles[0].text;
 const babelResult = await babel.transformAsync(rawLegacyCode, {
   filename: "legacy.js",
   sourceType: "script",
-  compact: false,
+  compact: true,
+  minified: true,
+  comments: false,
   presets: [
     [
       "@babel/preset-env",
@@ -77,7 +85,7 @@ if (!babelResult || !babelResult.code) {
 
 fs.writeFileSync(path.join(distDir, "legacy", "legacy.js"), babelResult.code, "utf8");
 fs.copyFileSync(path.join(webRoot, "legacy", "index.html"), path.join(distDir, "legacy", "index.html"));
-fs.copyFileSync(path.join(webRoot, "legacy", "styles.css"), path.join(distDir, "legacy", "styles.css"));
+await minifyCSS(path.join(webRoot, "legacy", "styles.css"), path.join(distDir, "legacy", "styles.css"));
 if (fs.existsSync(faviconSrc)) {
   fs.copyFileSync(faviconSrc, path.join(distDir, "legacy", "favicon.svg"));
 }

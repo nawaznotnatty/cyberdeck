@@ -57,6 +57,15 @@ export const DOT_FONT: Record<string, string[]> = {
   " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
 };
 
+const DAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+const VINYL_RINGS = [
+  { ratio: 0.92, n: 24, sz: 2.9, activeCol: true },
+  { ratio: 0.66, n: 16, sz: 2.7, activeCol: true },
+  { ratio: 0.40, n: 10, sz: 2.4, activeCol: false },
+];
+
 function drawDot(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -182,9 +191,7 @@ export function drawGlyphDialClock(
   }
 
   // Tiny dot-matrix date line below time.
-  var days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-  var months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-  var dateStr = days[now.getDay()] + " " + pad2(now.getDate()) + " " + months[now.getMonth()];
+  var dateStr = DAYS[now.getDay()] + " " + pad2(now.getDate()) + " " + MONTHS[now.getMonth()];
   var dChars = dateStr.split("");
   var dCols = dChars.length * 6 - 1;
   var dStep = Math.max(1.5, Math.floor((radius * 1.15) / dCols));
@@ -401,17 +408,14 @@ export function drawDotVinyl(
   ctx.stroke();
 
   // Concentric dotted groove rings.
-  var rings = [
-    { r: maxR * 0.92, n: 24, sz: 2.9, col: playing ? fg : dim },
-    { r: maxR * 0.66, n: 16, sz: 2.7, col: playing ? fg : dim },
-    { r: maxR * 0.40, n: 10, sz: 2.4, col: dim },
-  ];
-  for (var ri = 0; ri < rings.length; ri++) {
-    var rg = rings[ri];
-    ctx.fillStyle = rg.col;
+  var activeCol = playing ? fg : dim;
+  for (var ri = 0; ri < VINYL_RINGS.length; ri++) {
+    var rg = VINYL_RINGS[ri];
+    var r = maxR * rg.ratio;
+    ctx.fillStyle = rg.activeCol ? activeCol : dim;
     for (var i = 0; i < rg.n; i++) {
       var a = angle + (i / rg.n) * Math.PI * 2;
-      drawDot(ctx, cx + Math.cos(a) * rg.r, cy + Math.sin(a) * rg.r, rg.sz, "circle");
+      drawDot(ctx, cx + Math.cos(a) * r, cy + Math.sin(a) * r, rg.sz, "circle");
     }
   }
 
@@ -433,7 +437,5 @@ export function formatTime(d: Date, showSec: boolean): string {
 }
 
 export function formatShortDate(d: Date): string {
-  var days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-  var months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-  return days[d.getDay()] + " " + pad2(d.getDate()) + " " + months[d.getMonth()];
+  return DAYS[d.getDay()] + " " + pad2(d.getDate()) + " " + MONTHS[d.getMonth()];
 }

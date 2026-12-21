@@ -47,6 +47,28 @@ export class CyberdeckClient {
     return this.token ? "?token=" + encodeURIComponent(this.token) : "";
   }
 
+  private handleJSONResponse(
+    xhr: XMLHttpRequest,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    if (xhr.readyState !== 4) return;
+    if (xhr.status === 401) {
+      this.onUnauthorized();
+    }
+    let parsed: any = null;
+    try {
+      parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+    } catch (_e) {
+      parsed = null;
+    }
+    if (xhr.status >= 200 && xhr.status < 300) {
+      cb(null, xhr.status, parsed);
+    } else {
+      const msg = parsed && parsed.error ? String(parsed.error) : xhr.status === 0 ? "network error" : "HTTP " + xhr.status;
+      cb(new Error(msg), xhr.status, parsed);
+    }
+  }
+
   public requestJSON(
     method: string,
     path: string,
@@ -68,22 +90,7 @@ export class CyberdeckClient {
       }
     }
     xhr.onreadystatechange = () => {
-      if (xhr.readyState !== 4) return;
-      if (xhr.status === 401) {
-        this.onUnauthorized();
-      }
-      let parsed: any = null;
-      try {
-        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch (_e) {
-        parsed = null;
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        cb(null, xhr.status, parsed);
-      } else {
-        const msg = parsed && parsed.error ? String(parsed.error) : xhr.status === 0 ? "network error" : "HTTP " + xhr.status;
-        cb(new Error(msg), xhr.status, parsed);
-      }
+      this.handleJSONResponse(xhr, cb);
     };
     xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
   }
@@ -99,22 +106,7 @@ export class CyberdeckClient {
       xhr.setRequestHeader("Authorization", "Bearer " + this.token);
     }
     xhr.onreadystatechange = () => {
-      if (xhr.readyState !== 4) return;
-      if (xhr.status === 401) {
-        this.onUnauthorized();
-      }
-      var parsed: any = null;
-      try {
-        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
-      } catch (_e) {
-        parsed = null;
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        cb(null, xhr.status, parsed);
-      } else {
-        var msg = parsed && parsed.error ? String(parsed.error) : xhr.status === 0 ? "network error" : "HTTP " + xhr.status;
-        cb(new Error(msg), xhr.status, parsed);
-      }
+      this.handleJSONResponse(xhr, cb);
     };
     var fd = new FormData();
     fd.append("file", file);
