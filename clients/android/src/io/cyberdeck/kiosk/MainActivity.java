@@ -7,6 +7,9 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslCertificate;
 import android.net.http.SslError;
@@ -18,17 +21,23 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -47,11 +56,9 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -110,18 +117,29 @@ public class MainActivity extends Activity {
         }
     };
 
-    private String pinnedScheme = "";
-    private String pinnedHost = "";
-    private int pinnedPort = -1;
-    private String pinnedCertFp = "";
-    private long lastCornerTapMs = 0L;
+    private volatile String pinnedScheme = "";
+    private volatile String pinnedHost = "";
+    private volatile int pinnedPort = -1;
+    private volatile String pinnedCertFp = "";
+    private volatile String lastKnownWebUrl = "";
     private boolean volDownHeld = false;
+
+    private Vibrator vibrator;
+    private boolean hasVibrator = false;
+    private final KioskGesture.HapticThrottle hapticThrottle = new KioskGesture.HapticThrottle();
+    private KioskGesture.CornerDoubleTapDetector cornerDetector;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
+        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        hasVibrator = vibrator != null && vibrator.hasVibrator();
+        cornerDetector = new KioskGesture.CornerDoubleTapDetector(
+                dpToPx(64),
+                dpToPx(24),
+                KioskGesture.CornerDoubleTapDetector.DEFAULT_WINDOW_MS);
 
         buildUI();
         applyImmersive(true);
@@ -135,6 +153,19 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int dpToPx(int dp) {
+        return (int) Math.ceil(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable makeSurfaceDrawable(int bgColor, int borderColor) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bgColor);
+        d.setStroke(Math.max(1, dpToPx(1)), borderColor);
+        d.setCornerRadius(0f);
+        return d;
+    }
+
     private void buildUI() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -146,27 +177,37 @@ public class MainActivity extends Activity {
 
         setupContainer = new LinearLayout(this);
         setupContainer.setOrientation(LinearLayout.VERTICAL);
-        setupContainer.setPadding(32, 32, 32, 32);
+        int pad = dpToPx(16);
+        setupContainer.setPadding(pad, pad, pad, pad);
         setupContainer.setBackgroundColor(0xFF0A0A0A);
 
         TextView title = new TextView(this);
         title.setText("CYBERDECK // KIOSK");
         title.setTextColor(0xFFF4F4F4);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         title.setTextSize(20f);
         setupContainer.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("LAN, Tailscale, or USB Wired (127.0.0.1:9443)");
         sub.setTextColor(0xFF8E8E8E);
-        sub.setPadding(0, 8, 0, 20);
+        sub.setTypeface(Typeface.MONOSPACE);
+        sub.setPadding(0, dpToPx(4), 0, dpToPx(12));
         setupContainer.addView(sub);
+
+        int minTouchPx = dpToPx(48);
+        int inputPadH = dpToPx(12);
+        int inputPadV = dpToPx(10);
 
         hostInput = new EditText(this);
         hostInput.setHint("http://127.0.0.1:9443 or https://192.168.1.10:9443");
         hostInput.setTextColor(0xFFF4F4F4);
         hostInput.setHintTextColor(0xFF666666);
-        hostInput.setBackgroundColor(0xFF141414);
-        hostInput.setPadding(20, 24, 20, 24);
+        hostInput.setTypeface(Typeface.MONOSPACE);
+        hostInput.setBackground(makeSurfaceDrawable(0xFF141414, 0xFF2A2A2A));
+        hostInput.setMinHeight(minTouchPx);
+        hostInput.setMinimumHeight(minTouchPx);
+        hostInput.setPadding(inputPadH, inputPadV, inputPadH, inputPadV);
         hostInput.setSingleLine(true);
         String initialHost = prefs.getString(KEY_HOST, "http://127.0.0.1:9443");
         hostInput.setText(initialHost);
@@ -200,13 +241,16 @@ public class MainActivity extends Activity {
         fpInput.setHint("Optional TOFU TLS SHA-256 cert fingerprint (64 hex)");
         fpInput.setTextColor(0xFFF4F4F4);
         fpInput.setHintTextColor(0xFF666666);
-        fpInput.setBackgroundColor(0xFF141414);
-        fpInput.setPadding(20, 24, 20, 24);
+        fpInput.setTypeface(Typeface.MONOSPACE);
+        fpInput.setBackground(makeSurfaceDrawable(0xFF141414, 0xFF2A2A2A));
+        fpInput.setMinHeight(minTouchPx);
+        fpInput.setMinimumHeight(minTouchPx);
+        fpInput.setPadding(inputPadH, inputPadV, inputPadH, inputPadV);
         fpInput.setSingleLine(true);
         LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        fpLp.topMargin = 12;
+        fpLp.topMargin = dpToPx(8);
         fpInput.setLayoutParams(fpLp);
         fpInput.setText(prefs.getString(KEY_PINNED_FP, ""));
         setupContainer.addView(fpInput);
@@ -215,6 +259,7 @@ public class MainActivity extends Activity {
         connectBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 String target = hostInput.getText().toString().trim();
                 String fp = fpInput.getText().toString().trim().toLowerCase(Locale.US);
                 prefs.edit().putString(KEY_PINNED_FP, fp).apply();
@@ -232,7 +277,6 @@ public class MainActivity extends Activity {
                     discoveryLog.setText(warn);
                     return;
                 }
-                saveProfile(target);
                 openHost(target);
             }
         });
@@ -242,9 +286,9 @@ public class MainActivity extends Activity {
         usbBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 String usbUrl = "http://127.0.0.1:9443";
                 hostInput.setText(usbUrl);
-                saveProfile(usbUrl);
                 openHost(usbUrl);
             }
         });
@@ -254,6 +298,7 @@ public class MainActivity extends Activity {
         scanBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 startBoundedDiscovery();
             }
         });
@@ -262,7 +307,8 @@ public class MainActivity extends Activity {
         TextView discoveredHeader = new TextView(this);
         discoveredHeader.setText("DISCOVERED HOSTS");
         discoveredHeader.setTextColor(0xFF8E8E8E);
-        discoveredHeader.setPadding(0, 24, 0, 4);
+        discoveredHeader.setTypeface(Typeface.MONOSPACE);
+        discoveredHeader.setPadding(0, dpToPx(14), 0, dpToPx(4));
         setupContainer.addView(discoveredHeader);
 
         discoveredHostsContainer = new LinearLayout(this);
@@ -273,7 +319,8 @@ public class MainActivity extends Activity {
         TextView profilesHeader = new TextView(this);
         profilesHeader.setText("SAVED PROFILES");
         profilesHeader.setTextColor(0xFF8E8E8E);
-        profilesHeader.setPadding(0, 24, 0, 4);
+        profilesHeader.setTypeface(Typeface.MONOSPACE);
+        profilesHeader.setPadding(0, dpToPx(14), 0, dpToPx(4));
         setupContainer.addView(profilesHeader);
 
         savedProfilesContainer = new LinearLayout(this);
@@ -283,7 +330,8 @@ public class MainActivity extends Activity {
 
         discoveryLog = new TextView(this);
         discoveryLog.setTextColor(0xFFAAAAAA);
-        discoveryLog.setPadding(0, 20, 0, 16);
+        discoveryLog.setTypeface(Typeface.MONOSPACE);
+        discoveryLog.setPadding(0, dpToPx(12), 0, dpToPx(10));
         String initialWarn = getCleartextWarningIfBlocked(initialHost);
         discoveryLog.setText(initialWarn != null ? initialWarn : "Ready.");
         setupContainer.addView(discoveryLog);
@@ -317,16 +365,33 @@ public class MainActivity extends Activity {
         }
         webView.addJavascriptInterface(new CyberdeckNativeBridge(), "CyberdeckNative");
         webView.setWebViewClient(new WebViewClient() {
+            @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (isPinnedOrigin(url)) {
-                    return false;
+                return !isPinnedOrigin(url);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (Build.VERSION.SDK_INT >= 21 && request != null && request.getUrl() != null) {
+                    return !isPinnedOrigin(request.getUrl().toString());
                 }
                 return true;
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                lastKnownWebUrl = url != null ? url : "";
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                lastKnownWebUrl = url != null ? url : "";
+            }
+
+            @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                lastKnownWebUrl = "";
                 // Strictly refuse blanket SSL bypass: only proceed when the failing URL matches
                 // the paired host origin AND the peer leaf certificate SHA-256 matches pinnedCertFp
                 // in constant time.
@@ -339,24 +404,52 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         showSetup();
-                        discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
+                        if (discoveryLog != null) {
+                            discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
+                        }
                     }
                 });
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                lastKnownWebUrl = "";
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (Build.VERSION.SDK_INT >= 23 && request != null && request.isForMainFrame()) {
+                    lastKnownWebUrl = "";
+                }
             }
         });
         webView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
-                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-                    // Escape hatch: double-tap top-left 64x64 corner to reopen setup.
-                    if (ev.getX() < 64f && ev.getY() < 64f) {
-                        long now = System.currentTimeMillis();
-                        if (now - lastCornerTapMs < 450L) {
+                if (cornerDetector == null) {
+                    return false;
+                }
+                long now = SystemClock.elapsedRealtime();
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        cornerDetector.onDown(ev.getX(), ev.getY(), now);
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        cornerDetector.onMove(ev.getX(), ev.getY());
+                        break;
+                    case MotionEvent.ACTION_UP:
+                        if (cornerDetector.onUp(ev.getX(), ev.getY(), now)) {
                             showSetup();
                             return true;
                         }
-                        lastCornerTapMs = now;
-                    }
+                        break;
+                    case MotionEvent.ACTION_CANCEL:
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        cornerDetector.onCancel();
+                        break;
+                    default:
+                        break;
                 }
                 return false;
             }
@@ -373,25 +466,38 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(0xFFF4F4F4);
-        b.setBackgroundColor(bgColor);
-        int dp48 = (int) Math.ceil(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 48f, getResources().getDisplayMetrics()));
-        int minPx = Math.max(120, dp48);
+        b.setTypeface(Typeface.MONOSPACE);
+        int borderColor = (bgColor == 0xFFD71921) ? 0xFFD71921 : 0xFF2A2A2A;
+        b.setBackground(makeSurfaceDrawable(bgColor, borderColor));
+        int minPx = dpToPx(48);
         b.setMinHeight(minPx);
         b.setMinimumHeight(minPx);
-        b.setPadding(24, 18, 24, 18);
+        int hPad = dpToPx(14);
+        int vPad = dpToPx(10);
+        b.setPadding(hPad, vPad, hPad, vPad);
         b.setAllCaps(false);
+        b.setHapticFeedbackEnabled(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = 14;
+        lp.topMargin = dpToPx(8);
         b.setLayoutParams(lp);
         return b;
     }
 
     private void showSetup() {
-        setupScroll.setVisibility(View.VISIBLE);
-        webView.setVisibility(View.GONE);
+        lastKnownWebUrl = "";
+        if (cornerDetector != null) {
+            cornerDetector.reset();
+        }
+        if (webView != null) {
+            webView.stopLoading();
+            webView.onPause();
+            webView.setVisibility(View.GONE);
+        }
+        if (setupScroll != null) {
+            setupScroll.setVisibility(View.VISIBLE);
+        }
         renderSavedProfiles();
         String cur = hostInput != null ? hostInput.getText().toString().trim() : "";
         String warn = getCleartextWarningIfBlocked(cur);
@@ -404,30 +510,8 @@ public class MainActivity extends Activity {
         return OriginPin.effectivePort(scheme, port);
     }
 
-    private static boolean isAllowedCleartextHost(String host) {
-        return OriginPin.isAllowedCleartextHost(host);
-    }
-
     private String getCleartextWarningIfBlocked(String rawUrl) {
-        if (Build.VERSION.SDK_INT < 28 || rawUrl == null) {
-            return null;
-        }
-        String trimmed = rawUrl.trim();
-        if (trimmed.isEmpty()) {
-            return null;
-        }
-        String lower = trimmed.toLowerCase(Locale.US);
-        if (!lower.startsWith("http://")) {
-            return null;
-        }
-        Uri uri = Uri.parse(trimmed);
-        String host = uri != null && uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
-        if (host.isEmpty() || isAllowedCleartextHost(host)) {
-            return null;
-        }
-        return "WARNING (Android 9+ / API 28+): Cleartext http:// to non-loopback host '"
-                + host
-                + "' is blocked by network_security_config.xml. Use https:// with a TOFU SHA-256 pin or http://127.0.0.1:9443 via adb reverse.";
+        return OriginPin.cleartextWarningIfBlocked(Build.VERSION.SDK_INT, rawUrl);
     }
 
     private void openHost(String rawUrl) {
@@ -446,19 +530,27 @@ public class MainActivity extends Activity {
             discoveryLog.setText(cleartextWarn);
             return;
         }
+
+        lastKnownWebUrl = "";
+        if (webView != null) {
+            webView.stopLoading();
+        }
         pinnedScheme = scheme;
         pinnedHost = host;
         pinnedPort = effectivePort(scheme, uri.getPort());
         prefs.edit().putString(KEY_HOST, normalized).apply();
+        saveProfile(normalized);
 
         setupScroll.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
+        webView.onResume();
+        webView.resumeTimers();
         webView.loadUrl(normalized);
         applyImmersive(true);
     }
 
     private boolean isPinnedOrigin(String url) {
-        if (url == null) {
+        if (url == null || url.isEmpty()) {
             return false;
         }
         Uri uri = Uri.parse(url);
@@ -502,42 +594,18 @@ public class MainActivity extends Activity {
     }
 
     private List<String> loadSavedProfiles() {
-        String raw = prefs.getString(KEY_PROFILES, "");
-        List<String> list = new ArrayList<String>();
-        Set<String> seen = new LinkedHashSet<String>();
-        if (raw == null || raw.isEmpty()) {
-            return list;
-        }
-        String[] lines = raw.split("\n");
-        for (int i = 0; i < lines.length; i++) {
-            String line = lines[i].trim();
-            if (!line.isEmpty() && seen.add(line)) {
-                list.add(line);
-            }
-        }
-        return list;
+        return ProfileList.parse(prefs.getString(KEY_PROFILES, ""));
     }
 
     private void saveProfile(String target) {
-        if (target == null) {
-            return;
-        }
-        String clean = target.trim();
-        if (clean.isEmpty()) {
-            return;
-        }
-        List<String> profiles = loadSavedProfiles();
-        if (!profiles.contains(clean)) {
-            profiles.add(clean);
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < profiles.size(); i++) {
-                if (i > 0) {
-                    sb.append('\n');
-                }
-                sb.append(profiles.get(i));
-            }
-            prefs.edit().putString(KEY_PROFILES, sb.toString()).apply();
-        }
+        List<String> updated = ProfileList.add(loadSavedProfiles(), target);
+        prefs.edit().putString(KEY_PROFILES, ProfileList.serialize(updated)).apply();
+        renderSavedProfiles();
+    }
+
+    private void removeProfile(String target) {
+        List<String> updated = ProfileList.remove(loadSavedProfiles(), target);
+        prefs.edit().putString(KEY_PROFILES, ProfileList.serialize(updated)).apply();
         renderSavedProfiles();
     }
 
@@ -551,7 +619,8 @@ public class MainActivity extends Activity {
             TextView empty = new TextView(this);
             empty.setText("(none)");
             empty.setTextColor(0xFF666666);
-            empty.setPadding(0, 8, 0, 8);
+            empty.setTypeface(Typeface.MONOSPACE);
+            empty.setPadding(0, dpToPx(4), 0, dpToPx(4));
             savedProfilesContainer.addView(empty);
             return;
         }
@@ -561,6 +630,7 @@ public class MainActivity extends Activity {
             btn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     hostInput.setText(profileUrl);
                     String warn = getCleartextWarningIfBlocked(profileUrl);
                     if (warn != null) {
@@ -568,6 +638,17 @@ public class MainActivity extends Activity {
                         return;
                     }
                     openHost(profileUrl);
+                }
+            });
+            btn.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    removeProfile(profileUrl);
+                    if (discoveryLog != null) {
+                        discoveryLog.setText("Removed profile: " + profileUrl);
+                    }
+                    return true;
                 }
             });
             savedProfilesContainer.addView(btn);
@@ -600,7 +681,8 @@ public class MainActivity extends Activity {
             TextView empty = new TextView(this);
             empty.setText(scanning ? "(scanning...)" : "(none discovered yet)");
             empty.setTextColor(0xFF666666);
-            empty.setPadding(0, 8, 0, 8);
+            empty.setTypeface(Typeface.MONOSPACE);
+            empty.setPadding(0, dpToPx(4), 0, dpToPx(4));
             discoveredHostsContainer.addView(empty);
             return;
         }
@@ -609,6 +691,7 @@ public class MainActivity extends Activity {
             btn.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     selectDiscoveredHost(item);
                 }
             });
@@ -920,11 +1003,18 @@ public class MainActivity extends Activity {
 
     private void acquireMulticastLock() {
         try {
+            if (multicastLock != null && multicastLock.isHeld()) {
+                return;
+            }
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
-                multicastLock = wm.createMulticastLock("cyberdeck_mdns");
-                multicastLock.setReferenceCounted(false);
-                multicastLock.acquire();
+                if (multicastLock == null) {
+                    multicastLock = wm.createMulticastLock("cyberdeck_mdns");
+                    multicastLock.setReferenceCounted(false);
+                }
+                if (!multicastLock.isHeld()) {
+                    multicastLock.acquire();
+                }
             }
         } catch (Throwable ignored) {}
     }
@@ -993,15 +1083,66 @@ public class MainActivity extends Activity {
         return super.onKeyUp(keyCode, event);
     }
 
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersive(true);
+        } else {
+            volDownHeld = false;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null) {
+            webView.onResume();
+            webView.resumeTimers();
+        }
+    }
+
     @Override
     protected void onPause() {
-        super.onPause();
         stopDiscovery();
+        volDownHeld = false;
+        if (cornerDetector != null) {
+            cornerDetector.reset();
+        }
+        if (webView != null) {
+            webView.onPause();
+            webView.pauseTimers();
+        }
+        super.onPause();
     }
 
     @Override
     protected void onDestroy() {
         stopDiscovery();
+        uiHandler.removeCallbacksAndMessages(null);
+        lastKnownWebUrl = "";
+        if (webView != null) {
+            ViewParent parent = webView.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(webView);
+            }
+            webView.stopLoading();
+            webView.removeJavascriptInterface("CyberdeckNative");
+            webView.loadUrl("about:blank");
+            webView.clearHistory();
+            webView.destroy();
+            webView = null;
+        }
         super.onDestroy();
     }
 
@@ -1010,37 +1151,7 @@ public class MainActivity extends Activity {
      */
     private final class CyberdeckNativeBridge {
         private boolean checkOrigin() {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                return isPinnedOrigin(webView != null ? webView.getUrl() : null);
-            }
-            final String[] urlBox = new String[1];
-            final boolean[] done = new boolean[1];
-            final Object lock = new Object();
-            uiHandler.post(new Runnable() {
-                @Override
-                public void run() {
-                    synchronized (lock) {
-                        urlBox[0] = webView != null ? webView.getUrl() : null;
-                        done[0] = true;
-                        lock.notifyAll();
-                    }
-                }
-            });
-            synchronized (lock) {
-                long deadline = System.currentTimeMillis() + 250L;
-                while (!done[0]) {
-                    long rem = deadline - System.currentTimeMillis();
-                    if (rem <= 0L) {
-                        break;
-                    }
-                    try {
-                        lock.wait(rem);
-                    } catch (InterruptedException ignored) {
-                        break;
-                    }
-                }
-            }
-            return isPinnedOrigin(urlBox[0]);
+            return isPinnedOrigin(lastKnownWebUrl);
         }
 
         @JavascriptInterface
@@ -1137,17 +1248,18 @@ public class MainActivity extends Activity {
             return true;
         }
 
+        @SuppressWarnings("deprecation")
         @JavascriptInterface
         public boolean vibrate(int ms) {
             if (!checkOrigin()) return false;
-            int dur = Math.max(10, Math.min(500, ms));
+            if (!hasVibrator || vibrator == null) return false;
+            int dur = hapticThrottle.tryAcquire(SystemClock.elapsedRealtime(), ms);
+            if (dur < 0) return false;
             try {
-                Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-                if (v == null) return false;
                 if (Build.VERSION.SDK_INT >= 26) {
-                    v.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE));
+                    vibrator.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE));
                 } else {
-                    v.vibrate(dur);
+                    vibrator.vibrate(dur);
                 }
                 return true;
             } catch (Throwable t) {
