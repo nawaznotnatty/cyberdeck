@@ -128,13 +128,19 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-html[data-theme="eink"] * {
+html[data-theme="eink"] *,
+html[data-theme="eink"]::view-transition-group(*),
+html[data-theme="eink"]::view-transition-old(*),
+html[data-theme="eink"]::view-transition-new(*) {
   transition: none !important;
   animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
     transition: none !important;
     animation: none !important;
   }
@@ -562,6 +568,7 @@ html[data-theme="field"] .fader-row input[type="range"]::-moz-range-thumb { bord
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+  contain: layout style;
 }
 .tile.sticky { border-color: var(--border); }
 .tile.alert { border-color: var(--accent); border-width: 1.5px; }
@@ -593,6 +600,7 @@ html[data-theme="eink"] .tile { border-width: 1.5px; }
   text-align: center;
   line-height: 1.25;
   cursor: pointer;
+  contain: layout style;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .tile-qs:hover { background: var(--surface-2); border-color: var(--border-strong); }
@@ -1370,3 +1378,109 @@ body.aod-open { overflow: hidden; }
   min-width: 110px;
 }
 .editor-target-inp { min-width: 140px; }
+
+/* Progressive View Transitions — Crisp Industrial Monochrome Timing (Zero blur/glow/bounce) */
+@keyframes vt-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes vt-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes vt-panel-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes vt-panel-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(8px); }
+}
+@keyframes vt-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes vt-menu-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-4px); }
+}
+@keyframes vt-banner-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes vt-banner-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-6px); }
+}
+
+html[data-vt="page-switch"]::view-transition-old(root),
+html[data-vt="page-switch"]::view-transition-new(root),
+html[data-vt="editor-toggle"]::view-transition-old(root),
+html[data-vt="editor-toggle"]::view-transition-new(root),
+html[data-vt="theme-menu"]::view-transition-old(root),
+html[data-vt="theme-menu"]::view-transition-new(root),
+html[data-vt="aod-toggle"]::view-transition-old(root),
+html[data-vt="aod-toggle"]::view-transition-new(root),
+html[data-vt="approval-toggle"]::view-transition-old(root),
+html[data-vt="approval-toggle"]::view-transition-new(root) {
+  animation: none;
+}
+
+html[data-vt="page-switch"] .topbar { view-transition-name: topbar; }
+html[data-vt="page-switch"] #deck-grid { view-transition-name: deck-grid; }
+html[data-vt="page-switch"]::view-transition-old(topbar),
+html[data-vt="page-switch"]::view-transition-new(topbar) {
+  animation: none;
+}
+html[data-vt="page-switch"]::view-transition-old(deck-grid) {
+  animation: vt-fade-out 120ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="page-switch"]::view-transition-new(deck-grid) {
+  animation: vt-fade-in 120ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html[data-vt="editor-toggle"] #editor-panel { view-transition-name: editor-panel; }
+html[data-vt="editor-toggle"]::view-transition-old(editor-panel) {
+  animation: vt-panel-out 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="editor-toggle"]::view-transition-new(editor-panel) {
+  animation: vt-panel-in 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html[data-vt="theme-menu"] #theme-menu { view-transition-name: theme-menu; }
+html[data-vt="theme-menu"]::view-transition-old(theme-menu) {
+  animation: vt-menu-out 110ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="theme-menu"]::view-transition-new(theme-menu) {
+  animation: vt-menu-in 110ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html[data-vt="theme-switch"]::view-transition-old(root) {
+  animation: vt-fade-out 120ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="theme-switch"]::view-transition-new(root) {
+  animation: vt-fade-in 120ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html[data-vt="aod-toggle"] #oled-screen { view-transition-name: oled-screen; }
+html[data-vt="aod-toggle"]::view-transition-old(oled-screen) {
+  animation: vt-fade-out 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="aod-toggle"]::view-transition-new(oled-screen) {
+  animation: vt-fade-in 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html[data-vt="approval-toggle"] #approval-banner { view-transition-name: approval-banner; }
+html[data-vt="approval-toggle"]::view-transition-old(approval-banner) {
+  animation: vt-banner-out 120ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="approval-toggle"]::view-transition-new(approval-banner) {
+  animation: vt-banner-in 120ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+html[data-vt="shell-switch"]::view-transition-old(root) {
+  animation: vt-fade-out 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+html[data-vt="shell-switch"]::view-transition-new(root) {
+  animation: vt-fade-in 140ms cubic-bezier(0.2, 0, 0, 1) both;
+}

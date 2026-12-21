@@ -1,7 +1,11 @@
 /**
- * Focused UI state helpers: Nothing OS status toast, empty/error states, and focus restoration.
+ * Focused UI state helpers: DOM lookup, Nothing OS status toast, and empty/error states.
  */
 let toastTimer: number | null = null;
+
+export function el<T extends HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
 
 export function showToast(message: string, kind: "info" | "error" | "ok" = "info"): void {
   const host = document.getElementById("hud-toast");

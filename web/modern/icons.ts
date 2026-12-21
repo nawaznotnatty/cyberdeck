@@ -82,6 +82,14 @@ export function createDotWordmark(text: string, dotRadius = 1.4, pitch = 3.6): S
   return svg;
 }
 
+export function setBtnContent(btn: HTMLElement, iconName: string, label: string): void {
+  btn.innerHTML = "";
+  btn.appendChild(createIcon(iconName, 16));
+  const txt = document.createElement("span");
+  txt.textContent = label;
+  btn.appendChild(txt);
+}
+
 /**
  * Circular N-Dot C-arc brand glyph matching assets/brand/cyberdeck-mark.svg.
  */
