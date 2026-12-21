@@ -16,18 +16,56 @@ var THEME_KEY = "cyberdeck_theme";
 var themeList = ["dark", "light", "braun", "field", "eink"];
 var themeIdx = 0;
 var cpuPts: number[] = [];
+var cpuPtsVersion = 0;
 var lastTelemetry: any = { cpuPercent: 0, memPercent: 0, diskPercent: 0, gpuPercent: 0 };
 var lastAgentProgress = 0;
 var lastAgentState = "idle";
 var armToken = "";
 var approvalQueue: any[] = [];
+var approvalRows: Array<{ id: string; badge: any; item: any }> = [];
+var procRowCache: Array<{ name: any; val: any }> = [];
+var elCache: Record<string, any> = {};
 var notifyTimer: any = null;
 var streaming = false;
 var mirrorFlipH = false;
 var muted = false;
 
+var lastClockKey = "";
+var lastDateStr = "";
+var lastCpuValKey = "";
+var lastSparkKey = "";
+var lastMemKey = "";
+var lastDskKey = "";
+var lastGpuKey = "";
+var lastAgentBarKey = "";
+var lastAgentStepsKey = "";
+var lastSensorsText = "";
+var lastProcsKey = "";
+
 function byId(id: string): any {
-  return document.getElementById(id);
+  var el = elCache[id];
+  if (!el) {
+    el = document.getElementById(id);
+    if (el) elCache[id] = el;
+  }
+  return el;
+}
+
+function isDocHidden(): boolean {
+  return Boolean((document as any).hidden || (document as any).webkitHidden);
+}
+
+function invalidateRenderCaches(): void {
+  lastClockKey = "";
+  lastDateStr = "";
+  lastCpuValKey = "";
+  lastSparkKey = "";
+  lastMemKey = "";
+  lastDskKey = "";
+  lastGpuKey = "";
+  lastAgentBarKey = "";
+  lastSensorsText = "";
+  lastProcsKey = "";
 }
 
 function vibrateTap(): void {
@@ -71,6 +109,24 @@ function fmtRate(bps: number): string {
   return formatBytesPerSec(bps, true);
 }
 
+function formatApprovalBadge(apr: any, nowMs: number): string {
+  var expMs = apr && apr.expiresAt ? Date.parse(apr.expiresAt) : 0;
+  var rem = expMs && !isNaN(expMs) ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0;
+  return rem > 0 ? "APPROVAL " + rem + "S" : "APPROVAL";
+}
+
+function updateApprovalCountdowns(): void {
+  if (!approvalQueue.length || !approvalRows.length) return;
+  var nowMs = new Date().getTime();
+  for (var i = 0; i < approvalRows.length; i++) {
+    var entry = approvalRows[i];
+    var nextText = formatApprovalBadge(entry.item, nowMs);
+    if (entry.badge.textContent !== nextText) {
+      entry.badge.textContent = nextText;
+    }
+  }
+}
+
 function upsertApproval(item: any): void {
   if (!item || !item.id) return;
   for (var i = 0; i < approvalQueue.length; i++) {
@@ -86,17 +142,63 @@ function upsertApproval(item: any): void {
 
 function removeApproval(id: string): void {
   var next: any[] = [];
+  var removed = false;
   for (var i = 0; i < approvalQueue.length; i++) {
-    if (approvalQueue[i].id !== id) next.push(approvalQueue[i]);
+    if (approvalQueue[i].id !== id) {
+      next.push(approvalQueue[i]);
+    } else {
+      removed = true;
+    }
   }
+  if (!removed) return;
   approvalQueue = next;
   renderApprovals();
+}
+
+function buildApprovalRow(apr: any, nowMs: number): HTMLElement {
+  var row = document.createElement("div");
+  row.className = "l-apr-item";
+  var badge = document.createElement("span");
+  badge.className = "l-badge";
+  badge.textContent = formatApprovalBadge(apr, nowMs);
+  row.appendChild(badge);
+  var txt = document.createElement("span");
+  txt.textContent = String(apr.title || "Approval") + " ";
+  row.appendChild(txt);
+  var reasonInp = document.createElement("input");
+  reasonInp.type = "text";
+  reasonInp.className = "l-apr-reason";
+  reasonInp.placeholder = "reason (optional)";
+  row.appendChild(reasonInp);
+  var yesBtn = document.createElement("button");
+  yesBtn.type = "button";
+  yesBtn.className = "l-btn l-btn-accent";
+  yesBtn.textContent = "APPROVE";
+  yesBtn.onclick = function () {
+    vibrateTap();
+    client.sendCommand("approval.respond", apr.id, { approved: true, reason: reasonInp.value || "" });
+    removeApproval(apr.id);
+  };
+  var noBtn = document.createElement("button");
+  noBtn.type = "button";
+  noBtn.className = "l-btn";
+  noBtn.textContent = "DENY";
+  noBtn.onclick = function () {
+    vibrateTap();
+    client.sendCommand("approval.respond", apr.id, { approved: false, reason: reasonInp.value || "" });
+    removeApproval(apr.id);
+  };
+  row.appendChild(yesBtn);
+  row.appendChild(noBtn);
+  approvalRows.push({ id: String(apr.id), badge: badge, item: apr });
+  return row;
 }
 
 function renderApprovals(): void {
   var wrap = byId("l-approval");
   var listEl = byId("l-approval-list");
   if (!wrap || !listEl) return;
+  approvalRows = [];
   listEl.innerHTML = "";
   if (!approvalQueue.length) {
     wrap.className = "l-banner hidden";
@@ -104,47 +206,11 @@ function renderApprovals(): void {
   }
   wrap.className = "l-banner";
   var nowMs = new Date().getTime();
+  var frag = document.createDocumentFragment();
   for (var i = 0; i < approvalQueue.length; i++) {
-    (function (apr: any) {
-      var row = document.createElement("div");
-      row.className = "l-apr-item";
-      var badge = document.createElement("span");
-      badge.className = "l-badge";
-      var expMs = apr.expiresAt ? Date.parse(apr.expiresAt) : 0;
-      var rem = expMs ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0;
-      badge.textContent = rem > 0 ? "APPROVAL " + rem + "S" : "APPROVAL";
-      row.appendChild(badge);
-      var txt = document.createElement("span");
-      txt.textContent = String(apr.title || "Approval") + " ";
-      row.appendChild(txt);
-      var reasonInp = document.createElement("input");
-      reasonInp.type = "text";
-      reasonInp.className = "l-apr-reason";
-      reasonInp.placeholder = "reason (optional)";
-      row.appendChild(reasonInp);
-      var yesBtn = document.createElement("button");
-      yesBtn.type = "button";
-      yesBtn.className = "l-btn l-btn-accent";
-      yesBtn.textContent = "APPROVE";
-      yesBtn.onclick = function () {
-        vibrateTap();
-        client.sendCommand("approval.respond", apr.id, { approved: true, reason: reasonInp.value || "" });
-        removeApproval(apr.id);
-      };
-      var noBtn = document.createElement("button");
-      noBtn.type = "button";
-      noBtn.className = "l-btn";
-      noBtn.textContent = "DENY";
-      noBtn.onclick = function () {
-        vibrateTap();
-        client.sendCommand("approval.respond", apr.id, { approved: false, reason: reasonInp.value || "" });
-        removeApproval(apr.id);
-      };
-      row.appendChild(yesBtn);
-      row.appendChild(noBtn);
-      listEl.appendChild(row);
-    })(approvalQueue[i]);
+    frag.appendChild(buildApprovalRow(approvalQueue[i], nowMs));
   }
+  listEl.appendChild(frag);
 }
 
 var client = new CyberdeckClient({
@@ -196,7 +262,20 @@ function showPair(): void {
 function showApp(): void {
   byId("l-pair").className = "l-pair hidden";
   byId("l-app").className = "";
+  invalidateRenderCaches();
   drawBrands();
+  updateClock();
+  renderRingsAndSpark();
+}
+
+function drawAgentBarIfNeeded(theme: string, p: any): void {
+  if (isDocHidden()) return;
+  var isHot = lastAgentState === "blocked" || lastAgentState === "error";
+  var barKey = theme + "|" + lastAgentProgress + "|" + (isHot ? "1" : "0");
+  if (barKey !== lastAgentBarKey) {
+    lastAgentBarKey = barKey;
+    drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
+  }
 }
 
 function updateAgent(at: any): void {
@@ -217,54 +296,101 @@ function updateAgent(at: any): void {
   byId("l-agent-tokens").textContent = tokParts.join(" | ");
   var stepsEl = byId("l-agent-steps");
   if (stepsEl) {
-    stepsEl.innerHTML = "";
     var steps = at.steps || [];
+    var stepTexts: string[] = [];
     for (var i = 0; i < steps.length; i++) {
-      var sr = document.createElement("div");
-      sr.className = "l-step-row";
-      sr.textContent = "[" + String(steps[i].status || "done").toUpperCase() + "] " + String(steps[i].label || "");
-      stepsEl.appendChild(sr);
+      stepTexts.push("[" + String(steps[i].status || "done").toUpperCase() + "] " + String(steps[i].label || ""));
+    }
+    var stepsKey = stepTexts.join("\n");
+    if (stepsKey !== lastAgentStepsKey) {
+      lastAgentStepsKey = stepsKey;
+      stepsEl.innerHTML = "";
+      if (stepTexts.length) {
+        var sFrag = document.createDocumentFragment();
+        for (var j = 0; j < stepTexts.length; j++) {
+          var sr = document.createElement("div");
+          sr.className = "l-step-row";
+          sr.textContent = stepTexts[j];
+          sFrag.appendChild(sr);
+        }
+        stepsEl.appendChild(sFrag);
+      }
     }
   }
   byId("l-agent-dot").className = isActive ? "l-dot" : "l-dot l-dot-off";
-  var p = palette();
-  drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
+  drawAgentBarIfNeeded(themeList[themeIdx], palette());
 }
 
-function renderSensorsAndProcs(): void {
+function renderSensorsAndProcs(theme: string): void {
   var t = lastTelemetry;
   var sens = byId("l-sensors");
   if (sens) {
-    sens.textContent =
+    var sensText =
       "CPU " + Math.round(Number(t.cpuTempC) || 0) + "C | GPU " + Math.round(Number(t.gpuTempC) || 0) +
       "C | FAN " + (Number(t.fanRpm) || 0) + " RPM | RX " + fmtRate(t.netRxBps) + " | TX " + fmtRate(t.netTxBps);
+    if (sensText !== lastSensorsText) {
+      lastSensorsText = sensText;
+      sens.textContent = sensText;
+    }
   }
   var procsEl = byId("l-procs");
   if (procsEl) {
-    procsEl.innerHTML = "";
     var list = t.topProcs || [];
-    if (!list.length) {
-      procsEl.textContent = "No process samples.";
-      return;
-    }
     var maxN = list.length < 5 ? list.length : 5;
+    var procNames: string[] = [];
+    var procVals: string[] = [];
+    var procParts: string[] = [];
     for (var i = 0; i < maxN; i++) {
-      var row = document.createElement("div");
-      row.className = "l-proc-row";
-      var nm = document.createElement("span");
-      nm.className = "l-proc-name";
-      nm.textContent = String(list[i].name || list[i].pid || "proc");
-      var val = document.createElement("span");
-      val.className = "l-proc-val";
-      val.textContent = (Number(list[i].cpuPct) || 0).toFixed(1) + "% / " + Math.round(Number(list[i].memMb) || 0) + "MB";
-      row.appendChild(nm);
-      row.appendChild(val);
-      procsEl.appendChild(row);
+      var pname = String(list[i].name || list[i].pid || "proc");
+      var pval = (Number(list[i].cpuPct) || 0).toFixed(1) + "% / " + Math.round(Number(list[i].memMb) || 0) + "MB";
+      procNames.push(pname);
+      procVals.push(pval);
+      procParts.push(pname + "=" + pval);
+    }
+    var procsKey = theme + "|" + (maxN === 0 ? "empty" : procParts.join(";"));
+    if (procsKey !== lastProcsKey) {
+      lastProcsKey = procsKey;
+      if (!maxN) {
+        procRowCache = [];
+        if (procsEl.textContent !== "No process samples.") {
+          procsEl.textContent = "No process samples.";
+        }
+      } else if (procRowCache.length === maxN) {
+        for (var j = 0; j < maxN; j++) {
+          if (procRowCache[j].name.textContent !== procNames[j]) {
+            procRowCache[j].name.textContent = procNames[j];
+          }
+          if (procRowCache[j].val.textContent !== procVals[j]) {
+            procRowCache[j].val.textContent = procVals[j];
+          }
+        }
+      } else {
+        procsEl.innerHTML = "";
+        procRowCache = [];
+        var frag = document.createDocumentFragment();
+        for (var k = 0; k < maxN; k++) {
+          var row = document.createElement("div");
+          row.className = "l-proc-row";
+          var nm = document.createElement("span");
+          nm.className = "l-proc-name";
+          nm.textContent = procNames[k];
+          var val = document.createElement("span");
+          val.className = "l-proc-val";
+          val.textContent = procVals[k];
+          row.appendChild(nm);
+          row.appendChild(val);
+          frag.appendChild(row);
+          procRowCache.push({ name: nm, val: val });
+        }
+        procsEl.appendChild(frag);
+      }
     }
   }
 }
 
 function renderRingsAndSpark(): void {
+  if (isDocHidden()) return;
+  var theme = themeList[themeIdx];
   var p = palette();
   var t = lastTelemetry;
   var cpu = Math.round(Number(t.cpuPercent) || 0);
@@ -272,33 +398,69 @@ function renderRingsAndSpark(): void {
   var dsk = Math.round(Number(t.diskPercent) || 0);
   var gpu = Math.round(Number(t.gpuPercent) || 0);
 
-  byId("l-cpu-val").textContent = cpu + "%";
-  drawSparkline(byId("l-cpu-spark"), cpuPts, p.fg, p.accent, 80, p.grid, p.shape);
+  var cpuValKey = String(cpu);
+  if (cpuValKey !== lastCpuValKey) {
+    lastCpuValKey = cpuValKey;
+    byId("l-cpu-val").textContent = cpuValKey + "%";
+  }
 
-  drawRadialGauge(byId("l-mem-ring"), mem, p.fg, p.dim, p.accent, 85, p.shape, "MEM");
-  drawRadialGauge(byId("l-disk-ring"), dsk, p.fg, p.dim, p.accent, 85, p.shape, "DSK");
-  drawRadialGauge(byId("l-gpu-ring"), gpu, p.fg, p.dim, p.accent, 85, p.shape, "GPU");
+  var sparkKey = theme + "|" + cpuPtsVersion;
+  if (sparkKey !== lastSparkKey) {
+    lastSparkKey = sparkKey;
+    drawSparkline(byId("l-cpu-spark"), cpuPts, p.fg, p.accent, 80, p.grid, p.shape);
+  }
 
-  var isHot = lastAgentState === "blocked" || lastAgentState === "error";
-  drawSegmentedBar(byId("l-agent-bar"), lastAgentProgress, p.fg, p.dim, p.accent, isHot, 20, p.shape);
-  renderSensorsAndProcs();
+  var memKey = theme + "|" + mem;
+  if (memKey !== lastMemKey) {
+    lastMemKey = memKey;
+    drawRadialGauge(byId("l-mem-ring"), mem, p.fg, p.dim, p.accent, 85, p.shape, "MEM");
+  }
+
+  var dskKey = theme + "|" + dsk;
+  if (dskKey !== lastDskKey) {
+    lastDskKey = dskKey;
+    drawRadialGauge(byId("l-disk-ring"), dsk, p.fg, p.dim, p.accent, 85, p.shape, "DSK");
+  }
+
+  var gpuKey = theme + "|" + gpu;
+  if (gpuKey !== lastGpuKey) {
+    lastGpuKey = gpuKey;
+    drawRadialGauge(byId("l-gpu-ring"), gpu, p.fg, p.dim, p.accent, 85, p.shape, "GPU");
+  }
+
+  drawAgentBarIfNeeded(theme, p);
+  renderSensorsAndProcs(theme);
 }
 
 function updateTelemetry(t: any): void {
   lastTelemetry = t;
   var cpu = Math.round(Number(t.cpuPercent) || 0);
   cpuPts = pushCappedPoint(cpuPts, cpu, MAX_CHART_POINTS);
+  cpuPtsVersion++;
   renderRingsAndSpark();
 }
 
 function updateClock(): void {
+  if (isDocHidden()) return;
   var now = new Date();
   var p = palette();
   var theme = themeList[themeIdx];
-  var colon = theme === "eink" ? p.fg : (now.getSeconds() % 2 === 0 ? p.accent : p.fg);
-  drawDotClock(byId("l-clock"), formatTime(now, false), p.fg, "transparent", { shape: p.shape, colonColor: colon });
-  byId("l-date").textContent = formatShortDate(now);
-  if (approvalQueue.length) renderApprovals();
+  var timeStr = formatTime(now, false);
+  var dateStr = formatShortDate(now);
+  var isEink = theme === "eink";
+  var clockKey = isEink
+    ? theme + "|" + timeStr + "|" + dateStr
+    : theme + "|" + timeStr + "|" + dateStr + "|" + (now.getSeconds() % 2);
+  if (clockKey !== lastClockKey) {
+    lastClockKey = clockKey;
+    var colon = isEink ? p.fg : (now.getSeconds() % 2 === 0 ? p.accent : p.fg);
+    drawDotClock(byId("l-clock"), timeStr, p.fg, "transparent", { shape: p.shape, colonColor: colon });
+  }
+  if (dateStr !== lastDateStr) {
+    lastDateStr = dateStr;
+    byId("l-date").textContent = dateStr;
+  }
+  if (approvalQueue.length) updateApprovalCountdowns();
 }
 
 function applyMirrorURL(): void {
@@ -331,6 +493,7 @@ function start(): void {
     document.documentElement.className = cls;
     document.body.className = cls;
     byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
+    invalidateRenderCaches();
     drawBrands();
     updateClock();
     renderRingsAndSpark();
@@ -466,6 +629,17 @@ function start(): void {
     });
   };
 
+  if (typeof document.addEventListener === "function") {
+    var onVis = function () {
+      if (isDocHidden()) return;
+      updateClock();
+      renderRingsAndSpark();
+    };
+    document.addEventListener("visibilitychange", onVis, false);
+    if (typeof (document as any).webkitHidden !== "undefined" && typeof document.hidden === "undefined") {
+      document.addEventListener("webkitvisibilitychange", onVis, false);
+    }
+  }
   drawBrands();
   window.setInterval(updateClock, 1000);
   updateClock();
@@ -483,10 +657,13 @@ function bootSession(): void {
     client.start();
     client.requestJSON("GET", "/api/v1/telemetry/history?limit=60", null, function (hErr, _hs, h) {
       if (!hErr && h && h.points && h.points.length) {
+        var startIdx = h.points.length > MAX_CHART_POINTS ? h.points.length - MAX_CHART_POINTS : 0;
         cpuPts = [];
-        for (var i = 0; i < h.points.length; i++) {
-          cpuPts = pushCappedPoint(cpuPts, Number(h.points[i].cpuPercent) || 0, MAX_CHART_POINTS);
+        for (var i = startIdx; i < h.points.length; i++) {
+          var ptVal = Number(h.points[i].cpuPercent);
+          cpuPts.push(typeof ptVal === "number" && isFinite(ptVal) ? ptVal : 0);
         }
+        cpuPtsVersion++;
         renderRingsAndSpark();
       }
     });
@@ -496,12 +673,15 @@ function bootSession(): void {
     client.sendCommand("state.sync", "", {}, function (sErr, s) {
       if (!sErr && s) {
         if (s.agentTiles && s.agentTiles["agent-1"]) updateAgent(s.agentTiles["agent-1"]);
-        if (s.approvals && s.approvals.length) {
-          approvalQueue = [];
+        if (s.approvals) {
+          var nextApprovals: any[] = [];
           for (var i = 0; i < s.approvals.length; i++) {
-            if (s.approvals[i].status === "pending") approvalQueue.push(s.approvals[i]);
+            if (s.approvals[i].status === "pending") nextApprovals.push(s.approvals[i]);
           }
-          renderApprovals();
+          if (nextApprovals.length > 0 || approvalQueue.length > 0) {
+            approvalQueue = nextApprovals;
+            renderApprovals();
+          }
         }
       }
     });
