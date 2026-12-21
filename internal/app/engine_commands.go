@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -13,6 +15,13 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/nawaznotnatty/cyberdeck/internal/transport"
+)
+
+var (
+	// ErrAudioProfileNotFound indicates the requested audio routing profile does not exist.
+	ErrAudioProfileNotFound = errors.New("audio profile not found")
+	// ErrAudioProviderUnavailable indicates no host audio provider is currently active.
+	ErrAudioProviderUnavailable = errors.New("audio provider unavailable")
 )
 
 // FireEvent executes matching enabled triggers inside enabled collections with hard loop caps.
@@ -59,10 +68,11 @@ func (e *Engine) FireEvent(ctx context.Context, eventName string, eventData map[
 func (e *Engine) execTriggerStep(ctx context.Context, step domain.TriggerStep) {
 	switch step.Kind {
 	case "page.select":
-		deck := e.store.GetDeck()
-		if step.Target != "" {
-			deck.ActivePageID = step.Target
-			_ = e.store.SaveDeck(deck)
+		if step.Target != "" && e.store != nil {
+			_, _ = e.store.UpdateDeck(func(d *domain.Deck) error {
+				d.ActivePageID = step.Target
+				return nil
+			})
 		}
 	case "set_var":
 		if step.Target != "" {
@@ -277,6 +287,21 @@ func (e *Engine) runMacroByIDWithGuard(ctx context.Context, macroMap map[string]
 }
 
 func (e *Engine) execMacroAudioStep(ctx context.Context, step domain.MacroStep) error {
+	if step.Target == "profile" {
+		if len(step.Args) == 0 || strings.TrimSpace(step.Args[0]) == "" {
+			return errors.New("audio profile step requires profile id argument")
+		}
+		_, _, err := e.ApplyAudioProfile(ctx, "", strings.TrimSpace(step.Args[0]))
+		return err
+	}
+	if strings.HasPrefix(step.Target, "profile:") {
+		profileID := strings.TrimSpace(strings.TrimPrefix(step.Target, "profile:"))
+		if profileID == "" {
+			return errors.New("audio profile step requires profile id")
+		}
+		_, _, err := e.ApplyAudioProfile(ctx, "", profileID)
+		return err
+	}
 	if e.bundle.Audio == nil {
 		return nil
 	}
@@ -351,9 +376,10 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		if !dev.HasScope(domain.ScopeOpsAdmin) {
 			return nil, http.StatusForbidden, errors.New("missing scope ops:admin")
 		}
-		deck := e.store.GetDeck()
-		deck.ActivePageID = req.Target
-		if err := e.store.SaveDeck(deck); err != nil {
+		if _, err := e.store.UpdateDeck(func(d *domain.Deck) error {
+			d.ActivePageID = req.Target
+			return nil
+		}); err != nil {
 			return nil, http.StatusBadRequest, err
 		}
 		return map[string]any{"activePageId": req.Target}, http.StatusOK, nil
@@ -437,6 +463,104 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return providers.AudioState{}, http.StatusOK, nil
 		}
 		return st, http.StatusOK, nil
+
+	case "audio.profiles.list":
+		if !dev.HasScope(domain.ScopeHUDView) {
+			return nil, http.StatusForbidden, errors.New("missing scope hud:view")
+		}
+		profiles, active := e.ListAudioProfiles(dev.Device.ID)
+		return map[string]any{
+			"profiles":      profiles,
+			"activeProfile": active,
+		}, http.StatusOK, nil
+
+	case "audio.profile.apply":
+		if !dev.HasScope(domain.ScopeAudioWrite) {
+			return nil, http.StatusForbidden, errors.New("missing scope audio:write")
+		}
+		profileID := strings.TrimSpace(req.Target)
+		if profileID == "" {
+			if v, ok := req.Params["profileId"].(string); ok {
+				profileID = strings.TrimSpace(v)
+			} else if v, ok := req.Params["id"].(string); ok {
+				profileID = strings.TrimSpace(v)
+			}
+		}
+		if profileID == "" {
+			return nil, http.StatusBadRequest, errors.New("audio profile id is required")
+		}
+		st, warnings, err := e.ApplyAudioProfile(ctx, dev.Device.ID, profileID)
+		if err != nil {
+			if errors.Is(err, ErrAudioProfileNotFound) {
+				return nil, http.StatusNotFound, err
+			}
+			if errors.Is(err, ErrAudioProviderUnavailable) {
+				return nil, http.StatusServiceUnavailable, err
+			}
+			return nil, http.StatusBadRequest, err
+		}
+		_, appliedID := e.ListAudioProfiles(dev.Device.ID)
+		if appliedID == "" {
+			appliedID = profileID
+		}
+		return map[string]any{
+			"profileId":  appliedID,
+			"audioState": st,
+			"warnings":   warnings,
+		}, http.StatusOK, nil
+
+	case "audio.profile.save":
+		if !dev.HasScope(domain.ScopeAudioWrite) {
+			return nil, http.StatusForbidden, errors.New("missing scope audio:write")
+		}
+		id := strings.TrimSpace(req.Target)
+		if id == "" {
+			if v, ok := req.Params["profileId"].(string); ok {
+				id = strings.TrimSpace(v)
+			}
+		}
+		if id == "" {
+			if v, ok := req.Params["id"].(string); ok {
+				id = strings.TrimSpace(v)
+			}
+		}
+		name, _ := req.Params["name"].(string)
+		clientID, _ := req.Params["clientId"].(string)
+		explicit, err := parseExplicitAudioProfile(req.Params)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		saved, err := e.SaveAudioProfileSnapshot(ctx, id, name, clientID, explicit)
+		if err != nil {
+			if errors.Is(err, ErrAudioProviderUnavailable) {
+				return nil, http.StatusServiceUnavailable, err
+			}
+			return nil, http.StatusBadRequest, err
+		}
+		return saved, http.StatusOK, nil
+
+	case "audio.profile.delete":
+		if !dev.HasScope(domain.ScopeAudioWrite) {
+			return nil, http.StatusForbidden, errors.New("missing scope audio:write")
+		}
+		id := strings.TrimSpace(req.Target)
+		if id == "" {
+			if v, ok := req.Params["id"].(string); ok {
+				id = strings.TrimSpace(v)
+			} else if v, ok := req.Params["profileId"].(string); ok {
+				id = strings.TrimSpace(v)
+			}
+		}
+		if id == "" {
+			return nil, http.StatusBadRequest, errors.New("audio profile id is required")
+		}
+		if err := e.DeleteAudioProfile(ctx, id); err != nil {
+			if errors.Is(err, ErrAudioProfileNotFound) {
+				return nil, http.StatusNotFound, err
+			}
+			return nil, http.StatusBadRequest, err
+		}
+		return map[string]any{"deleted": id}, http.StatusOK, nil
 
 	case "media.cmd":
 		if !dev.HasScope(domain.ScopeAudioWrite) {
@@ -575,18 +699,23 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
 		}
 		enabled, _ := req.Params["enabled"].(bool)
-		deck := e.store.GetDeck()
-		found := false
-		for i := range deck.Collections {
-			if deck.Collections[i].ID == req.Target {
-				deck.Collections[i].Enabled = enabled
-				found = true
+		errCollectionNotFound := errors.New("collection not found")
+		if _, err := e.store.UpdateDeck(func(d *domain.Deck) error {
+			found := false
+			for i := range d.Collections {
+				if d.Collections[i].ID == req.Target {
+					d.Collections[i].Enabled = enabled
+					found = true
+				}
 			}
-		}
-		if !found {
-			return nil, http.StatusNotFound, errors.New("collection not found")
-		}
-		if err := e.store.SaveDeck(deck); err != nil {
+			if !found {
+				return errCollectionNotFound
+			}
+			return nil
+		}); err != nil {
+			if errors.Is(err, errCollectionNotFound) {
+				return nil, http.StatusNotFound, err
+			}
 			return nil, http.StatusBadRequest, err
 		}
 		return map[string]any{"id": req.Target, "enabled": enabled}, http.StatusOK, nil
@@ -644,19 +773,350 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		return entry, http.StatusOK, nil
 
 	case "state.sync":
-		return map[string]any{
-			"agentTiles": e.AgentTiles(),
-			"approvals":  e.ListApprovals(),
-			"hostState":  e.HostState(),
-			"window":     e.ActiveWindow(),
-			"notes":      e.store.ListNotes(),
-			"feedbacks":  e.CachedFeedbacks(),
-			"vars":       e.CachedExprVars(),
-		}, http.StatusOK, nil
+		return e.StateSyncPayload(dev.Device.ID), http.StatusOK, nil
 
 	default:
 		return nil, http.StatusBadRequest, fmt.Errorf("unknown action: %q", req.Action)
 	}
+}
+
+// ApplyAudioProfile looks up a named audio routing profile, applies master and best-effort per-app
+// volume/mute rules, records the active profile for deviceID, and broadcasts audio.profile.applied.
+func (e *Engine) ApplyAudioProfile(ctx context.Context, deviceID, profileID string) (providers.AudioState, []string, error) {
+	profileID = strings.TrimSpace(profileID)
+	if profileID == "" {
+		return providers.AudioState{}, nil, errors.New("audio profile id is required")
+	}
+	deck := e.GetDeck()
+	var profile *domain.AudioRoutingProfile
+	for i := range deck.AudioProfiles {
+		if deck.AudioProfiles[i].ID == profileID {
+			cp := cloneAudioProfile(deck.AudioProfiles[i])
+			profile = &cp
+			break
+		}
+	}
+	if profile == nil {
+		for i := range deck.AudioProfiles {
+			if strings.EqualFold(deck.AudioProfiles[i].ID, profileID) {
+				cp := cloneAudioProfile(deck.AudioProfiles[i])
+				profile = &cp
+				break
+			}
+		}
+	}
+	if profile == nil {
+		return providers.AudioState{}, nil, fmt.Errorf("%w: %q", ErrAudioProfileNotFound, profileID)
+	}
+	if e.bundle.Audio == nil {
+		return providers.AudioState{}, nil, ErrAudioProviderUnavailable
+	}
+	if err := e.bundle.Audio.SetMasterVolume(ctx, profile.MasterVolume); err != nil {
+		return providers.AudioState{}, nil, err
+	}
+	if err := e.bundle.Audio.SetMasterMute(ctx, profile.MasterMuted); err != nil {
+		return providers.AudioState{}, nil, err
+	}
+
+	warnings := []string{}
+	st, stErr := e.bundle.Audio.State(ctx)
+	if len(profile.Apps) > 0 {
+		if stErr != nil {
+			warnings = append(warnings, fmt.Sprintf("unable to query audio apps: %v", stErr))
+		} else {
+			for _, rule := range profile.Apps {
+				matched := matchAudioApps(st.Apps, rule)
+				if len(matched) == 0 {
+					label := strings.TrimSpace(rule.Name)
+					if label == "" {
+						label = strings.TrimSpace(rule.AppID)
+					}
+					warnings = append(warnings, fmt.Sprintf("app %q not active", label))
+					continue
+				}
+				for _, app := range matched {
+					if err := e.bundle.Audio.SetAppVolume(ctx, app.ID, rule.Volume); err != nil {
+						warnings = append(warnings, fmt.Sprintf("set volume for %q (%s): %v", app.Name, app.ID, err))
+					}
+					if err := e.bundle.Audio.SetAppMute(ctx, app.ID, rule.Muted); err != nil {
+						warnings = append(warnings, fmt.Sprintf("set mute for %q (%s): %v", app.Name, app.ID, err))
+					}
+				}
+			}
+			if refreshed, err := e.bundle.Audio.State(ctx); err == nil {
+				st = refreshed
+			}
+		}
+	} else if stErr != nil {
+		st = providers.AudioState{
+			MasterVolume: profile.MasterVolume,
+			MasterMuted:  profile.MasterMuted,
+			OutputDevice: profile.OutputDevice,
+		}
+	}
+
+	key := strings.TrimSpace(deviceID)
+	if key == "" {
+		key = "default"
+	}
+	e.mu.Lock()
+	e.activeAudioProfiles[key] = profile.ID
+	e.mu.Unlock()
+
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{
+			Type: "audio.profile.applied",
+			Payload: map[string]any{
+				"deviceId":   key,
+				"profileId":  profile.ID,
+				"profile":    cloneAudioProfile(*profile),
+				"audioState": st,
+				"warnings":   warnings,
+			},
+		}, domain.ScopeHUDView)
+	}
+	return st, warnings, nil
+}
+
+// SaveAudioProfileSnapshot creates or updates an audio routing profile either from an explicit
+// definition or by snapshotting the live host AudioState, persisting atomically via Store.UpdateDeck.
+func (e *Engine) SaveAudioProfileSnapshot(ctx context.Context, id, name, clientID string, explicit *domain.AudioRoutingProfile) (domain.AudioRoutingProfile, error) {
+	if e.store == nil {
+		return domain.AudioRoutingProfile{}, errors.New("store unavailable")
+	}
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	clientID = strings.TrimSpace(clientID)
+
+	var prof domain.AudioRoutingProfile
+	if explicit != nil {
+		prof = cloneAudioProfile(*explicit)
+		if id != "" {
+			prof.ID = id
+		} else {
+			prof.ID = strings.TrimSpace(prof.ID)
+		}
+		if prof.ID == "" {
+			return domain.AudioRoutingProfile{}, errors.New("audio profile id is required")
+		}
+		if name != "" {
+			prof.Name = name
+		} else {
+			prof.Name = strings.TrimSpace(prof.Name)
+		}
+		if prof.Name == "" {
+			return domain.AudioRoutingProfile{}, errors.New("audio profile name is required")
+		}
+		if clientID != "" {
+			prof.ClientID = clientID
+		} else {
+			prof.ClientID = strings.TrimSpace(prof.ClientID)
+		}
+		if err := validateAudioProfileInput(prof); err != nil {
+			return domain.AudioRoutingProfile{}, err
+		}
+	} else {
+		if id == "" {
+			return domain.AudioRoutingProfile{}, errors.New("audio profile id is required")
+		}
+		if e.bundle.Audio == nil {
+			return domain.AudioRoutingProfile{}, ErrAudioProviderUnavailable
+		}
+		st, err := e.bundle.Audio.State(ctx)
+		if err != nil {
+			return domain.AudioRoutingProfile{}, err
+		}
+		apps := make([]domain.AudioAppRule, 0, len(st.Apps))
+		for _, a := range st.Apps {
+			apps = append(apps, domain.AudioAppRule{
+				AppID:  a.ID,
+				Name:   a.Name,
+				Volume: clampAudioVolume(a.Volume),
+				Muted:  a.Muted,
+			})
+		}
+		prof = domain.AudioRoutingProfile{
+			ID:           id,
+			Name:         name,
+			ClientID:     clientID,
+			MasterVolume: clampAudioVolume(st.MasterVolume),
+			MasterMuted:  st.MasterMuted,
+			OutputDevice: st.OutputDevice,
+			Apps:         apps,
+		}
+	}
+	prof.UpdatedAt = time.Now().UTC()
+
+	var saved domain.AudioRoutingProfile
+	updatedDeck, err := e.store.UpdateDeck(func(d *domain.Deck) error {
+		idx := -1
+		for i := range d.AudioProfiles {
+			if d.AudioProfiles[i].ID == prof.ID || strings.EqualFold(d.AudioProfiles[i].ID, prof.ID) {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			prof.ID = d.AudioProfiles[idx].ID
+			if explicit == nil {
+				if prof.Name == "" {
+					prof.Name = d.AudioProfiles[idx].Name
+				}
+				if prof.ClientID == "" {
+					prof.ClientID = d.AudioProfiles[idx].ClientID
+				}
+			}
+			d.AudioProfiles[idx] = cloneAudioProfile(prof)
+		} else {
+			if prof.Name == "" {
+				prof.Name = prof.ID
+			}
+			d.AudioProfiles = append(d.AudioProfiles, cloneAudioProfile(prof))
+		}
+		saved = cloneAudioProfile(prof)
+		return nil
+	})
+	if err != nil {
+		return domain.AudioRoutingProfile{}, err
+	}
+
+	e.RecomputeCachedState()
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{Type: "deck.updated", Payload: updatedDeck}, domain.ScopeHUDView)
+	}
+	return saved, nil
+}
+
+// DeleteAudioProfile removes an audio routing profile atomically via Store.UpdateDeck.
+func (e *Engine) DeleteAudioProfile(ctx context.Context, id string) error {
+	_ = ctx
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("audio profile id is required")
+	}
+	if e.store == nil {
+		return errors.New("store unavailable")
+	}
+	var deletedID string
+	updatedDeck, err := e.store.UpdateDeck(func(d *domain.Deck) error {
+		idx := -1
+		for i := range d.AudioProfiles {
+			if d.AudioProfiles[i].ID == id || strings.EqualFold(d.AudioProfiles[i].ID, id) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return fmt.Errorf("%w: %q", ErrAudioProfileNotFound, id)
+		}
+		deletedID = d.AudioProfiles[idx].ID
+		d.AudioProfiles = append(d.AudioProfiles[:idx], d.AudioProfiles[idx+1:]...)
+		if d.AudioProfiles == nil {
+			d.AudioProfiles = []domain.AudioRoutingProfile{}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	e.mu.Lock()
+	for k, v := range e.activeAudioProfiles {
+		if v == deletedID || strings.EqualFold(v, deletedID) {
+			delete(e.activeAudioProfiles, k)
+		}
+	}
+	e.mu.Unlock()
+
+	e.RecomputeCachedState()
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{Type: "deck.updated", Payload: updatedDeck}, domain.ScopeHUDView)
+	}
+	return nil
+}
+
+func matchAudioApps(apps []providers.AudioApp, rule domain.AudioAppRule) []providers.AudioApp {
+	var matched []providers.AudioApp
+	if rule.AppID != "" {
+		for _, a := range apps {
+			if a.ID == rule.AppID {
+				matched = append(matched, a)
+			}
+		}
+		if len(matched) > 0 {
+			return matched
+		}
+	}
+	needle := strings.ToLower(strings.TrimSpace(rule.Name))
+	if needle != "" {
+		for _, a := range apps {
+			if strings.Contains(strings.ToLower(a.Name), needle) {
+				matched = append(matched, a)
+			}
+		}
+	}
+	return matched
+}
+
+func validateAudioProfileInput(prof domain.AudioRoutingProfile) error {
+	if math.IsNaN(prof.MasterVolume) || math.IsInf(prof.MasterVolume, 0) || prof.MasterVolume < 0 || prof.MasterVolume > 1.5 {
+		return fmt.Errorf("audioProfile %q masterVolume %v out of range [0.0..1.5]", prof.ID, prof.MasterVolume)
+	}
+	for i, app := range prof.Apps {
+		if strings.TrimSpace(app.Name) == "" && strings.TrimSpace(app.AppID) == "" {
+			return fmt.Errorf("audioProfile %q app[%d] requires name or appId", prof.ID, i)
+		}
+		if math.IsNaN(app.Volume) || math.IsInf(app.Volume, 0) || app.Volume < 0 || app.Volume > 1.5 {
+			return fmt.Errorf("audioProfile %q app[%d] volume %v out of range [0.0..1.5]", prof.ID, i, app.Volume)
+		}
+	}
+	return nil
+}
+
+func parseExplicitAudioProfile(params map[string]any) (*domain.AudioRoutingProfile, error) {
+	if len(params) == 0 {
+		return nil, nil
+	}
+	if rawProf, ok := params["profile"]; ok && rawProf != nil {
+		b, err := json.Marshal(rawProf)
+		if err != nil {
+			return nil, fmt.Errorf("invalid audio profile payload: %w", err)
+		}
+		var prof domain.AudioRoutingProfile
+		if err := json.Unmarshal(b, &prof); err != nil {
+			return nil, fmt.Errorf("invalid audio profile payload: %w", err)
+		}
+		return &prof, nil
+	}
+	hasExplicitField := false
+	for _, k := range []string{"masterVolume", "masterMuted", "apps", "outputDevice"} {
+		if _, ok := params[k]; ok {
+			hasExplicitField = true
+			break
+		}
+	}
+	if !hasExplicitField {
+		return nil, nil
+	}
+	b, err := json.Marshal(params)
+	if err != nil {
+		return nil, fmt.Errorf("invalid audio profile params: %w", err)
+	}
+	var prof domain.AudioRoutingProfile
+	if err := json.Unmarshal(b, &prof); err != nil {
+		return nil, fmt.Errorf("invalid audio profile params: %w", err)
+	}
+	return &prof, nil
+}
+
+func clampAudioVolume(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	if v > 1.5 {
+		return 1.5
+	}
+	return v
 }
 
 func clampInt(v, lo, hi int) int {

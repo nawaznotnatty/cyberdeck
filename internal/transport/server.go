@@ -18,8 +18,13 @@ import (
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/discovery"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/plugins"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/mirror"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/streamdeck"
 )
 
 // IdleReadDeadline computes the mandatory WebSocket keepalive idle read deadline:
@@ -75,6 +80,20 @@ func DeviceFromRequest(r *http.Request) (DeviceContext, bool) {
 	return dc, ok
 }
 
+// TemplateApplyResponse is returned by template merge/replace endpoints.
+type TemplateApplyResponse struct {
+	Deck       domain.Deck       `json:"deck"`
+	Backup     *store.BackupInfo `json:"backup"`
+	TemplateID string            `json:"templateId"`
+	Mode       string            `json:"mode"`
+}
+
+// StreamDeckImportResponse is returned by Stream Deck Marketplace archive import endpoints.
+type StreamDeckImportResponse struct {
+	Deck   domain.Deck             `json:"deck"`
+	Report streamdeck.ImportReport `json:"report"`
+}
+
 // Server owns the isolated Loopback Admin and Public Network HTTP servers.
 type Server struct {
 	cfg      Config
@@ -88,6 +107,7 @@ type Server struct {
 	pairing  *security.PairManager
 	arm      *security.ArmManager
 	hub      *Hub
+	firmware *FirmwareStore
 
 	adminMux  *http.ServeMux
 	publicMux *http.ServeMux
@@ -104,25 +124,39 @@ type Server struct {
 	paused           bool
 	autoApproveQR    bool
 
-	// Extension hooks populated by Milestones 2-4.
-	OnCommand        func(ctx context.Context, dev DeviceContext, req CommandRequest) (any, int, error)
-	OnCapabilities   func(ctx context.Context) domain.CapabilityManifest
-	OnTelemetry      func(ctx context.Context) domain.TelemetrySnapshot
-	OnListPlugins    func() any
-	OnTogglePlugin   func(id string, enabled bool) error
-	OnListApproval   func() any
-	OnHostState      func() string
-	OnMirrorFrame    func(ctx context.Context, maxW, quality int) ([]byte, error)
-	OnMirrorDisplays func() []string
-	OnMirrorStream   func(w http.ResponseWriter, r *http.Request)
-	OnMirrorOffer    func(w http.ResponseWriter, r *http.Request)
-	OnPTY            func(w http.ResponseWriter, r *http.Request, dev DeviceContext)
-	OnFilesList      func(w http.ResponseWriter, r *http.Request)
-	OnFilesUpload    func(w http.ResponseWriter, r *http.Request)
-	OnFilesGet       func(w http.ResponseWriter, r *http.Request, name string)
-	OnRenderPNG      func(w http.ResponseWriter, r *http.Request)
-	OnDisplayJSON    func(w http.ResponseWriter, r *http.Request)
-	OnWebStatic      http.Handler
+	// Extension hooks populated by Milestones 2-7.
+	OnCommand                 func(ctx context.Context, dev DeviceContext, req CommandRequest) (any, int, error)
+	OnCapabilities            func(ctx context.Context) domain.CapabilityManifest
+	OnTelemetry               func(ctx context.Context) domain.TelemetrySnapshot
+	OnListPlugins             func() any
+	OnTogglePlugin            func(id string, enabled bool) error
+	OnListPluginKeys          func() []plugins.TrustedKey
+	OnAddPluginKey            func(label, publicKey string) (plugins.TrustedKey, error)
+	OnRemovePluginKey         func(keyID string) error
+	OnListApproval            func() any
+	OnHostState               func() string
+	OnMirrorFrame             func(ctx context.Context, maxW, quality int) ([]byte, error)
+	OnMirrorDisplays          func() []string
+	OnMirrorStream            func(w http.ResponseWriter, r *http.Request)
+	OnMirrorOffer             func(ctx context.Context, req mirror.WebRTCOfferRequest) (mirror.WebRTCAnswerResponse, error)
+	OnPTY                     func(w http.ResponseWriter, r *http.Request, dev DeviceContext)
+	OnFilesList               func(w http.ResponseWriter, r *http.Request)
+	OnFilesUpload             func(w http.ResponseWriter, r *http.Request)
+	OnFilesGet                func(w http.ResponseWriter, r *http.Request, name string)
+	OnRenderPNG               func(w http.ResponseWriter, r *http.Request)
+	OnDisplayJSON             func(w http.ResponseWriter, r *http.Request)
+	OnListTemplates           func() []domain.StarterTemplate
+	OnApplyTemplate           func(ctx context.Context, templateID, mode string, confirmOverwrite, backupFirst bool, ifMatch string) (TemplateApplyResponse, int, error)
+	OnListAudioProfiles       func(deviceID string) ([]domain.AudioRoutingProfile, string)
+	OnSaveAudioProfile        func(ctx context.Context, id, name, clientID string, explicit *domain.AudioRoutingProfile) (domain.AudioRoutingProfile, int, error)
+	OnApplyAudioProfile       func(ctx context.Context, deviceID, profileID string) (any, int, error)
+	OnDeleteAudioProfile      func(ctx context.Context, id string) (int, error)
+	OnListStreamDeckDevices   func() ([]streamdeck.DeviceInfo, providers.CapabilityInfo)
+	OnSetStreamDeckBrightness func(devicePath string, brightness int) error
+	OnImportStreamDeck        func(ctx context.Context, archiveBytes []byte, mode string, confirmOverwrite bool, ifMatch string) (StreamDeckImportResponse, int, error)
+	OnIconsDir                func() string
+	OnDeckUpdated             func(deck domain.Deck)
+	OnWebStatic               http.Handler
 }
 
 // NewServer constructs the isolated dual-listener Server.
@@ -232,6 +266,38 @@ func (s *Server) MountPluginAndMCP(mcpHandler, pluginHandler http.Handler) {
 // MountStatic wires the embedded web UI static handler on the Public Listener.
 func (s *Server) MountStatic(h http.Handler) {
 	s.OnWebStatic = h
+}
+
+// SetFirmwareStore attaches a local TRMNL OTA FirmwareStore to the server.
+func (s *Server) SetFirmwareStore(fw *FirmwareStore) {
+	s.mu.Lock()
+	s.firmware = fw
+	s.mu.Unlock()
+}
+
+// FirmwareStore returns the configured FirmwareStore, if any.
+func (s *Server) FirmwareStore() *FirmwareStore {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.firmware
+}
+
+func (s *Server) iconsBaseDir() string {
+	if s.OnIconsDir != nil {
+		if dir := strings.TrimSpace(s.OnIconsDir()); dir != "" {
+			return dir
+		}
+	}
+	return filepath.Join(s.store.Dir(), "icons")
+}
+
+// IconsSandbox returns a traversal-safe SandboxDir for <stateDir>/icons/<pack>.
+func (s *Server) IconsSandbox(pack string) (fsutil.SandboxDir, error) {
+	cleanPack, err := fsutil.SanitizeName(strings.TrimSpace(pack), 120)
+	if err != nil {
+		return fsutil.SandboxDir{}, err
+	}
+	return fsutil.NewSandboxDir(filepath.Join(s.iconsBaseDir(), cleanPack)), nil
 }
 
 // ConsumeArmToken exposes interlock consume/verify hooks for high-risk engine actions.

@@ -46,6 +46,9 @@ const adminConsoleHTML = `<!doctype html>
     .chk-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
     .chk { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 10px; border: 1px solid #2A2A2A; border-radius: 10px; background: #141414; font-size: 11px; cursor: pointer; }
     .chk input { width: 18px; height: 18px; accent-color: #D71921; }
+    .badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.1em; padding: 2px 8px; border-radius: 999px; border: 1px solid #2A2A2A; background: #141414; color: #9A9A9A; margin-left: 6px; text-transform: uppercase; }
+    .badge-verified { border-color: #F4F4F4; color: #F4F4F4; background: #1E1E1E; }
+    .badge-unverified { border-color: #D71921; color: #F4F4F4; background: #0A0A0A; }
     .muted { color: #9A9A9A; font-size: 12px; }
     .hidden { display: none !important; }
     .span-2 { grid-column: span 2; }
@@ -121,6 +124,59 @@ const adminConsoleHTML = `<!doctype html>
       <div id="probes-list" class="muted" style="margin-top:10px;">Load status to inspect Service Radar probes.</div>
       <div id="probes-status" class="mono-out muted hidden"></div>
     </section>
+
+    <section class="card span-2">
+      <span class="label">STARTER DECK TEMPLATES</span>
+      <p class="muted">Merge non-destructively or replace with automatic rolling backup.</p>
+      <div id="templates-list" class="muted">Load status to inspect starter templates.</div>
+      <div id="templates-status" class="mono-out muted hidden"></div>
+    </section>
+
+    <section class="card">
+      <span class="label">TRUSTED PLUGIN KEYS &amp; SIGNATURES</span>
+      <input id="pk-label" class="input" type="text" placeholder="Signer label (e.g. Official Plugin Key)" />
+      <input id="pk-pub" class="input" type="text" placeholder="Ed25519 public key (base64, 64-hex, or PEM)" />
+      <div class="row">
+        <button id="btn-pk-add" class="btn btn-crimson" type="button">ADD TRUSTED KEY</button>
+      </div>
+      <div id="plugin-keys-list" class="muted" style="margin-top:10px;">Load status to inspect trusted plugin keys.</div>
+      <div id="pk-status" class="mono-out muted hidden"></div>
+    </section>
+
+    <section class="card">
+      <span class="label">STREAM DECK HID &amp; PACK IMPORT</span>
+      <div id="sd-devices-list" class="mono-out muted">Load status to enumerate Stream Deck HID devices.</div>
+      <input id="sd-file" class="input" style="margin-top:12px;" type="file" accept=".streamDeckProfile,.streamDeckPlugin,.zip" />
+      <div class="row">
+        <select id="sd-mode" class="input" style="flex:1;min-width:120px;margin-bottom:0;">
+          <option value="merge">MERGE (NON-DESTRUCTIVE)</option>
+          <option value="replace">REPLACE (BACKUP FIRST)</option>
+        </select>
+        <label class="chk"><input id="sd-confirm" type="checkbox" />CONFIRM OVERWRITE</label>
+        <button id="btn-sd-import" class="btn btn-crimson" type="button">IMPORT PACK</button>
+      </div>
+      <div id="sd-status" class="mono-out muted hidden"></div>
+    </section>
+
+    <section class="card span-2">
+      <span class="label">TRMNL OTA FIRMWARE (LOCAL)</span>
+      <div id="fw-status" class="mono-out muted">Load status to inspect staged local OTA firmware.</div>
+      <div class="row" style="margin-top:12px;">
+        <input id="fw-file" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="file" accept=".bin,.ota" />
+        <input id="fw-version" class="input" style="flex:1;min-width:130px;margin-bottom:0;" type="text" placeholder="Version (e.g. 1.5.0)" />
+        <input id="fw-sha256" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="text" placeholder="Optional expected SHA-256" />
+      </div>
+      <div class="chk-row" style="margin-top:10px;">
+        <label class="chk"><input id="fw-update" type="checkbox" />PUSH UPDATE (update_firmware)</label>
+        <label class="chk"><input id="fw-reset" type="checkbox" />RESET FIRMWARE (reset_firmware)</label>
+      </div>
+      <div class="row">
+        <button id="btn-fw-upload" class="btn btn-crimson" type="button">UPLOAD FIRMWARE</button>
+        <button id="btn-fw-state" class="btn" type="button">APPLY FLAGS</button>
+        <button id="btn-fw-delete" class="btn" type="button">DELETE FIRMWARE</button>
+      </div>
+      <div id="fw-out" class="mono-out muted hidden"></div>
+    </section>
   </div>
 
   <script>
@@ -140,6 +196,17 @@ const adminConsoleHTML = `<!doctype html>
 
     async function api(method, path, body) {
       var res = await fetch(path, { method: method, headers: hdrs(), body: body ? JSON.stringify(body) : undefined });
+      var txt = await res.text();
+      if (!res.ok) throw new Error(res.status + " " + txt);
+      return txt ? JSON.parse(txt) : null;
+    }
+
+    async function apiUpload(path, formData) {
+      var res = await fetch(path, {
+        method: "POST",
+        headers: { "X-Cyberdeck-Launch-Secret": sec() },
+        body: formData
+      });
       var txt = await res.text();
       if (!res.ok) throw new Error(res.status + " " + txt);
       return txt ? JSON.parse(txt) : null;
@@ -272,7 +339,14 @@ const adminConsoleHTML = `<!doctype html>
       plugins.forEach(function (p) {
         var card = el("div", "item-box row");
         card.style.justifyContent = "space-between";
-        card.appendChild(el("span", "item-title", (p.name || p.id) + (p.enabled ? " [ON]" : " [OFF]")));
+        var left = el("div", "item-title", (p.name || p.id) + (p.enabled ? " [ON]" : " [OFF]"));
+        var status = (p.verificationStatus === "verified" || p.verified) ? "verified" : "unverified";
+        var badge = el("span", status === "verified" ? "badge badge-verified" : "badge badge-unverified", status);
+        left.appendChild(badge);
+        if (p.signerKeyId) {
+          left.appendChild(el("span", "muted", " key:" + p.signerKeyId));
+        }
+        card.appendChild(left);
         var btn = el("button", "btn", p.enabled ? "DISABLE" : "ENABLE");
         btn.type = "button";
         btn.onclick = async function () {
@@ -283,6 +357,115 @@ const adminConsoleHTML = `<!doctype html>
         card.appendChild(btn);
         box.appendChild(card);
       });
+    }
+
+    function renderPluginKeys(data) {
+      var box = document.getElementById("plugin-keys-list");
+      box.textContent = "";
+      var keys = (data && data.keys) ? data.keys : [];
+      if (!keys.length) {
+        box.textContent = "No trusted Ed25519 plugin signing keys registered.";
+        return;
+      }
+      keys.forEach(function (k) {
+        var card = el("div", "item-box row");
+        card.style.justifyContent = "space-between";
+        var label = (k.label || "Trusted Key") + " (" + k.keyId + ")";
+        card.appendChild(el("span", "muted", label));
+        var btn = el("button", "btn", "REMOVE");
+        btn.type = "button";
+        btn.onclick = async function () {
+          await api("DELETE", "/admin/v1/plugins/keys/" + encodeURIComponent(k.keyId));
+          await refreshAll();
+        };
+        card.appendChild(btn);
+        box.appendChild(card);
+      });
+    }
+
+    function renderTemplates(data) {
+      var box = document.getElementById("templates-list");
+      box.textContent = "";
+      var list = (data && data.templates) ? data.templates : [];
+      if (!list.length) {
+        box.textContent = "No starter templates available.";
+        return;
+      }
+      list.forEach(function (tpl) {
+        var card = el("div", "item-box");
+        var title = tpl.name + " [" + tpl.category + "] (" + tpl.pageCount + "p / " + tpl.widgetCount + "w)";
+        card.appendChild(el("div", "item-title", title));
+        card.appendChild(el("div", "muted", tpl.description || ""));
+        var row = el("div", "row");
+        row.style.marginTop = "10px";
+        var btnMerge = el("button", "btn", "MERGE");
+        btnMerge.type = "button";
+        btnMerge.onclick = async function () {
+          var st = document.getElementById("templates-status");
+          st.classList.remove("hidden");
+          try {
+            var res = await api("POST", "/admin/v1/templates/apply", { templateId: tpl.id, mode: "merge" });
+            st.textContent = "Merged template " + res.templateId + " (" + (res.deck.pages || []).length + " total pages).";
+            await refreshAll();
+          } catch (e) {
+            st.textContent = "Error: " + e.message;
+          }
+        };
+        var btnReplace = el("button", "btn btn-crimson", "REPLACE (BACKUP)");
+        btnReplace.type = "button";
+        btnReplace.onclick = async function () {
+          if (!window.confirm("Replace current deck with '" + tpl.name + "'? A rolling backup will be created first.")) return;
+          var st = document.getElementById("templates-status");
+          st.classList.remove("hidden");
+          try {
+            var res = await api("POST", "/admin/v1/templates/apply", {
+              templateId: tpl.id,
+              mode: "replace",
+              confirmOverwrite: true,
+              backupFirst: true
+            });
+            st.textContent = "Replaced deck with " + res.templateId + (res.backup ? " (backup: " + res.backup.name + ")" : "") + ".";
+            await refreshAll();
+          } catch (e) {
+            st.textContent = "Error: " + e.message;
+          }
+        };
+        row.appendChild(btnMerge);
+        row.appendChild(btnReplace);
+        card.appendChild(row);
+        box.appendChild(card);
+      });
+    }
+
+    function renderStreamDeckDevices(data) {
+      var box = document.getElementById("sd-devices-list");
+      var cap = (data && data.capability) ? data.capability : {};
+      var devs = (data && data.devices) ? data.devices : [];
+      var summary = "Backend: " + (cap.backend || "none") + " (" + (cap.available ? "AVAILABLE" : "UNAVAILABLE") + ")";
+      if (cap.detail) summary += " - " + cap.detail;
+      if (!devs.length) {
+        box.textContent = summary + "\nNo Elgato Stream Deck HID devices connected.";
+        return;
+      }
+      box.textContent = summary + "\n" + JSON.stringify(devs, null, 2);
+    }
+
+    function renderFirmwareStatus(data) {
+      var box = document.getElementById("fw-status");
+      if (!data || !data.configured || !data.release) {
+        box.textContent = "No local TRMNL OTA firmware staged.";
+        return;
+      }
+      var r = data.release;
+      document.getElementById("fw-update").checked = !!r.updateFirmware;
+      document.getElementById("fw-reset").checked = !!r.resetFirmware;
+      if (!document.getElementById("fw-version").value) {
+        document.getElementById("fw-version").value = r.version || "";
+      }
+      box.textContent =
+        "File: " + r.filename + " | Version: " + r.version + " | Size: " + r.size + " B\n" +
+        "SHA-256: " + r.sha256 + "\n" +
+        "update_firmware=" + (!!r.updateFirmware) + " | reset_firmware=" + (!!r.resetFirmware);
     }
 
     function renderProbes() {
@@ -326,6 +509,14 @@ const adminConsoleHTML = `<!doctype html>
       document.getElementById("approvals-out").textContent = JSON.stringify(apr.approvals || [], null, 2);
       var plg = await api("GET", "/admin/v1/plugins");
       renderPlugins(plg);
+      var pkeys = await api("GET", "/admin/v1/plugins/keys");
+      renderPluginKeys(pkeys);
+      var tpls = await api("GET", "/admin/v1/templates");
+      renderTemplates(tpls);
+      var sdDevs = await api("GET", "/admin/v1/streamdeck/devices");
+      renderStreamDeckDevices(sdDevs);
+      var fw = await api("GET", "/admin/v1/firmware");
+      renderFirmwareStatus(fw);
       activeDeck = await api("GET", "/admin/v1/deck");
       renderProbes();
     }
@@ -434,6 +625,95 @@ const adminConsoleHTML = `<!doctype html>
         }
       } catch (e) {
         document.getElementById("pair-out").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-pk-add").onclick = async function () {
+      var st = document.getElementById("pk-status");
+      st.classList.remove("hidden");
+      try {
+        var label = document.getElementById("pk-label").value.trim();
+        var pub = document.getElementById("pk-pub").value.trim();
+        var res = await api("POST", "/admin/v1/plugins/keys", { label: label, publicKey: pub });
+        document.getElementById("pk-label").value = "";
+        document.getElementById("pk-pub").value = "";
+        st.textContent = "Added trusted key " + res.keyId + ".";
+        await refreshAll();
+      } catch (e) {
+        st.textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-sd-import").onclick = async function () {
+      var st = document.getElementById("sd-status");
+      st.classList.remove("hidden");
+      try {
+        var fileInput = document.getElementById("sd-file");
+        if (!fileInput.files || !fileInput.files.length) throw new Error("Select a .streamDeckProfile or .streamDeckPlugin file");
+        var mode = document.getElementById("sd-mode").value;
+        var confirmOverwrite = document.getElementById("sd-confirm").checked;
+        var fd = new FormData();
+        fd.append("file", fileInput.files[0]);
+        fd.append("mode", mode);
+        fd.append("confirmOverwrite", confirmOverwrite ? "true" : "false");
+        var res = await apiUpload("/admin/v1/streamdeck/import", fd);
+        var rep = res.report || {};
+        var msg = "Imported " + (rep.kind || "pack") + " '" + (rep.name || "") + "': +" + (rep.pagesAdded || 0) + " pages, +" + (rep.widgetsAdded || 0) + " widgets, +" + (rep.iconsImported || 0) + " icons.";
+        if (rep.warnings && rep.warnings.length) msg += "\nWarnings: " + rep.warnings.join("; ");
+        st.textContent = msg;
+        fileInput.value = "";
+        await refreshAll();
+      } catch (e) {
+        st.textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-fw-upload").onclick = async function () {
+      var out = document.getElementById("fw-out");
+      out.classList.remove("hidden");
+      try {
+        var fileInput = document.getElementById("fw-file");
+        if (!fileInput.files || !fileInput.files.length) throw new Error("Select a local .bin or .ota firmware binary");
+        var fd = new FormData();
+        fd.append("file", fileInput.files[0]);
+        fd.append("version", document.getElementById("fw-version").value.trim());
+        fd.append("sha256", document.getElementById("fw-sha256").value.trim());
+        fd.append("updateFirmware", document.getElementById("fw-update").checked ? "true" : "false");
+        fd.append("resetFirmware", document.getElementById("fw-reset").checked ? "true" : "false");
+        var rel = await apiUpload("/admin/v1/firmware/upload", fd);
+        out.textContent = "Staged " + rel.filename + " v" + rel.version + " (sha256=" + rel.sha256 + ").";
+        fileInput.value = "";
+        await refreshAll();
+      } catch (e) {
+        out.textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-fw-state").onclick = async function () {
+      var out = document.getElementById("fw-out");
+      out.classList.remove("hidden");
+      try {
+        var rel = await api("POST", "/admin/v1/firmware/state", {
+          updateFirmware: document.getElementById("fw-update").checked,
+          resetFirmware: document.getElementById("fw-reset").checked,
+          version: document.getElementById("fw-version").value.trim()
+        });
+        out.textContent = "Updated flags: update_firmware=" + (!!rel.updateFirmware) + " reset_firmware=" + (!!rel.resetFirmware);
+        await refreshAll();
+      } catch (e) {
+        out.textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-fw-delete").onclick = async function () {
+      var out = document.getElementById("fw-out");
+      out.classList.remove("hidden");
+      try {
+        await api("DELETE", "/admin/v1/firmware");
+        out.textContent = "Deleted staged local firmware.";
+        await refreshAll();
+      } catch (e) {
+        out.textContent = "Error: " + e.message;
       }
     };
   </script>

@@ -1,32 +1,43 @@
 package transport
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
-	"sync/atomic"
 )
 
-// EInkService encapsulates e-ink query parsing, single-frame render caching,
-// ETag/If-None-Match handling, and TRMNL-compatible full-refresh cadence tracking.
-type EInkService struct {
-	buildOpts func(r *http.Request) EInkOptions
-	render    func(opts EInkOptions) ([]byte, string, string, error)
-	logger    *slog.Logger
+const maxTrackedEInkFrames = 8
 
-	mu           sync.Mutex
-	cachedKey    string
-	cachedPNG    []byte
-	cachedETag   string
-	cachedHash   string
-	lastHash     string
-	lastState    string
-	frameCounter atomic.Uint64
+// EInkService encapsulates e-ink query parsing, single-frame render caching,
+// per-layout dirty-rect diffing, ETag/If-None-Match handling, and TRMNL OTA metadata.
+type EInkService struct {
+	buildOpts     func(r *http.Request) EInkOptions
+	render        func(opts EInkOptions) ([]byte, string, string, error)
+	defaultRender bool
+	logger        *slog.Logger
+
+	mu                sync.Mutex
+	cachedKey         string
+	cachedPNG         []byte
+	cachedImg         *image.Paletted
+	cachedETag        string
+	cachedHash        string
+	lastFrames        map[string]*image.Paletted
+	lastFrameHashes   map[string]string
+	lastFrameStates   map[string]string
+	lastFrameCounters map[string]uint64
+	lastDirtyRects    map[string][]DirtyRect
+	lastFrameOrder    []string
+	firmwareStore     *FirmwareStore
 }
 
 // NewEInkService constructs an EInkService. If render is nil, RenderEInkFrameWithMeta is used.
@@ -35,17 +46,32 @@ func NewEInkService(
 	render func(opts EInkOptions) ([]byte, string, string, error),
 	logger *slog.Logger,
 ) *EInkService {
+	defaultRender := false
 	if render == nil {
 		render = RenderEInkFrameWithMeta
+		defaultRender = true
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &EInkService{
-		buildOpts: buildOpts,
-		render:    render,
-		logger:    logger,
+		buildOpts:         buildOpts,
+		render:            render,
+		defaultRender:     defaultRender,
+		logger:            logger,
+		lastFrames:        make(map[string]*image.Paletted),
+		lastFrameHashes:   make(map[string]string),
+		lastFrameStates:   make(map[string]string),
+		lastFrameCounters: make(map[string]uint64),
+		lastDirtyRects:    make(map[string][]DirtyRect),
 	}
+}
+
+// SetFirmwareStore attaches a local FirmwareStore for /api/v1/display OTA metadata.
+func (e *EInkService) SetFirmwareStore(fw *FirmwareStore) {
+	e.mu.Lock()
+	e.firmwareStore = fw
+	e.mu.Unlock()
 }
 
 // ParseEInkQuery extracts normalized width, height, theme, and layout parameters from r.
@@ -100,35 +126,101 @@ func einkCacheKey(opts EInkOptions) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (e *EInkService) renderCached(opts EInkOptions) ([]byte, string, string, error) {
+func einkFrameKey(opts EInkOptions) string {
+	return fmt.Sprintf("%dx%d|%s|%s", opts.Width, opts.Height, opts.Theme, NormalizeEInkLayout(opts.Layout))
+}
+
+func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, string, string, error) {
 	key := einkCacheKey(opts)
 	e.mu.Lock()
 	if e.cachedKey == key && len(e.cachedPNG) > 0 {
-		png := e.cachedPNG
+		pngBytes := e.cachedPNG
+		img := e.cachedImg
 		etag := e.cachedETag
 		hash := e.cachedHash
 		e.mu.Unlock()
-		return png, etag, hash, nil
+		return pngBytes, img, etag, hash, nil
 	}
 	e.mu.Unlock()
 
-	pngBytes, etag, shortHash, err := e.render(opts)
-	if err != nil {
-		return nil, "", "", err
+	var (
+		img       *image.Paletted
+		pngBytes  []byte
+		etag      string
+		shortHash string
+		err       error
+	)
+	if e.defaultRender {
+		img, pngBytes, etag, shortHash, err = renderEInkFrameAll(opts)
+	} else {
+		pngBytes, etag, shortHash, err = e.render(opts)
+		if err == nil && len(pngBytes) > 0 {
+			if decoded, decErr := png.Decode(bytes.NewReader(pngBytes)); decErr == nil {
+				if palImg, ok := decoded.(*image.Paletted); ok {
+					img = palImg
+				}
+			}
+		}
 	}
+	if err != nil {
+		return nil, nil, "", "", err
+	}
+
 	e.mu.Lock()
 	e.cachedKey = key
 	e.cachedPNG = pngBytes
+	e.cachedImg = img
 	e.cachedETag = etag
 	e.cachedHash = shortHash
 	e.mu.Unlock()
-	return pngBytes, etag, shortHash, nil
+	return pngBytes, img, etag, shortHash, nil
+}
+
+func (e *EInkService) rememberFrameLocked(frameKey string, img *image.Paletted, shortHash string, rects []DirtyRect) {
+	if e.lastFrames == nil {
+		e.lastFrames = make(map[string]*image.Paletted)
+	}
+	if e.lastFrameHashes == nil {
+		e.lastFrameHashes = make(map[string]string)
+	}
+	if e.lastFrameStates == nil {
+		e.lastFrameStates = make(map[string]string)
+	}
+	if e.lastFrameCounters == nil {
+		e.lastFrameCounters = make(map[string]uint64)
+	}
+	if e.lastDirtyRects == nil {
+		e.lastDirtyRects = make(map[string][]DirtyRect)
+	}
+
+	if _, exists := e.lastFrames[frameKey]; exists {
+		for i, k := range e.lastFrameOrder {
+			if k == frameKey {
+				e.lastFrameOrder = append(e.lastFrameOrder[:i], e.lastFrameOrder[i+1:]...)
+				break
+			}
+		}
+	} else {
+		for len(e.lastFrames) >= maxTrackedEInkFrames && len(e.lastFrameOrder) > 0 {
+			evict := e.lastFrameOrder[0]
+			e.lastFrameOrder = e.lastFrameOrder[1:]
+			delete(e.lastFrames, evict)
+			delete(e.lastFrameHashes, evict)
+			delete(e.lastFrameStates, evict)
+			delete(e.lastFrameCounters, evict)
+			delete(e.lastDirtyRects, evict)
+		}
+	}
+	e.lastFrameOrder = append(e.lastFrameOrder, frameKey)
+	e.lastFrames[frameKey] = img
+	e.lastFrameHashes[frameKey] = shortHash
+	e.lastDirtyRects[frameKey] = rects
 }
 
 // ServePNG handles GET /api/v1/render/frame.png with ETag and If-None-Match support.
 func (e *EInkService) ServePNG(w http.ResponseWriter, r *http.Request) {
 	opts := e.buildOpts(r)
-	pngBytes, etag, _, err := e.renderCached(opts)
+	pngBytes, _, etag, _, err := e.renderCached(opts)
 	if err != nil {
 		e.logger.Error("render e-ink failed", "error", err)
 		WriteError(w, http.StatusInternalServerError, "render failed")
@@ -146,11 +238,22 @@ func (e *EInkService) ServePNG(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(pngBytes)
 }
 
+// ClientFirmwareVersion extracts the optional TRMNL client firmware version from query or header.
+func ClientFirmwareVersion(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if v := strings.TrimSpace(r.URL.Query().Get("fw_version")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(r.Header.Get("X-TRMNL-Version"))
+}
+
 // ServeDisplayJSON handles GET /api/v1/display returning TRMNL-compatible metadata.
 // Reuses the cached rendered PNG so the subsequent /api/v1/render/frame.png fetch does not re-render.
 func (e *EInkService) ServeDisplayJSON(w http.ResponseWriter, r *http.Request) {
 	opts := e.buildOpts(r)
-	_, etag, shortHash, err := e.renderCached(opts)
+	_, curImg, etag, shortHash, err := e.renderCached(opts)
 	if err != nil {
 		e.logger.Error("render e-ink failed", "error", err)
 		WriteError(w, http.StatusInternalServerError, "render failed")
@@ -158,29 +261,60 @@ func (e *EInkService) ServeDisplayJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	hostState := opts.HostState
 	refresh := ComputeRefreshRate(opts.Now, hostState)
-	fullRefresh := false
+	layout := NormalizeEInkLayout(opts.Layout)
+	frameKey := einkFrameKey(opts)
+
 	e.mu.Lock()
-	stateChanged := e.lastState != "" && e.lastState != hostState
-	if shortHash != e.lastHash {
-		e.lastHash = shortHash
-		if e.frameCounter.Add(1)%10 == 0 {
-			fullRefresh = true
+	if e.lastFrameStates == nil {
+		e.lastFrameStates = make(map[string]string)
+	}
+	if e.lastFrameCounters == nil {
+		e.lastFrameCounters = make(map[string]uint64)
+	}
+	prevState, hasPrevState := e.lastFrameStates[frameKey]
+	stateChanged := hasPrevState && prevState != hostState
+
+	prevImg, hasPrev := e.lastFrames[frameKey]
+	prevHash := e.lastFrameHashes[frameKey]
+	var fullRefresh bool
+	var dirtyRects []DirtyRect
+	if !hasPrev || prevImg == nil {
+		fullRefresh = stateChanged
+		if curImg != nil {
+			dirtyRects = ComputeEInkDirtyRects(nil, curImg, layout, true)
+		} else {
+			dirtyRects = []DirtyRect{{Region: "full", X: 0, Y: 0, W: opts.Width, H: opts.Height}}
 		}
+		e.lastFrameStates[frameKey] = hostState
+		e.rememberFrameLocked(frameKey, curImg, shortHash, dirtyRects)
+	} else if shortHash == prevHash && !stateChanged {
+		fullRefresh = false
+		dirtyRects = []DirtyRect{}
+	} else {
+		e.lastFrameCounters[frameKey]++
+		fullRefresh = stateChanged || (e.lastFrameCounters[frameKey]%10 == 0)
+		dirtyRects = ComputeEInkDirtyRects(prevImg, curImg, layout, fullRefresh)
+		e.lastFrameStates[frameKey] = hostState
+		e.rememberFrameLocked(frameKey, curImg, shortHash, dirtyRects)
 	}
-	if stateChanged {
-		fullRefresh = true
+	if dirtyRects == nil {
+		dirtyRects = []DirtyRect{}
 	}
-	e.lastState = hostState
+	fw := e.firmwareStore
 	e.mu.Unlock()
 
-	WriteJSON(w, http.StatusOK, map[string]any{
-		"filename":        "cyberdeck-" + shortHash + ".png",
-		"image_url":       fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=%d&theme=%s&layout=%s", opts.Width, opts.Height, opts.Theme, opts.Layout),
-		"refresh_rate":    refresh,
-		"host_state":      hostState,
-		"etag":            etag,
-		"full_refresh":    fullRefresh,
-		"reset_firmware":  false,
-		"update_firmware": false,
-	})
+	resp := DisplayResponse{
+		Filename:    "cyberdeck-" + shortHash + ".png",
+		ImageURL:    fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=%d&theme=%s&layout=%s", opts.Width, opts.Height, opts.Theme, layout),
+		RefreshRate: refresh,
+		HostState:   hostState,
+		ETag:        etag,
+		FullRefresh: fullRefresh,
+		DirtyRects:  dirtyRects,
+	}
+	if fw != nil {
+		fw.ApplyDisplayMetadata(&resp, ClientFirmwareVersion(r))
+	}
+
+	WriteJSON(w, http.StatusOK, resp)
 }

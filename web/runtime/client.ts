@@ -1,4 +1,10 @@
-import { WireEnvelope } from "./types";
+import {
+  AudioRoutingProfile,
+  StarterTemplate,
+  StreamDeckImportReport,
+  WebRTCAnswerResponse,
+  WireEnvelope,
+} from "./types";
 
 export type TransportKind = "ws" | "sse" | "xhr" | "offline";
 
@@ -98,12 +104,20 @@ export class CyberdeckClient {
   public uploadFile(
     path: string,
     file: File,
-    cb: (err: Error | null, status: number, data: any) => void
+    cb: (err: Error | null, status: number, data: any) => void,
+    extraHeaders?: Record<string, string>
   ): void {
     var xhr = new XMLHttpRequest();
     xhr.open("POST", path, true);
     if (this.token) {
       xhr.setRequestHeader("Authorization", "Bearer " + this.token);
+    }
+    if (extraHeaders) {
+      for (var k in extraHeaders) {
+        if (Object.prototype.hasOwnProperty.call(extraHeaders, k)) {
+          xhr.setRequestHeader(k, extraHeaders[k]);
+        }
+      }
     }
     xhr.onreadystatechange = () => {
       this.handleJSONResponse(xhr, cb);
@@ -111,6 +125,75 @@ export class CyberdeckClient {
     var fd = new FormData();
     fd.append("file", file);
     xhr.send(fd);
+  }
+
+  public listTemplates(
+    cb: (err: Error | null, status: number, data: { templates: StarterTemplate[] } | null) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/templates", null, cb);
+  }
+
+  public applyTemplate(
+    req: { templateId: string; mode: "merge" | "replace"; confirmOverwrite?: boolean; backupFirst?: boolean },
+    cb: (err: Error | null, status: number, data: any) => void,
+    armToken?: string
+  ): void {
+    var extraHeaders: Record<string, string> | undefined = undefined;
+    if (armToken) {
+      extraHeaders = { "X-Cyberdeck-Arm-Token": armToken };
+    }
+    this.requestJSON("POST", "/api/v1/deck/templates/apply", req, cb, extraHeaders);
+  }
+
+  public sendWebRTCOffer(
+    req: { type: string; sdp: string; display?: string; w?: number; fps?: number; q?: number },
+    cb: (err: Error | null, status: number, data: WebRTCAnswerResponse | null) => void
+  ): void {
+    this.requestJSON("POST", "/api/v1/mirror/webrtc/offer", req, cb);
+  }
+
+  public listAudioProfiles(
+    cb: (err: Error | null, status: number, data: { profiles: AudioRoutingProfile[]; activeProfile: string } | null) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/audio/profiles", null, cb);
+  }
+
+  public applyAudioProfile(
+    profileId: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    this.requestJSON("POST", "/api/v1/audio/profiles/" + encodeURIComponent(profileId) + "/apply", {}, cb);
+  }
+
+  public saveAudioProfileSnapshot(
+    profileId: string,
+    payload: { name?: string; clientId?: string },
+    cb: (err: Error | null, status: number, data: AudioRoutingProfile | null) => void
+  ): void {
+    this.requestJSON(
+      "POST",
+      "/api/v1/audio/profiles/" + encodeURIComponent(profileId) + "/snapshot",
+      payload || {},
+      cb
+    );
+  }
+
+  public importStreamDeckPack(
+    file: File,
+    mode: "merge" | "replace",
+    confirmOverwrite: boolean,
+    cb: (err: Error | null, status: number, data: { deck?: any; report?: StreamDeckImportReport } | null) => void,
+    armToken?: string
+  ): void {
+    var url = "/api/v1/deck/import/streamdeck?mode=" + encodeURIComponent(mode);
+    if (confirmOverwrite) {
+      url += "&confirmOverwrite=true";
+    }
+    var extraHeaders: Record<string, string> | undefined = undefined;
+    if (armToken) {
+      extraHeaders = { "X-Cyberdeck-Arm-Token": armToken };
+    }
+    this.uploadFile(url, file, cb, extraHeaders);
   }
 
   /**

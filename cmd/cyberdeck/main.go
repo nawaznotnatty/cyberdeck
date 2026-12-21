@@ -3,8 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,6 +24,7 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/app"
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/discovery"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 	"github.com/nawaznotnatty/cyberdeck/internal/mcp"
@@ -31,6 +36,7 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/media"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/mirror"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/pty"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/streamdeck"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/telemetry"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/tray"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/window"
@@ -160,6 +166,25 @@ func main() {
 	pluginHost := plugins.NewHost(*safeMode)
 	defer pluginHost.Close()
 
+	trustedKeys, err := plugins.NewTrustedKeyStore(*configDir)
+	if err != nil {
+		logger.Error("failed to initialize trusted plugin key store", "error", err)
+		os.Exit(1)
+	}
+	pluginHost.SetTrustedKeys(trustedKeys)
+
+	fwStore, err := transport.NewFirmwareStore(*configDir, logger)
+	if err != nil {
+		logger.Error("failed to initialize firmware store", "error", err)
+		os.Exit(1)
+	}
+
+	webrtcMgr := mirror.NewWebRTCManager(bundle.Mirror, logger)
+	defer func() { _ = webrtcMgr.Close() }()
+
+	sdMgr := streamdeck.NewManager(nil, logger)
+	sdMgr.SetIconResolver(makeStreamDeckIconResolver(*configDir))
+
 	engine := app.NewEngine(st, ms, hub, bundle, logger)
 	if ps, ok := bundle.Feeds.(providers.ServiceProbeSetter); ok && ps != nil {
 		engine.SetProbeSyncer(func(probes []domain.ServiceProbe) {
@@ -174,6 +199,7 @@ func main() {
 	st.SetDeckUpdateHook(func(d domain.Deck) {
 		hub.Publish(transport.Envelope{Type: "deck.updated", Payload: d}, domain.ScopeHUDView)
 		engine.SyncServiceProbes(d.ServiceProbes)
+		syncActivePageToStreamDeck(sdMgr, d)
 	})
 	engine.SetPluginInvoker(func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error) {
 		return pluginHost.Invoke(ctx, pluginID, action, plugins.InvokeContext{
@@ -206,6 +232,7 @@ func main() {
 
 	srv.OnCommand = engine.HandleCommand
 	engine.SetArmVerifier(srv.ConsumeArmToken)
+	srv.SetFirmwareStore(fwStore)
 	srv.OnTelemetry = func(ctx context.Context) domain.TelemetrySnapshot { return engine.LatestTelemetry() }
 	srv.OnHostState = engine.HostState
 	srv.OnCapabilities = func(ctx context.Context) domain.CapabilityManifest {
@@ -216,16 +243,17 @@ func main() {
 			SafeMode:         *safeMode,
 			HostState:        engine.HostState(),
 			Providers: map[string]any{
-				"telemetry": bundle.Telemetry.Capability(),
-				"audio":     bundle.Audio.Capability(),
-				"media":     bundle.Media.Capability(),
-				"input":     bundle.Input.Capability(),
-				"mirror":    bundle.Mirror.Capability(),
-				"pty":       bundle.PTY.Capability(),
-				"window":    bundle.Window.Capability(),
-				"feeds":     capOrNA(bundle.Feeds),
-				"tray":      bundle.Tray.Capability(),
-				"webrtc":    providers.CapabilityInfo{Available: false, Backend: "mjpeg-primary", Detail: "MJPEG stream active at /api/v1/mirror/stream"},
+				"telemetry":  bundle.Telemetry.Capability(),
+				"audio":      bundle.Audio.Capability(),
+				"media":      bundle.Media.Capability(),
+				"input":      bundle.Input.Capability(),
+				"mirror":     bundle.Mirror.Capability(),
+				"pty":        bundle.PTY.Capability(),
+				"window":     bundle.Window.Capability(),
+				"feeds":      capOrNA(bundle.Feeds),
+				"tray":       bundle.Tray.Capability(),
+				"webrtc":     providers.CapabilityInfo{Available: true, Backend: "pion-webrtc-v4", Detail: "Pure-Go WebRTC DataChannel signaling at /api/v1/mirror/webrtc/offer (MJPEG fallback at /api/v1/mirror/stream)"},
+				"streamdeck": sdMgr.Capability(),
 			},
 		}
 	}
@@ -233,6 +261,9 @@ func main() {
 		return map[string]any{"plugins": pluginHost.List(), "safeMode": pluginHost.SafeMode()}
 	}
 	srv.OnTogglePlugin = pluginHost.SetEnabled
+	srv.OnListPluginKeys = trustedKeys.List
+	srv.OnAddPluginKey = trustedKeys.Add
+	srv.OnRemovePluginKey = trustedKeys.Remove
 	srv.OnListApproval = func() any {
 		return map[string]any{"approvals": engine.ListApprovals()}
 	}
@@ -243,6 +274,56 @@ func main() {
 	srv.OnMirrorStream = func(w http.ResponseWriter, r *http.Request) {
 		mirror.StreamMJPEG(bundle.Mirror, w, r)
 	}
+	srv.OnMirrorOffer = webrtcMgr.HandleOffer
+	srv.OnListTemplates = domain.StarterTemplates
+	srv.OnDeckUpdated = func(_ domain.Deck) {
+		engine.RecomputeCachedState()
+	}
+	srv.OnListAudioProfiles = engine.ListAudioProfiles
+	srv.OnSaveAudioProfile = func(ctx context.Context, profID, name, clientID string, explicit *domain.AudioRoutingProfile) (domain.AudioRoutingProfile, int, error) {
+		saved, err := engine.SaveAudioProfileSnapshot(ctx, profID, name, clientID, explicit)
+		if err != nil {
+			if errors.Is(err, app.ErrAudioProviderUnavailable) {
+				return domain.AudioRoutingProfile{}, http.StatusServiceUnavailable, err
+			}
+			return domain.AudioRoutingProfile{}, http.StatusBadRequest, err
+		}
+		return saved, http.StatusOK, nil
+	}
+	srv.OnApplyAudioProfile = func(ctx context.Context, deviceID, profileID string) (any, int, error) {
+		stAudio, warnings, err := engine.ApplyAudioProfile(ctx, deviceID, profileID)
+		if err != nil {
+			if errors.Is(err, app.ErrAudioProfileNotFound) {
+				return nil, http.StatusNotFound, err
+			}
+			if errors.Is(err, app.ErrAudioProviderUnavailable) {
+				return nil, http.StatusServiceUnavailable, err
+			}
+			return nil, http.StatusBadRequest, err
+		}
+		_, appliedID := engine.ListAudioProfiles(deviceID)
+		if appliedID == "" {
+			appliedID = profileID
+		}
+		return map[string]any{
+			"profileId":  appliedID,
+			"audioState": stAudio,
+			"warnings":   warnings,
+		}, http.StatusOK, nil
+	}
+	srv.OnDeleteAudioProfile = func(ctx context.Context, profID string) (int, error) {
+		if err := engine.DeleteAudioProfile(ctx, profID); err != nil {
+			if errors.Is(err, app.ErrAudioProfileNotFound) {
+				return http.StatusNotFound, err
+			}
+			return http.StatusBadRequest, err
+		}
+		return http.StatusOK, nil
+	}
+	srv.OnListStreamDeckDevices = func() ([]streamdeck.DeviceInfo, providers.CapabilityInfo) {
+		return sdMgr.Devices(), sdMgr.Capability()
+	}
+	srv.OnSetStreamDeckBrightness = sdMgr.SetBrightness
 	srv.OnPTY = func(w http.ResponseWriter, r *http.Request, dev transport.DeviceContext) {
 		transport.ServePTYWS(bundle.PTY, 15*time.Second, 10*time.Second, w, r)
 	}
@@ -293,6 +374,7 @@ func main() {
 			MediaTitle: mediaTitle,
 		}
 	}, nil, logger)
+	einkSvc.SetFirmwareStore(fwStore)
 	srv.OnRenderPNG = einkSvc.ServePNG
 	srv.OnDisplayJSON = einkSvc.ServeDisplayJSON
 	srv.MountStatic(transport.NewStaticHandler())
@@ -303,6 +385,14 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if err := sdMgr.Start(ctx, func(keyIdx int) {
+		handleStreamDeckKeyPress(ctx, sdMgr, st, engine, keyIdx, logger)
+	}); err != nil {
+		logger.Warn("streamdeck start failed", "error", err)
+	}
+	defer sdMgr.Stop()
+	syncActivePageToStreamDeck(sdMgr, st.GetDeck())
 
 	// Collect initial telemetry immediately so /api/v1/telemetry & e-ink PNG are warm from second 0.
 	collectOnce := func() {
@@ -517,4 +607,113 @@ func runDoctor(configDir string, legacyHTTP, safe bool, b providers.Bundle) {
 	printCap("Window", b.Window.Capability())
 	printCap("Feeds", capOrNA(b.Feeds))
 	printCap("Tray", b.Tray.Capability())
+	printCap("WebRTC", providers.CapabilityInfo{Available: true, Backend: "pion-webrtc-v4", Detail: "Pure-Go WebRTC DataChannel"})
+	printCap("StreamDeck", streamdeck.NewManager(nil, nil).Capability())
+}
+
+func makeStreamDeckIconResolver(stateDir string) streamdeck.IconResolver {
+	return func(w domain.MultiSpanWidget) image.Image {
+		if w.Config == nil {
+			return nil
+		}
+		rawURL, _ := w.Config["iconUrl"].(string)
+		const prefix = "/api/v1/icons/"
+		if !strings.HasPrefix(rawURL, prefix) {
+			return nil
+		}
+		rest := strings.TrimPrefix(rawURL, prefix)
+		parts := strings.SplitN(rest, "/", 2)
+		if len(parts) != 2 {
+			return nil
+		}
+		pack, err := fsutil.SanitizeName(parts[0], 120)
+		if err != nil {
+			return nil
+		}
+		name, err := fsutil.SanitizeName(parts[1], 180)
+		if err != nil {
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(name), ".svg") {
+			return nil
+		}
+		resolved, err := fsutil.NewSandboxDir(filepath.Join(stateDir, "icons", pack)).ResolveRead(name)
+		if err != nil {
+			return nil
+		}
+		f, err := os.Open(resolved)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		img, _, err := image.Decode(f)
+		if err != nil {
+			return nil
+		}
+		return img
+	}
+}
+
+func syncActivePageToStreamDeck(sdMgr *streamdeck.Manager, deck domain.Deck) {
+	if sdMgr == nil || len(deck.Pages) == 0 {
+		return
+	}
+	page := deck.Pages[0]
+	for _, p := range deck.Pages {
+		if p.ID == deck.ActivePageID {
+			page = p
+			break
+		}
+	}
+	_ = sdMgr.SyncPage(page)
+}
+
+func handleStreamDeckKeyPress(ctx context.Context, sdMgr *streamdeck.Manager, st *store.Store, engine *app.Engine, keyIdx int, logger *slog.Logger) {
+	w, ok := sdMgr.WidgetAtKey("", keyIdx)
+	if !ok || w.Action == nil {
+		return
+	}
+	switch w.Action.Kind {
+	case "page":
+		if w.Action.Target == "" {
+			return
+		}
+		_, err := st.UpdateDeck(func(d *domain.Deck) error {
+			d.ActivePageID = w.Action.Target
+			return nil
+		})
+		if err != nil {
+			logger.Debug("streamdeck page switch failed", "target", w.Action.Target, "error", err)
+		}
+	case "macro", "media", "audio":
+		dc := transport.DeviceContext{
+			Device: domain.PairedDevice{
+				ID:    "streamdeck-hid",
+				Name:  "Stream Deck HID",
+				Type:  "hardware",
+				Owner: true,
+			},
+			Scopes: []domain.Scope{
+				domain.ScopeHUDView,
+				domain.ScopeMacrosExec,
+				domain.ScopeAudioWrite,
+			},
+		}
+		action := w.Action.Kind + ".exec"
+		switch w.Action.Kind {
+		case "macro":
+			action = "macro.exec"
+		case "media":
+			action = "media.cmd"
+		case "audio":
+			action = "audio.set"
+		}
+		if _, _, err := engine.HandleCommand(ctx, dc, transport.CommandRequest{
+			Action: action,
+			Target: w.Action.Target,
+			Params: w.Action.Params,
+		}); err != nil {
+			logger.Debug("streamdeck key action failed", "action", action, "target", w.Action.Target, "error", err)
+		}
+	}
 }

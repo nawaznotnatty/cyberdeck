@@ -22,6 +22,7 @@ export type ApprovalStatus = "pending" | "approved" | "denied" | "timeout";
 export type MacroStepKind = "macro" | "media" | "audio" | "note" | "delay";
 export type FeedbackKind = "boolean" | "advanced";
 export type WidgetActionKind = "macro" | "page" | "audio" | "media" | "command" | "plugin" | "none";
+export type MirrorMode = "auto" | "webrtc" | "mjpeg";
 export type WidgetType =
   | "button"
   | "toggle"
@@ -166,6 +167,81 @@ export interface TriggerCollection {
   triggers: Array<{ id: string; name: string; enabled: boolean; event: string; condition?: string }>;
 }
 
+export interface AudioAppRule {
+  appId?: string;
+  name: string;
+  volume: number;
+  muted: boolean;
+}
+
+export interface AudioRoutingProfile {
+  id: string;
+  name: string;
+  clientId?: string;
+  masterVolume: number;
+  masterMuted: boolean;
+  outputDevice?: string;
+  apps?: AudioAppRule[];
+  updatedAt?: string;
+}
+
+export interface StarterTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  pageCount: number;
+  widgetCount: number;
+  deck: DeckDef;
+}
+
+export interface StreamDeckModelSpec {
+  pid: number;
+  name: string;
+  cols: number;
+  rows: number;
+  keyCount: number;
+  keyWidth: number;
+  keyHeight: number;
+  imageFormat: string;
+  gen: number;
+  packetSize: number;
+  headerSize: number;
+  keyReportOffset: number;
+  flipH: boolean;
+  flipV: boolean;
+  rotate90: boolean;
+}
+
+export interface StreamDeckDeviceInfo {
+  path: string;
+  vendorId: number;
+  productId: number;
+  serial?: string;
+  productName?: string;
+  manufacturer?: string;
+  model: StreamDeckModelSpec;
+}
+
+export interface StreamDeckImportReport {
+  kind: string;
+  name: string;
+  packSlug: string;
+  pagesAdded: number;
+  widgetsAdded: number;
+  iconsImported: number;
+  warnings: string[];
+}
+
+export interface WebRTCAnswerResponse {
+  type: string;
+  sdp: string;
+  sessionId: string;
+  transport: string;
+  channel: string;
+  iceServers: string[];
+}
+
 export interface DeckDef {
   version: number;
   name: string;
@@ -180,6 +256,7 @@ export interface DeckDef {
   collections: TriggerCollection[];
   macros: MacroDef[];
   serviceProbes?: ServiceProbe[];
+  audioProfiles?: AudioRoutingProfile[];
   allowlistedMcpActions?: string[];
 }
 

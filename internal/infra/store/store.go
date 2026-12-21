@@ -29,6 +29,7 @@ type ExportBundle struct {
 // Store persists deck configuration, paired devices, and notes atomically with rolling backups.
 type Store struct {
 	mu           sync.RWMutex
+	deckMu       sync.Mutex
 	dir          string
 	backupDir    string
 	maxBackups   int
@@ -89,8 +90,43 @@ func (s *Store) GetDeck() domain.Deck {
 
 // SaveDeck executes: validate -> write temp file -> fsync -> atomic rename -> update cache -> publish delta.
 func (s *Store) SaveDeck(deck domain.Deck) error {
+	s.deckMu.Lock()
+	saved, hook, err := s.saveDeckLocked(deck)
+	s.deckMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if hook != nil {
+		hook(saved)
+	}
+	return nil
+}
+
+// UpdateDeck serializes read-modify-validate-atomic-save operations on the authoritative deck.
+func (s *Store) UpdateDeck(fn func(*domain.Deck) error) (domain.Deck, error) {
+	if fn == nil {
+		return domain.Deck{}, errors.New("deck update callback is nil")
+	}
+	s.deckMu.Lock()
+	cur := s.GetDeck()
+	if err := fn(&cur); err != nil {
+		s.deckMu.Unlock()
+		return domain.Deck{}, err
+	}
+	saved, hook, err := s.saveDeckLocked(cur)
+	s.deckMu.Unlock()
+	if err != nil {
+		return domain.Deck{}, err
+	}
+	if hook != nil {
+		hook(cloneDeck(saved))
+	}
+	return saved, nil
+}
+
+func (s *Store) saveDeckLocked(deck domain.Deck) (domain.Deck, func(domain.Deck), error) {
 	if err := deck.Validate(); err != nil {
-		return fmt.Errorf("validate deck: %w", err)
+		return domain.Deck{}, nil, fmt.Errorf("validate deck: %w", err)
 	}
 	deck.UpdatedAt = time.Now().UTC()
 	if deck.Version <= 0 {
@@ -98,20 +134,18 @@ func (s *Store) SaveDeck(deck domain.Deck) error {
 	}
 	raw, err := json.MarshalIndent(deck, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal deck: %w", err)
+		return domain.Deck{}, nil, fmt.Errorf("marshal deck: %w", err)
 	}
 	path := filepath.Join(s.dir, "deck.json")
 	if err := WriteFileAtomic(path, raw, 0o600); err != nil {
-		return fmt.Errorf("persist deck: %w", err)
+		return domain.Deck{}, nil, fmt.Errorf("persist deck: %w", err)
 	}
+	saved := cloneDeck(deck)
 	s.mu.Lock()
-	s.deck = cloneDeck(deck)
+	s.deck = saved
 	hook := s.onDeckUpdate
 	s.mu.Unlock()
-	if hook != nil {
-		hook(cloneDeck(deck))
-	}
-	return nil
+	return cloneDeck(saved), hook, nil
 }
 
 // ListDevices returns all paired devices (public view without credential hashes).
@@ -354,13 +388,17 @@ func (s *Store) Import(data []byte) error {
 	if err != nil {
 		return err
 	}
+	s.deckMu.Lock()
 	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "deck.json"), rawDeck, 0o600); err != nil {
+		s.deckMu.Unlock()
 		return err
 	}
 	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
+		s.deckMu.Unlock()
 		return err
 	}
 	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "notes.json"), rawNotes, 0o600); err != nil {
+		s.deckMu.Unlock()
 		return err
 	}
 	s.mu.Lock()
@@ -369,6 +407,7 @@ func (s *Store) Import(data []byte) error {
 	s.notes = append([]domain.NoteEntry(nil), bundle.Notes...)
 	hook := s.onDeckUpdate
 	s.mu.Unlock()
+	s.deckMu.Unlock()
 	if hook != nil {
 		hook(cloneDeck(bundle.Deck))
 	}
@@ -464,6 +503,9 @@ func (s *Store) loadDeck() error {
 	if err := json.Unmarshal(raw, &deck); err != nil {
 		return fmt.Errorf("parse deck.json: %w", err)
 	}
+	if deck.AudioProfiles == nil {
+		deck.AudioProfiles = domain.DefaultAudioProfiles()
+	}
 	if err := deck.Validate(); err != nil {
 		return fmt.Errorf("invalid deck.json: %w", err)
 	}
@@ -527,19 +569,23 @@ func cloneDeck(d domain.Deck) domain.Deck {
 	if err := json.Unmarshal(raw, &cp); err != nil {
 		return d
 	}
+	if d.AudioProfiles != nil && cp.AudioProfiles == nil {
+		cp.AudioProfiles = []domain.AudioRoutingProfile{}
+	}
 	return cp
 }
 
 // DefaultDeck creates a clean zero-config industrial monochrome deck on first boot.
 func DefaultDeck() domain.Deck {
 	return domain.Deck{
-		Version:      1,
-		Name:         "Cyberdeck Primary",
-		Theme:        "dark",
-		ClockMode:    "dotmatrix",
-		Columns:      6,
-		Rows:         4,
-		ActivePageID: "overview",
+		Version:       1,
+		Name:          "Cyberdeck Primary",
+		Theme:         "dark",
+		ClockMode:     "dotmatrix",
+		Columns:       6,
+		Rows:          4,
+		ActivePageID:  "overview",
+		AudioProfiles: domain.DefaultAudioProfiles(),
 		StickyWidgets: []domain.MultiSpanWidget{
 			{
 				ID:      "sticky-clock",

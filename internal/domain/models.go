@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -93,21 +94,66 @@ func NormalizeScopes(in []Scope) ([]Scope, error) {
 
 // Deck is the authoritative configuration model persisted atomically.
 type Deck struct {
-	Version        int                 `json:"version"`
-	Name           string              `json:"name"`
-	Theme          string              `json:"theme"`     // dark | light | eink
-	ClockMode      string              `json:"clockMode"` // dotmatrix | mono | off
-	Columns        int                 `json:"columns"`
-	Rows           int                 `json:"rows"`
-	ActivePageID   string              `json:"activePageId"`
-	StickyWidgets  []MultiSpanWidget   `json:"stickyWidgets"`
-	Pages          []Page              `json:"pages"`
-	Expressions    []ExpressionVar     `json:"expressions"`
-	Collections    []TriggerCollection `json:"collections"`
-	Macros         []MacroDef          `json:"macros"`
-	AllowlistedMCP []string            `json:"allowlistedMcpActions"`
-	ServiceProbes  []ServiceProbe      `json:"serviceProbes,omitempty"`
-	UpdatedAt      time.Time           `json:"updatedAt"`
+	Version        int                   `json:"version"`
+	Name           string                `json:"name"`
+	Theme          string                `json:"theme"`     // dark | light | eink
+	ClockMode      string                `json:"clockMode"` // dotmatrix | mono | off
+	Columns        int                   `json:"columns"`
+	Rows           int                   `json:"rows"`
+	ActivePageID   string                `json:"activePageId"`
+	StickyWidgets  []MultiSpanWidget     `json:"stickyWidgets"`
+	Pages          []Page                `json:"pages"`
+	Expressions    []ExpressionVar       `json:"expressions"`
+	Collections    []TriggerCollection   `json:"collections"`
+	Macros         []MacroDef            `json:"macros"`
+	AllowlistedMCP []string              `json:"allowlistedMcpActions"`
+	ServiceProbes  []ServiceProbe        `json:"serviceProbes,omitempty"`
+	AudioProfiles  []AudioRoutingProfile `json:"audioProfiles"`
+	UpdatedAt      time.Time             `json:"updatedAt"`
+}
+
+// AudioAppRule defines a target volume and mute state for an application audio stream.
+type AudioAppRule struct {
+	AppID  string  `json:"appId,omitempty"`
+	Name   string  `json:"name"`
+	Volume float64 `json:"volume"` // [0.0..1.5]
+	Muted  bool    `json:"muted"`
+}
+
+// AudioRoutingProfile stores a named master and per-app audio routing snapshot preset.
+type AudioRoutingProfile struct {
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	ClientID     string         `json:"clientId,omitempty"` // optional per-client association
+	MasterVolume float64        `json:"masterVolume"`       // [0.0..1.5]
+	MasterMuted  bool           `json:"masterMuted"`
+	OutputDevice string         `json:"outputDevice,omitempty"`
+	Apps         []AudioAppRule `json:"apps,omitempty"`
+	UpdatedAt    time.Time      `json:"updatedAt,omitempty"`
+}
+
+// DefaultAudioProfiles returns the built-in named audio routing presets.
+func DefaultAudioProfiles() []AudioRoutingProfile {
+	return []AudioRoutingProfile{
+		{
+			ID:           "focus",
+			Name:         "Focus",
+			MasterVolume: 0.35,
+			MasterMuted:  false,
+		},
+		{
+			ID:           "call",
+			Name:         "Call",
+			MasterVolume: 0.70,
+			MasterMuted:  false,
+		},
+		{
+			ID:           "stream",
+			Name:         "Stream",
+			MasterVolume: 0.85,
+			MasterMuted:  false,
+		},
+	}
 }
 
 // ServiceProbe configures a Service Radar HTTP(S) or TCP probe inside a Deck.
@@ -442,6 +488,25 @@ func (d *Deck) Validate() error {
 			return fmt.Errorf("serviceProbe[%d] target %q must start with http://, https://, or tcp://", i, sp.Target)
 		}
 	}
+	profileIDs := make(map[string]bool, len(d.AudioProfiles))
+	for i, ap := range d.AudioProfiles {
+		normID := strings.ToLower(strings.TrimSpace(ap.ID))
+		if normID == "" {
+			return fmt.Errorf("audioProfile[%d] id is required", i)
+		}
+		if profileIDs[normID] {
+			return fmt.Errorf("duplicate audioProfile id: %q", ap.ID)
+		}
+		profileIDs[normID] = true
+		if !isValidAudioVolume(ap.MasterVolume) {
+			return fmt.Errorf("audioProfile %q masterVolume %v out of range [0.0..1.5]", ap.ID, ap.MasterVolume)
+		}
+		for j, app := range ap.Apps {
+			if !isValidAudioVolume(app.Volume) {
+				return fmt.Errorf("audioProfile %q app[%d] volume %v out of range [0.0..1.5]", ap.ID, j, app.Volume)
+			}
+		}
+	}
 	macroMap := make(map[string]MacroDef, len(d.Macros))
 	for _, m := range d.Macros {
 		if len(m.Steps) > 16 {
@@ -453,6 +518,17 @@ func (d *Deck) Validate() error {
 			case "macro", "media", "audio", "note", "delay":
 			default:
 				return fmt.Errorf("macro %q step[%d] invalid kind %q", m.ID, i, step.Kind)
+			}
+			if step.Kind == "audio" {
+				if step.Target == "profile" {
+					if len(step.Args) == 0 || strings.TrimSpace(step.Args[0]) == "" {
+						return fmt.Errorf("macro %q step[%d] audio profile step requires non-empty args[0]", m.ID, i)
+					}
+				} else if strings.HasPrefix(step.Target, "profile:") {
+					if strings.TrimSpace(strings.TrimPrefix(step.Target, "profile:")) == "" {
+						return fmt.Errorf("macro %q step[%d] audio profile step requires non-empty profile id", m.ID, i)
+					}
+				}
 			}
 			if step.DelayMs < 0 || step.DelayMs > 5000 {
 				return fmt.Errorf("macro %q step[%d] delayMs %d out of range [0..5000]", m.ID, i, step.DelayMs)
@@ -475,6 +551,10 @@ func (d *Deck) Validate() error {
 		}
 	}
 	return nil
+}
+
+func isValidAudioVolume(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0.0 && v <= 1.5
 }
 
 func isValidProbeTarget(target string) bool {

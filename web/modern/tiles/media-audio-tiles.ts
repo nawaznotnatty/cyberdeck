@@ -1,10 +1,159 @@
 import { drawDotVinyl } from "../../runtime/dotmatrix";
-import { MultiSpanWidget } from "../../runtime/types";
+import { AudioRoutingProfile, MultiSpanWidget } from "../../runtime/types";
 import { createIcon, setBtnContent } from "../icons";
-import { AppStore, getPalette, getTheme, isMediaPlaying } from "../store";
+import { AppStore, DEFAULT_AUDIO_PROFILES, getPalette, getTheme, isMediaPlaying } from "../store";
 import { createEmptyState } from "../ui";
 import { prefersReducedMotion } from "../view-transition";
 import { TileContext, TileContextMeta, TileRenderer } from "./context";
+
+function getEffectiveProfiles(ctx: TileContext): AudioRoutingProfile[] {
+  return ctx.state.audioProfiles && ctx.state.audioProfiles.length > 0
+    ? ctx.state.audioProfiles
+    : DEFAULT_AUDIO_PROFILES;
+}
+
+function populateProfileButtons(
+  bar: HTMLElement,
+  labelEl: HTMLElement,
+  ctx: TileContext
+): void {
+  const profiles = getEffectiveProfiles(ctx);
+  const active = ctx.state.activeAudioProfile || "";
+  let activeName = active;
+  for (const p of profiles) {
+    if (p.id === active || p.id.toLowerCase() === active.toLowerCase()) {
+      activeName = p.name || p.id;
+      break;
+    }
+  }
+  labelEl.textContent = "PROFILE: " + (activeName ? activeName.toUpperCase() : "NONE");
+  bar.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const prof of profiles) {
+    const isActive = Boolean(active && (prof.id === active || prof.id.toLowerCase() === active.toLowerCase()));
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-pill audio-profile-btn" + (isActive ? " btn-crimson" : "");
+    btn.dataset.profileId = prof.id;
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+    btn.textContent = String(prof.name || prof.id).toUpperCase();
+    btn.onclick = () => {
+      ctx.actions.vibrate(15);
+      ctx.actions.sendCommand("audio.profile.apply", prof.id, {}, (err, res) => {
+        if (err) {
+          ctx.actions.showToast("Audio profile failed: " + err.message, "error");
+          return;
+        }
+        const appliedId = res && res.profileId ? String(res.profileId) : prof.id;
+        ctx.actions.setActiveAudioProfile(appliedId);
+        if (res && res.audioState) {
+          ctx.actions.setAudioState(res.audioState);
+        }
+        ctx.actions.patchTilesByType("fader");
+        ctx.actions.patchTilesByType("mixer");
+        ctx.actions.patchTilesByType("toggle");
+        const warns = res && Array.isArray(res.warnings) && res.warnings.length ? " (" + res.warnings[0] + ")" : "";
+        ctx.actions.showToast("Profile " + String(prof.name || prof.id).toUpperCase() + " active" + warns, "ok");
+      });
+    };
+    frag.appendChild(btn);
+  }
+  bar.appendChild(frag);
+}
+
+function buildAudioProfileControls(ctx: TileContext): HTMLElement {
+  const wrap = document.createElement("div");
+  wrap.className = "audio-profiles-wrap";
+
+  const head = document.createElement("div");
+  head.className = "audio-profiles-head";
+  const lbl = document.createElement("span");
+  lbl.className = "mono tiny muted";
+  lbl.dataset.role = "audio-profile-label";
+  head.appendChild(lbl);
+
+  const bar = document.createElement("div");
+  bar.className = "audio-profiles-bar";
+  bar.dataset.role = "audio-profiles-bar";
+  populateProfileButtons(bar, lbl, ctx);
+
+  const snapRow = document.createElement("div");
+  snapRow.className = "audio-snapshot-row";
+  const inp = document.createElement("input");
+  inp.type = "text";
+  inp.className = "input mono audio-snapshot-inp";
+  inp.placeholder = "Snapshot name (or active)";
+  inp.setAttribute("aria-label", "Audio snapshot profile name");
+
+  const snapBtn = document.createElement("button");
+  snapBtn.type = "button";
+  snapBtn.className = "btn btn-pill audio-snapshot-btn";
+  setBtnContent(snapBtn, "save", "SAVE SNAPSHOT");
+  snapBtn.onclick = () => {
+    ctx.actions.vibrate(15);
+    const rawName = inp.value.trim();
+    const profiles = getEffectiveProfiles(ctx);
+    let profileId = "";
+    let profileName = "";
+    if (rawName) {
+      profileName = rawName;
+      profileId = rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      if (!profileId) profileId = "custom-" + Date.now().toString(36);
+    } else if (ctx.state.activeAudioProfile) {
+      profileId = ctx.state.activeAudioProfile;
+      const existing = profiles.find((p) => p.id === profileId);
+      profileName = existing ? existing.name : profileId;
+    } else {
+      profileId = "custom-" + Date.now().toString(36);
+      profileName = "Custom";
+    }
+
+    snapBtn.disabled = true;
+    ctx.actions.sendCommand("audio.profile.save", profileId, { id: profileId, name: profileName }, (err, saved) => {
+      snapBtn.disabled = false;
+      if (err) {
+        ctx.actions.showToast("Snapshot failed: " + err.message, "error");
+        return;
+      }
+      const nextProf: AudioRoutingProfile =
+        saved && saved.id
+          ? (saved as AudioRoutingProfile)
+          : {
+              id: profileId,
+              name: profileName,
+              masterVolume: Number(ctx.state.audioState.masterVolume) || 0.5,
+              masterMuted: Boolean(ctx.state.audioState.masterMuted),
+            };
+      const curList = profiles.slice();
+      const idx = curList.findIndex((p) => p.id.toLowerCase() === nextProf.id.toLowerCase());
+      if (idx >= 0) curList[idx] = nextProf;
+      else curList.push(nextProf);
+      ctx.actions.setAudioProfiles(curList, nextProf.id);
+      inp.value = "";
+      ctx.actions.patchTilesByType("fader");
+      ctx.actions.patchTilesByType("mixer");
+      ctx.actions.showToast("Snapshot saved: " + nextProf.name, "ok");
+    });
+  };
+  snapRow.appendChild(inp);
+  snapRow.appendChild(snapBtn);
+
+  wrap.appendChild(head);
+  wrap.appendChild(bar);
+  wrap.appendChild(snapRow);
+  return wrap;
+}
+
+function syncAudioProfileControls(elNode: HTMLElement, ctx: TileContext): void {
+  const lbl = elNode.querySelector<HTMLElement>('[data-role="audio-profile-label"]');
+  const bar = elNode.querySelector<HTMLElement>('[data-role="audio-profiles-bar"]');
+  if (lbl && bar) {
+    populateProfileButtons(bar, lbl, ctx);
+  }
+}
 
 export function renderVinylOnce(meta: TileContextMeta, playing: boolean, angle: number): void {
   const pal = meta.palette;
@@ -171,12 +320,14 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       row.appendChild(read);
       row.appendChild(muteBtn);
       body.appendChild(row);
+      body.appendChild(buildAudioProfileControls(ctx));
       return body;
     }
 
     // mixer
     const list = document.createElement("div");
     list.className = "list-tight";
+    list.dataset.role = "mixer-list";
     const apps: any[] = ctx.state.audioState.apps || [];
     if (!apps.length) {
       list.appendChild(
@@ -191,6 +342,7 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       for (const app of apps) {
         const row = document.createElement("div");
         row.className = "fader-row";
+        row.dataset.appId = String(app.id || "");
         const lbl = document.createElement("span");
         lbl.className = "mono tiny mixer-label";
         lbl.textContent = String(app.name || app.id).slice(0, 18);
@@ -215,6 +367,7 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       list.appendChild(frag);
     }
     body.appendChild(list);
+    body.appendChild(buildAudioProfileControls(ctx));
     return body;
   },
   patch(elNode: HTMLElement, w: MultiSpanWidget, ctx: TileContext): boolean {
@@ -232,6 +385,34 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       muteBtn.className = "btn btn-pill" + (muted ? " btn-crimson" : "");
       muteBtn.setAttribute("aria-pressed", muted ? "true" : "false");
       setBtnContent(muteBtn, muted ? "mute" : "volume", muted ? "MUTED" : "MUTE");
+      syncAudioProfileControls(elNode, ctx);
+      return true;
+    }
+    if (w.type === "mixer") {
+      syncAudioProfileControls(elNode, ctx);
+      const list = elNode.querySelector<HTMLElement>('[data-role="mixer-list"]');
+      if (!list) return false;
+      const apps: any[] = ctx.state.audioState.apps || [];
+      const rows = list.querySelectorAll<HTMLElement>(".fader-row");
+      if (apps.length !== rows.length) {
+        // Avoid tearing down DOM if user is typing in snapshot input.
+        const snapInp = elNode.querySelector<HTMLInputElement>(".audio-snapshot-inp");
+        if (snapInp && document.activeElement === snapInp) return true;
+        return false;
+      }
+      for (let i = 0; i < apps.length; i++) {
+        const row = rows[i];
+        if ((row.dataset.appId || "") !== String(apps[i].id || "")) {
+          return false;
+        }
+        const sl = row.querySelector<HTMLInputElement>('input[type="range"]');
+        const rd = row.querySelector<HTMLElement>(".fader-read");
+        if (sl && rd && document.activeElement !== sl) {
+          const valStr = String(Math.round((apps[i].volume || 0) * 100));
+          sl.value = valStr;
+          rd.textContent = valStr + "%";
+        }
+      }
       return true;
     }
     return false;

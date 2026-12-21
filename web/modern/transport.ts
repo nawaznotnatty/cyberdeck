@@ -1,12 +1,21 @@
 import { CyberdeckClient, TransportKind } from "../runtime/client";
-import { DeckDef, MAX_CHART_POINTS, MultiSpanWidget, TelemetrySnapshot, WireEnvelope } from "../runtime/types";
+import {
+  AudioRoutingProfile,
+  DeckDef,
+  MAX_CHART_POINTS,
+  MultiSpanWidget,
+  TelemetrySnapshot,
+  WireEnvelope,
+} from "../runtime/types";
 import { EditorController } from "./editor";
 import { ModalsController } from "./modals";
 import { nativeVibrate } from "./native-bridge";
 import { PairingController } from "./pairing";
 import {
   AppStore,
+  DEFAULT_AUDIO_PROFILES,
   applyFeedbackMap,
+  cleanupMirrorResources,
   createEmptyMetricHistories,
   getActivePage,
   getPalette,
@@ -42,6 +51,7 @@ export interface TransportController {
   syncRenderedDeckFromCanonical(): void;
   patchTileById(widgetId: string): void;
   patchTilesByType(tileType: string): void;
+  cleanupMirror(): void;
   flushOnVisible(): void;
   initListeners(): void;
 }
@@ -109,6 +119,12 @@ export function createTransportController(
     patchTilesByType("terminal");
   };
 
+  const cleanupMirror = (): void => {
+    cleanupMirrorResources(store.state.mirror);
+    store.state.mirror.streaming = false;
+    store.state.mirror.activeTransport = "none";
+  };
+
   const getTileContext = (): TileContext => {
     const s = store.state;
     const pal = getPalette();
@@ -122,6 +138,8 @@ export function createTransportController(
         capabilities: s.capabilities,
         mediaState: s.mediaState,
         audioState: s.audioState,
+        audioProfiles: s.audioProfiles,
+        activeAudioProfile: s.activeAudioProfile,
         notes: s.notes,
         files: s.files,
         feedData: s.feedData,
@@ -147,8 +165,9 @@ export function createTransportController(
           }
           client.sendCommand(action, target, params, cb, armTok);
         },
-        requestJSON: (m, p, b, cb) => client.requestJSON(m, p, b, cb),
-        uploadFile: (p, f, cb) => client.uploadFile(p, f, cb),
+        requestJSON: (m, p, b, cb, extraHeaders) => client.requestJSON(m, p, b, cb, extraHeaders),
+        uploadFile: (p, f, cb, extraHeaders) => client.uploadFile(p, f, cb, extraHeaders),
+        sendWebRTCOffer: (req, cb) => client.sendWebRTCOffer(req, cb),
         authQuery: () => client.authQuery(),
         patchTileById,
         patchTilesByType,
@@ -158,8 +177,20 @@ export function createTransportController(
         setMediaState: (next) => {
           s.mediaState = next;
         },
+        setAudioState: (next) => {
+          s.audioState = next;
+        },
         setAudioMasterMuted: (muted) => {
           s.audioState.masterMuted = muted;
+        },
+        setAudioProfiles: (profiles: AudioRoutingProfile[], activeId?: string) => {
+          s.audioProfiles = profiles;
+          if (typeof activeId === "string") {
+            s.activeAudioProfile = activeId;
+          }
+        },
+        setActiveAudioProfile: (profileId: string) => {
+          s.activeAudioProfile = profileId;
         },
         setTouchpadSens: (sens) => {
           s.touchpadSens = sens;
@@ -169,6 +200,9 @@ export function createTransportController(
         },
         updateMirror: (patch) => {
           Object.assign(s.mirror, patch);
+        },
+        cleanupMirror: () => {
+          cleanupMirrorResources(s.mirror);
         },
         setUploadState: (isUploading, uploadStatus) => {
           s.isUploading = isUploading;
@@ -326,6 +360,9 @@ export function createTransportController(
     const page = getActivePage(store.state);
     if (!d || !page) return;
 
+    // Clean up active WebRTC peer connection / ObjectURL before unmounting the grid.
+    cleanupMirror();
+
     const activeEl = document.activeElement as HTMLElement | null;
     const focusId = activeEl && activeEl.id ? activeEl.id : "";
 
@@ -469,6 +506,11 @@ export function createTransportController(
       s.deck = projectDeckForProfile(s.canonicalDeck, s.currentProfile);
       s.activePageId =
         s.canonicalDeck.activePageId || (s.canonicalDeck.pages[0] && s.canonicalDeck.pages[0].id) || "";
+      if (Array.isArray(s.canonicalDeck.audioProfiles) && s.canonicalDeck.audioProfiles.length > 0) {
+        s.audioProfiles = s.canonicalDeck.audioProfiles.slice();
+      } else if (!s.audioProfiles.length) {
+        s.audioProfiles = DEFAULT_AUDIO_PROFILES.map((p) => ({ ...p }));
+      }
       deps.pairing.showShell();
       if (!s.hasMountedShell) {
         renderDeck();
@@ -555,6 +597,14 @@ export function createTransportController(
             s.notes = syncData.notes;
             patchTilesByType("notes");
           }
+          if (Array.isArray(syncData.audioProfiles) && syncData.audioProfiles.length > 0) {
+            s.audioProfiles = syncData.audioProfiles;
+          }
+          if (typeof syncData.activeAudioProfile === "string") {
+            s.activeAudioProfile = syncData.activeAudioProfile;
+          }
+          patchTilesByType("fader");
+          patchTilesByType("mixer");
         }
       });
       client.sendCommand("media.state", "", {}, (mErr, m) => {
@@ -598,8 +648,24 @@ export function createTransportController(
           s.canonicalDeck = env.payload;
           s.deck = projectDeckForProfile(s.canonicalDeck!, s.currentProfile);
           s.activePageId = s.canonicalDeck!.activePageId || s.activePageId;
+          if (Array.isArray(s.canonicalDeck!.audioProfiles) && s.canonicalDeck!.audioProfiles.length > 0) {
+            s.audioProfiles = s.canonicalDeck!.audioProfiles.slice();
+          }
           scheduleRenderDeck();
           if (s.editMode) deps.editor.renderEditor();
+        }
+        break;
+      case "audio.profile.applied":
+        if (env.payload) {
+          if (typeof env.payload.profileId === "string") {
+            s.activeAudioProfile = env.payload.profileId;
+          }
+          if (env.payload.audioState) {
+            s.audioState = env.payload.audioState;
+          }
+          patchTilesByType("fader");
+          patchTilesByType("mixer");
+          patchTilesByType("toggle");
         }
         break;
       case "agent.status":
@@ -715,6 +781,7 @@ export function createTransportController(
     syncRenderedDeckFromCanonical,
     patchTileById,
     patchTilesByType,
+    cleanupMirror,
     flushOnVisible,
     initListeners,
   };

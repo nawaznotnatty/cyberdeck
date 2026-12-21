@@ -1,7 +1,84 @@
-import { MultiSpanWidget } from "../../runtime/types";
+import { MirrorMode, MultiSpanWidget } from "../../runtime/types";
 import { createIcon, setBtnContent } from "../icons";
+import { MirrorChunkAssembly } from "../store";
 import { createEmptyState } from "../ui";
 import { TileContext, TileRenderer } from "./context";
+
+function assembleCMChunk(
+  current: MirrorChunkAssembly | null,
+  buf: ArrayBuffer
+): { nextAssembly: MirrorChunkAssembly | null; frameBlob: Blob | null } {
+  if (!buf || buf.byteLength < 12) {
+    return { nextAssembly: current, frameBlob: null };
+  }
+  const dv = new DataView(buf);
+  if (dv.getUint8(0) !== 0x43 || dv.getUint8(1) !== 0x4d) {
+    return { nextAssembly: current, frameBlob: null };
+  }
+  const frameId = dv.getUint32(2, false);
+  const chunkIdx = dv.getUint16(6, false);
+  const chunkCount = dv.getUint16(8, false);
+  if (chunkCount < 1 || chunkIdx >= chunkCount) {
+    return { nextAssembly: current, frameBlob: null };
+  }
+
+  let asm = current;
+  if (!asm || asm.frameId !== frameId || asm.chunkCount !== chunkCount) {
+    asm = {
+      frameId,
+      chunkCount,
+      received: 0,
+      totalBytes: 0,
+      chunks: new Array<Uint8Array | null>(chunkCount).fill(null),
+    };
+  }
+
+  const payload = new Uint8Array(buf, 12);
+  if (asm.chunks[chunkIdx] === null) {
+    asm.chunks[chunkIdx] = payload;
+    asm.received += 1;
+    asm.totalBytes += payload.byteLength;
+  }
+
+  if (asm.received < asm.chunkCount) {
+    return { nextAssembly: asm, frameBlob: null };
+  }
+
+  const jpegBytes = new Uint8Array(asm.totalBytes);
+  let offset = 0;
+  for (let i = 0; i < asm.chunks.length; i++) {
+    const part = asm.chunks[i];
+    if (part) {
+      jpegBytes.set(part, offset);
+      offset += part.byteLength;
+    }
+  }
+  return {
+    nextAssembly: null,
+    frameBlob: new Blob([jpegBytes], { type: "image/jpeg" }),
+  };
+}
+
+function waitForIceGathering(pc: RTCPeerConnection, timeoutMs: number): Promise<void> {
+  if (pc.iceGatheringState === "complete") {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pc.removeEventListener("icegatheringstatechange", onState);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === "complete") finish();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    pc.addEventListener("icegatheringstatechange", onState);
+  });
+}
 
 export const contentTilesRenderer: TileRenderer = {
   types: ["mirror", "feed", "notes", "files"],
@@ -13,17 +90,44 @@ export const contentTilesRenderer: TileRenderer = {
     if (w.type === "mirror") {
       const m = ctx.state.mirror;
       const mirrorStreamURL = () => {
+        const cur = ctx.state.mirror;
         const q = ctx.actions.authQuery();
         const sep = q ? "&" : "?";
-        const disp = m.display ? `&display=${encodeURIComponent(m.display)}` : "";
-        return `/api/v1/mirror/stream${q}${sep}w=${m.width}&fps=${m.fps}&q=${m.quality}${disp}`;
+        const disp = cur.display ? `&display=${encodeURIComponent(cur.display)}` : "";
+        return `/api/v1/mirror/stream${q}${sep}w=${cur.width}&fps=${cur.fps}&q=${cur.quality}${disp}`;
       };
       const mirrorFrameURL = () => {
+        const cur = ctx.state.mirror;
         const q = ctx.actions.authQuery();
         const sep = q ? "&" : "?";
-        const disp = m.display ? `&display=${encodeURIComponent(m.display)}` : "";
-        return `/api/v1/mirror/frame.jpg${q}${sep}w=${m.width}&q=${m.quality}${disp}&ts=${Date.now()}`;
+        const disp = cur.display ? `&display=${encodeURIComponent(cur.display)}` : "";
+        return `/api/v1/mirror/frame.jpg${q}${sep}w=${cur.width}&q=${cur.quality}${disp}&ts=${Date.now()}`;
       };
+
+      const statusRow = document.createElement("div");
+      statusRow.className = "mirror-status-row";
+      const transportBadge = document.createElement("span");
+      transportBadge.className = "tag mono";
+      transportBadge.dataset.role = "mirror-badge";
+
+      const updateBadge = () => {
+        const cur = ctx.state.mirror;
+        if (cur.streaming && cur.activeTransport === "webrtc") {
+          transportBadge.textContent = "WEBRTC";
+          transportBadge.className = "tag tag-accent mono";
+        } else if (cur.streaming && cur.activeTransport === "mjpeg") {
+          transportBadge.textContent = "MJPEG";
+          transportBadge.className = "tag mono";
+        } else if (cur.mode === "mjpeg") {
+          transportBadge.textContent = "MJPEG // READY";
+          transportBadge.className = "tag mono";
+        } else {
+          transportBadge.textContent = typeof RTCPeerConnection === "function" ? "WEBRTC // READY" : "MJPEG // READY";
+          transportBadge.className = "tag mono";
+        }
+      };
+      updateBadge();
+      statusRow.appendChild(transportBadge);
 
       const placeholder = document.createElement("div");
       placeholder.className = "touchpad-box" + (m.streaming || m.snapshotUrl ? " hidden" : "");
@@ -37,8 +141,10 @@ export const contentTilesRenderer: TileRenderer = {
       img.className =
         "mirror-img" + (m.flipH ? " is-flipped" : "") + (m.streaming || m.snapshotUrl ? "" : " hidden");
       img.alt = "Desktop mirror";
-      if (m.streaming) {
+      if (m.streaming && m.activeTransport === "mjpeg") {
         img.src = mirrorStreamURL();
+      } else if (m.streaming && m.activeTransport === "webrtc" && m.objectUrl) {
+        img.src = m.objectUrl;
       } else if (m.snapshotUrl) {
         img.src = m.snapshotUrl;
       }
@@ -48,21 +154,233 @@ export const contentTilesRenderer: TileRenderer = {
       ctrl.className = "btn btn-pill btn-rect" + (m.streaming ? " btn-crimson" : "");
       ctrl.textContent = m.streaming ? "STOP STREAM" : "START STREAM";
 
+      const stopMirrorStream = (standbyText = "MIRROR STANDBY // PRESS START OR SNAPSHOT", errText = "") => {
+        ctx.actions.cleanupMirror();
+        ctx.actions.updateMirror({
+          streaming: false,
+          activeTransport: "none",
+          snapshotUrl: "",
+          error: errText,
+        });
+        img.removeAttribute("src");
+        img.className = "mirror-img hidden" + (ctx.state.mirror.flipH ? " is-flipped" : "");
+        placeholder.classList.remove("hidden");
+        pTxt.textContent = errText || standbyText;
+        ctrl.className = "btn btn-pill btn-rect";
+        ctrl.textContent = "START STREAM";
+        updateBadge();
+      };
+
+      const startMJPEGStream = () => {
+        ctx.actions.cleanupMirror();
+        ctx.actions.updateMirror({
+          streaming: true,
+          activeTransport: "mjpeg",
+          snapshotUrl: "",
+          error: "",
+        });
+        placeholder.classList.add("hidden");
+        img.className = "mirror-img" + (ctx.state.mirror.flipH ? " is-flipped" : "");
+        img.src = mirrorStreamURL();
+        ctrl.className = "btn btn-pill btn-rect btn-crimson";
+        ctrl.textContent = "STOP STREAM";
+        updateBadge();
+      };
+
+      const startMirrorStream = () => {
+        const cur = ctx.state.mirror;
+        if (cur.mode === "mjpeg" || typeof RTCPeerConnection !== "function") {
+          startMJPEGStream();
+          return;
+        }
+
+        ctx.actions.cleanupMirror();
+        const sid = ctx.state.mirror.sessionId;
+        ctx.actions.updateMirror({
+          streaming: true,
+          activeTransport: "webrtc",
+          snapshotUrl: "",
+          error: "",
+        });
+        placeholder.classList.remove("hidden");
+        pTxt.textContent = "NEGOTIATING WEBRTC STREAM...";
+        img.className = "mirror-img hidden" + (ctx.state.mirror.flipH ? " is-flipped" : "");
+        ctrl.className = "btn btn-pill btn-rect btn-crimson";
+        ctrl.textContent = "STOP STREAM";
+        updateBadge();
+
+        const fallbackToMJPEG = (reason: string) => {
+          if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+          ctx.actions.showToast("WebRTC fallback to MJPEG: " + reason, "info");
+          startMJPEGStream();
+        };
+
+        let pc: RTCPeerConnection;
+        let dc: RTCDataChannel;
+        try {
+          pc = new RTCPeerConnection({ iceServers: [] });
+          dc = pc.createDataChannel("cyberdeck-mirror");
+          dc.binaryType = "arraybuffer";
+        } catch (_e) {
+          fallbackToMJPEG("WebRTC initialization failed");
+          return;
+        }
+
+        const connectTimer = window.setTimeout(() => {
+          fallbackToMJPEG("connection timeout");
+        }, 5000);
+        ctx.actions.updateMirror({ pc, dc, connectTimer });
+
+        const applyBinaryFrame = (buf: ArrayBuffer) => {
+          if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+          const res = assembleCMChunk(ctx.state.mirror.chunkAssembly, buf);
+          ctx.state.mirror.chunkAssembly = res.nextAssembly;
+          if (!res.frameBlob) return;
+          const nextUrl = URL.createObjectURL(res.frameBlob);
+          const prevUrl = ctx.state.mirror.objectUrl;
+          ctx.state.mirror.objectUrl = nextUrl;
+          placeholder.classList.add("hidden");
+          img.className = "mirror-img" + (ctx.state.mirror.flipH ? " is-flipped" : "");
+          img.src = nextUrl;
+          if (prevUrl) {
+            try {
+              URL.revokeObjectURL(prevUrl);
+            } catch (_e) {}
+          }
+        };
+
+        const bindDataChannel = (chan: RTCDataChannel) => {
+          chan.binaryType = "arraybuffer";
+          ctx.actions.updateMirror({ dc: chan });
+          chan.onopen = () => {
+            if (ctx.state.mirror.sessionId !== sid) return;
+            if (ctx.state.mirror.connectTimer !== null) {
+              window.clearTimeout(ctx.state.mirror.connectTimer);
+              ctx.actions.updateMirror({ connectTimer: null });
+            }
+            pTxt.textContent = "WEBRTC CONNECTED // AWAITING FRAME...";
+            updateBadge();
+          };
+          chan.onmessage = (ev: MessageEvent) => {
+            if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+            if (typeof ev.data === "string") {
+              try {
+                const msg = JSON.parse(ev.data);
+                if (msg && msg.type === "mirror.error") {
+                  fallbackToMJPEG(String(msg.error || "mirror.error"));
+                }
+              } catch (_e) {}
+              return;
+            }
+            if (ev.data instanceof ArrayBuffer) {
+              applyBinaryFrame(ev.data);
+              return;
+            }
+            if (typeof Blob !== "undefined" && ev.data instanceof Blob) {
+              ev.data
+                .arrayBuffer()
+                .then((buf) => applyBinaryFrame(buf))
+                .catch(() => {});
+            }
+          };
+          chan.onerror = () => {
+            fallbackToMJPEG("DataChannel error");
+          };
+          chan.onclose = () => {
+            fallbackToMJPEG("DataChannel closed");
+          };
+        };
+
+        bindDataChannel(dc);
+        pc.ondatachannel = (ev: RTCDataChannelEvent) => {
+          if (ctx.state.mirror.sessionId !== sid) return;
+          if (ev.channel && ev.channel.label === "cyberdeck-mirror") {
+            bindDataChannel(ev.channel);
+          }
+        };
+        pc.oniceconnectionstatechange = () => {
+          if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+          if (pc.iceConnectionState === "failed") {
+            fallbackToMJPEG("ICE failed");
+          }
+        };
+        pc.onconnectionstatechange = () => {
+          if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+          if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+            fallbackToMJPEG("peer " + pc.connectionState);
+          }
+        };
+
+        (async () => {
+          try {
+            const offer = await pc.createOffer();
+            if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+            await pc.setLocalDescription(offer);
+            await waitForIceGathering(pc, 1500);
+            if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+
+            const localDesc = pc.localDescription || offer;
+            const latest = ctx.state.mirror;
+            ctx.actions.sendWebRTCOffer(
+              {
+                type: localDesc.type || "offer",
+                sdp: localDesc.sdp || "",
+                display: latest.display || undefined,
+                w: latest.width,
+                fps: latest.fps,
+                q: latest.quality,
+              },
+              (err, _status, ans) => {
+                if (ctx.state.mirror.sessionId !== sid || !ctx.state.mirror.streaming) return;
+                if (err || !ans || !ans.sdp) {
+                  fallbackToMJPEG(err ? err.message : "offer rejected");
+                  return;
+                }
+                pc.setRemoteDescription({ type: "answer", sdp: ans.sdp }).catch((setErr) => {
+                  fallbackToMJPEG(setErr instanceof Error ? setErr.message : "setRemoteDescription failed");
+                });
+              }
+            );
+          } catch (err) {
+            fallbackToMJPEG(err instanceof Error ? err.message : "offer creation failed");
+          }
+        })();
+      };
+
       img.onerror = () => {
         if (!ctx.state.mirror.streaming && !ctx.state.mirror.snapshotUrl) return;
         const errMsg = "STREAM UNAVAILABLE // CHECK mirror:view SCOPE OR --doctor";
-        ctx.actions.updateMirror({ streaming: false, snapshotUrl: "", error: errMsg });
-        img.removeAttribute("src");
-        img.classList.add("hidden");
-        placeholder.classList.remove("hidden");
-        pTxt.textContent = errMsg;
-        ctrl.className = "btn btn-pill";
-        ctrl.textContent = "START STREAM";
+        stopMirrorStream(errMsg, errMsg);
         ctx.actions.showToast("Mirror stream unavailable", "error");
       };
 
       const optBar = document.createElement("div");
       optBar.className = "mirror-opts-bar";
+
+      const modeSel = document.createElement("select");
+      modeSel.className = "select-ctrl mono";
+      modeSel.setAttribute("aria-label", "Mirror transport mode");
+      const modeChoices: Array<[MirrorMode, string]> = [
+        ["auto", "AUTO"],
+        ["webrtc", "WEBRTC"],
+        ["mjpeg", "MJPEG"],
+      ];
+      for (const [val, label] of modeChoices) {
+        const opt = document.createElement("option");
+        opt.value = val;
+        opt.textContent = label;
+        if (val === m.mode) opt.selected = true;
+        modeSel.appendChild(opt);
+      }
+      modeSel.onchange = () => {
+        const nextMode = modeSel.value as MirrorMode;
+        ctx.actions.updateMirror({ mode: nextMode });
+        updateBadge();
+        if (ctx.state.mirror.streaming) {
+          startMirrorStream();
+        }
+      };
+      optBar.appendChild(modeSel);
 
       if (m.displays.length > 0) {
         const dispSel = document.createElement("select");
@@ -77,7 +395,10 @@ export const contentTilesRenderer: TileRenderer = {
         }
         dispSel.onchange = () => {
           ctx.actions.updateMirror({ display: dispSel.value });
-          if (ctx.state.mirror.streaming) img.src = mirrorStreamURL();
+          if (ctx.state.mirror.streaming) {
+            if (ctx.state.mirror.activeTransport === "webrtc") startMirrorStream();
+            else img.src = mirrorStreamURL();
+          }
         };
         optBar.appendChild(dispSel);
       }
@@ -95,7 +416,10 @@ export const contentTilesRenderer: TileRenderer = {
         }
         sel.onchange = () => {
           onPick(Number(sel.value));
-          if (ctx.state.mirror.streaming) img.src = mirrorStreamURL();
+          if (ctx.state.mirror.streaming) {
+            if (ctx.state.mirror.activeTransport === "webrtc") startMirrorStream();
+            else img.src = mirrorStreamURL();
+          }
         };
         return sel;
       };
@@ -121,20 +445,9 @@ export const contentTilesRenderer: TileRenderer = {
       ctrl.onclick = () => {
         ctx.actions.vibrate(15);
         if (!ctx.state.mirror.streaming) {
-          ctx.actions.updateMirror({ streaming: true, snapshotUrl: "", error: "" });
-          placeholder.classList.add("hidden");
-          img.classList.remove("hidden");
-          img.src = mirrorStreamURL();
-          ctrl.className = "btn btn-pill btn-rect btn-crimson";
-          ctrl.textContent = "STOP STREAM";
+          startMirrorStream();
         } else {
-          ctx.actions.updateMirror({ streaming: false });
-          img.removeAttribute("src");
-          img.classList.add("hidden");
-          placeholder.classList.remove("hidden");
-          pTxt.textContent = "MIRROR STANDBY // PRESS START OR SNAPSHOT";
-          ctrl.className = "btn btn-pill btn-rect";
-          ctrl.textContent = "START STREAM";
+          stopMirrorStream();
         }
       };
 
@@ -144,13 +457,20 @@ export const contentTilesRenderer: TileRenderer = {
       setBtnContent(snapBtn, "camera", "SNAP");
       snapBtn.onclick = () => {
         ctx.actions.vibrate(15);
+        ctx.actions.cleanupMirror();
         const snapUrl = mirrorFrameURL();
-        ctx.actions.updateMirror({ streaming: false, error: "", snapshotUrl: snapUrl });
+        ctx.actions.updateMirror({
+          streaming: false,
+          activeTransport: "none",
+          error: "",
+          snapshotUrl: snapUrl,
+        });
         placeholder.classList.add("hidden");
-        img.classList.remove("hidden");
+        img.className = "mirror-img" + (ctx.state.mirror.flipH ? " is-flipped" : "");
         img.src = snapUrl;
         ctrl.className = "btn btn-pill btn-rect";
         ctrl.textContent = "START STREAM";
+        updateBadge();
       };
 
       const flipBtn = document.createElement("button");
@@ -170,6 +490,7 @@ export const contentTilesRenderer: TileRenderer = {
       ctrlBar.appendChild(snapBtn);
       ctrlBar.appendChild(flipBtn);
 
+      body.appendChild(statusRow);
       body.appendChild(placeholder);
       body.appendChild(img);
       body.appendChild(optBar);
@@ -362,5 +683,44 @@ export const contentTilesRenderer: TileRenderer = {
     body.appendChild(upLabel);
     body.appendChild(list);
     return body;
+  },
+  patch(elNode: HTMLElement, w: MultiSpanWidget, ctx: TileContext): boolean {
+    if (w.type !== "mirror") return false;
+    const m = ctx.state.mirror;
+    const optBar = elNode.querySelector<HTMLElement>(".mirror-opts-bar");
+    if (!optBar) return false;
+    let dispSel = optBar.querySelector<HTMLSelectElement>('select[aria-label="Display selector"]');
+    if (m.displays.length > 0) {
+      if (!dispSel) {
+        if (!m.streaming) return false;
+        dispSel = document.createElement("select");
+        dispSel.className = "select-ctrl mono";
+        dispSel.setAttribute("aria-label", "Display selector");
+        const modeSel = optBar.querySelector('select[aria-label="Mirror transport mode"]');
+        if (modeSel && modeSel.nextSibling) {
+          optBar.insertBefore(dispSel, modeSel.nextSibling);
+        } else {
+          optBar.appendChild(dispSel);
+        }
+        dispSel.onchange = () => {
+          ctx.actions.updateMirror({ display: dispSel!.value });
+        };
+      }
+      dispSel.innerHTML = "";
+      for (const d of m.displays) {
+        const opt = document.createElement("option");
+        opt.value = d;
+        opt.textContent = d;
+        if (d === m.display) opt.selected = true;
+        dispSel.appendChild(opt);
+      }
+    } else if (dispSel && dispSel.parentNode) {
+      dispSel.parentNode.removeChild(dispSel);
+    }
+    const img = elNode.querySelector<HTMLImageElement>(".mirror-img");
+    if (img) {
+      img.classList.toggle("is-flipped", m.flipH);
+    }
+    return true;
   },
 };

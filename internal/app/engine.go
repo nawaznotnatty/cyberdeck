@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -28,14 +29,15 @@ type Engine struct {
 	lastDeckVersion int
 	lastDeckUpdated time.Time
 
-	telemetry    domain.TelemetrySnapshot
-	activeWindow providers.WindowInfo
-	hostState    string // active | locked | sleeping
-	agentTiles   map[string]domain.AgentTileStatus
-	exprVars     map[string]any
-	feedbacks    map[string][]FeedbackResult
-	customVars   map[string]any
-	approvals    map[string]*approvalWaiter
+	telemetry           domain.TelemetrySnapshot
+	activeWindow        providers.WindowInfo
+	hostState           string // active | locked | sleeping
+	agentTiles          map[string]domain.AgentTileStatus
+	exprVars            map[string]any
+	feedbacks           map[string][]FeedbackResult
+	customVars          map[string]any
+	approvals           map[string]*approvalWaiter
+	activeAudioProfiles map[string]string
 
 	onPluginInvoke   func(ctx context.Context, pluginID, action, device, page, widgetID string, params map[string]any) (any, error)
 	onArmVerify      func(token, deviceID string, scope domain.Scope) bool
@@ -89,20 +91,21 @@ func NewEngine(st *store.Store, ms *store.MetricStore, hub *transport.Hub, bundl
 		logger = slog.Default()
 	}
 	return &Engine{
-		store:       st,
-		metrics:     ms,
-		hub:         hub,
-		bundle:      bundle,
-		logger:      logger,
-		tracker:     NewCollectorTracker(),
-		exprLimiter: NewExprRateLimiter(20),
-		exprCache:   NewExprCache(),
-		hostState:   "active",
-		agentTiles:  make(map[string]domain.AgentTileStatus),
-		exprVars:    make(map[string]any),
-		feedbacks:   make(map[string][]FeedbackResult),
-		customVars:  make(map[string]any),
-		approvals:   make(map[string]*approvalWaiter),
+		store:               st,
+		metrics:             ms,
+		hub:                 hub,
+		bundle:              bundle,
+		logger:              logger,
+		tracker:             NewCollectorTracker(),
+		exprLimiter:         NewExprRateLimiter(20),
+		exprCache:           NewExprCache(),
+		hostState:           "active",
+		agentTiles:          make(map[string]domain.AgentTileStatus),
+		exprVars:            make(map[string]any),
+		feedbacks:           make(map[string][]FeedbackResult),
+		customVars:          make(map[string]any),
+		approvals:           make(map[string]*approvalWaiter),
+		activeAudioProfiles: make(map[string]string),
 	}
 }
 
@@ -194,15 +197,21 @@ func (e *Engine) SetActiveWindow(ctx context.Context, info providers.WindowInfo)
 		return
 	}
 	e.hub.Publish(transport.Envelope{Type: "window.active", Payload: info}, domain.ScopeHUDView)
-	deck := e.store.GetDeck()
-	for _, p := range deck.Pages {
-		if p.ActiveAppRule != "" && strings.Contains(strings.ToLower(info.AppID+" "+info.Class+" "+info.Title), strings.ToLower(p.ActiveAppRule)) {
-			if deck.ActivePageID != p.ID {
-				deck.ActivePageID = p.ID
-				_ = e.store.SaveDeck(deck)
+	if e.store != nil {
+		windowInfo := strings.ToLower(info.AppID + " " + info.Class + " " + info.Title)
+		errNoChange := errors.New("no deck change")
+		_, _ = e.store.UpdateDeck(func(d *domain.Deck) error {
+			for _, p := range d.Pages {
+				if p.ActiveAppRule != "" && strings.Contains(windowInfo, strings.ToLower(p.ActiveAppRule)) {
+					if d.ActivePageID != p.ID {
+						d.ActivePageID = p.ID
+						return nil
+					}
+					break
+				}
 			}
-			break
-		}
+			return errNoChange
+		})
 	}
 	e.FireEvent(ctx, "on_active_window", map[string]any{"appId": info.AppID, "title": info.Title, "class": info.Class})
 }
@@ -359,4 +368,73 @@ func (e *Engine) CachedExprVars() map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// GetDeck returns a deep copy of the authoritative deck from the underlying store.
+func (e *Engine) GetDeck() domain.Deck {
+	if e.store == nil {
+		return domain.Deck{}
+	}
+	return e.store.GetDeck()
+}
+
+// ListAudioProfiles returns all configured audio routing profiles and the active profile ID for deviceID.
+func (e *Engine) ListAudioProfiles(deviceID string) ([]domain.AudioRoutingProfile, string) {
+	deck := e.GetDeck()
+	profiles := make([]domain.AudioRoutingProfile, 0, len(deck.AudioProfiles))
+	for _, ap := range deck.AudioProfiles {
+		profiles = append(profiles, cloneAudioProfile(ap))
+	}
+
+	key := strings.TrimSpace(deviceID)
+	if key == "" {
+		key = "default"
+	}
+	e.mu.RLock()
+	active := e.activeAudioProfiles[key]
+	if active == "" && key != "default" {
+		active = e.activeAudioProfiles["default"]
+	}
+	e.mu.RUnlock()
+
+	if active != "" {
+		matched := ""
+		for _, ap := range profiles {
+			if ap.ID == active || strings.EqualFold(ap.ID, active) {
+				matched = ap.ID
+				break
+			}
+		}
+		active = matched
+	}
+	return profiles, active
+}
+
+// StateSyncPayload builds the authoritative state.sync payload for a client device.
+func (e *Engine) StateSyncPayload(deviceID string) map[string]any {
+	profiles, activeProfile := e.ListAudioProfiles(deviceID)
+	notes := []domain.NoteEntry{}
+	if e.store != nil {
+		notes = e.store.ListNotes()
+	}
+	return map[string]any{
+		"agentTiles":         e.AgentTiles(),
+		"approvals":          e.ListApprovals(),
+		"hostState":          e.HostState(),
+		"window":             e.ActiveWindow(),
+		"notes":              notes,
+		"feedbacks":          e.CachedFeedbacks(),
+		"vars":               e.CachedExprVars(),
+		"audioProfiles":      profiles,
+		"activeAudioProfile": activeProfile,
+	}
+}
+
+func cloneAudioProfile(ap domain.AudioRoutingProfile) domain.AudioRoutingProfile {
+	if ap.Apps != nil {
+		apps := make([]domain.AudioAppRule, len(ap.Apps))
+		copy(apps, ap.Apps)
+		ap.Apps = apps
+	}
+	return ap
 }

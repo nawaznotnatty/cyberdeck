@@ -29,6 +29,7 @@ var notifyTimer: any = null;
 var streaming = false;
 var mirrorFlipH = false;
 var muted = false;
+var activeAudioProfile = "";
 
 var lastClockKey = "";
 var lastDateStr = "";
@@ -229,6 +230,15 @@ var client = new CyberdeckClient({
       upsertApproval(env.payload);
     } else if (env.type === "approval.resolved" && env.payload) {
       removeApproval(String(env.payload.id || ""));
+    } else if (env.type === "audio.profile.applied" && env.payload) {
+      if (env.payload.profileId) {
+        updateAudioProfileUI(String(env.payload.profileId));
+      }
+      if (env.payload.audioState && typeof env.payload.audioState.masterMuted === "boolean") {
+        muted = Boolean(env.payload.audioState.masterMuted);
+        byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
+        byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
+      }
     }
   },
   onTransport: function (kind) {
@@ -463,6 +473,40 @@ function updateClock(): void {
   if (approvalQueue.length) updateApprovalCountdowns();
 }
 
+function updateAudioProfileUI(profileId: string): void {
+  activeAudioProfile = profileId ? String(profileId) : "";
+  var low = activeAudioProfile.toLowerCase();
+  var lbl = byId("l-audio-prof");
+  if (lbl) {
+    lbl.textContent = "PROFILE: " + (activeAudioProfile ? activeAudioProfile.toUpperCase() : "NONE");
+  }
+  var ids = ["focus", "call", "stream"];
+  for (var i = 0; i < ids.length; i++) {
+    var btn = byId("l-prof-" + ids[i]);
+    if (btn) {
+      btn.className = low === ids[i] ? "l-btn l-btn-accent" : "l-btn";
+    }
+  }
+}
+
+function applyAudioProfile(profileId: string): void {
+  vibrateTap();
+  client.sendCommand("audio.profile.apply", profileId, {}, function (err, res) {
+    if (err) {
+      showNotify("AUDIO", err.message, "alert");
+      return;
+    }
+    var appliedId = res && res.profileId ? String(res.profileId) : profileId;
+    updateAudioProfileUI(appliedId);
+    if (res && res.audioState && typeof res.audioState.masterMuted === "boolean") {
+      muted = Boolean(res.audioState.masterMuted);
+      byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
+      byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
+    }
+    showNotify("AUDIO", "Profile " + appliedId.toUpperCase() + " active", "ok");
+  });
+}
+
 function applyMirrorURL(): void {
   if (!streaming) return;
   var w = byId("l-mirror-w") ? byId("l-mirror-w").value : "640";
@@ -529,6 +573,9 @@ function start(): void {
     byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
     byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
   };
+  byId("l-prof-focus").onclick = function () { applyAudioProfile("focus"); };
+  byId("l-prof-call").onclick = function () { applyAudioProfile("call"); };
+  byId("l-prof-stream").onclick = function () { applyAudioProfile("stream"); };
 
   // Remote pointer, scroll, hotkeys & clipboard sync.
   byId("l-click-l").onclick = function () { vibrateTap(); client.sendCommand("input.pointer", "", { kind: "click", button: "left" }); };
@@ -673,6 +720,7 @@ function bootSession(): void {
     client.sendCommand("state.sync", "", {}, function (sErr, s) {
       if (!sErr && s) {
         if (s.agentTiles && s.agentTiles["agent-1"]) updateAgent(s.agentTiles["agent-1"]);
+        if (typeof s.activeAudioProfile === "string") updateAudioProfileUI(s.activeAudioProfile);
         if (s.approvals) {
           var nextApprovals: any[] = [];
           for (var i = 0; i < s.approvals.length; i++) {

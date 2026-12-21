@@ -1,10 +1,23 @@
 package transport
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +26,11 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/plugins"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/mirror"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/streamdeck"
+	"github.com/pion/webrtc/v4"
 )
 
 func startTestServer(t *testing.T) (*Server, *security.LaunchSecret, func()) {
@@ -709,5 +727,820 @@ func TestErrorCodesETagIfMatchAndIdempotency(t *testing.T) {
 	is.release("k-flight")
 	if len(is.order) != 0 {
 		t.Fatalf("expected release to compact order slice, got %v", is.order)
+	}
+}
+
+func testPairDevice(t *testing.T, client *http.Client, adminBase, pubBase, secret, name string, scopes []domain.Scope) security.PairResult {
+	t.Helper()
+	reqOpen, _ := http.NewRequest("POST", adminBase+"/admin/v1/pairing/open", bytes.NewReader([]byte(`{}`)))
+	reqOpen.Header.Set(security.LaunchSecretHeader, secret)
+	rOpen, err := client.Do(reqOpen)
+	if err != nil {
+		t.Fatalf("open pairing: %v", err)
+	}
+	var openRes struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(rOpen.Body).Decode(&openRes)
+	rOpen.Body.Close()
+
+	pairBody, _ := json.Marshal(map[string]any{"deviceName": name, "pairToken": openRes.Token})
+	rPair, err := client.Post(pubBase+"/api/v1/pair/request", "application/json", bytes.NewReader(pairBody))
+	if err != nil {
+		t.Fatalf("pair request: %v", err)
+	}
+	var out security.PairResult
+	_ = json.NewDecoder(rPair.Body).Decode(&out)
+	rPair.Body.Close()
+
+	if len(scopes) > 0 {
+		grantJSON, _ := json.Marshal(map[string]any{"scopes": scopes})
+		reqGrant, _ := http.NewRequest("POST", adminBase+"/admin/v1/devices/"+out.DeviceID+"/scopes", bytes.NewReader(grantJSON))
+		reqGrant.Header.Set(security.LaunchSecretHeader, secret)
+		rGrant, err := client.Do(reqGrant)
+		if err != nil {
+			t.Fatalf("grant scopes: %v", err)
+		}
+		rGrant.Body.Close()
+		if rGrant.StatusCode != http.StatusOK {
+			t.Fatalf("grant scopes status=%d", rGrant.StatusCode)
+		}
+		out.Scopes = scopes
+	}
+	return out
+}
+
+func testArmScope(t *testing.T, client *http.Client, pubBase, token string, scope domain.Scope) string {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"scope": scope})
+	req, _ := http.NewRequest("POST", pubBase+"/api/v1/interlock/arm", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("arm scope: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("arm status=%d", resp.StatusCode)
+	}
+	var res struct {
+		ArmToken string `json:"armToken"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&res)
+	return res.ArmToken
+}
+
+type fakeTestMirrorProvider struct{}
+
+func (f *fakeTestMirrorProvider) Capability() providers.CapabilityInfo {
+	return providers.CapabilityInfo{Available: true, Backend: "fake-mirror"}
+}
+
+func (f *fakeTestMirrorProvider) CaptureJPEG(_ context.Context, _, _ int) ([]byte, error) {
+	return []byte{0xFF, 0xD8, 0xFF, 0xD9}, nil
+}
+
+func (f *fakeTestMirrorProvider) Displays() []string { return []string{"TEST-0"} }
+
+func buildTestStreamDeckZip(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	rootManifest := map[string]any{
+		"Name": "Creator Studio",
+		"Pages": map[string]any{
+			"Current": "page-1",
+			"Pages":   []string{"page-1"},
+		},
+	}
+	rb, _ := json.Marshal(rootManifest)
+	wRoot, _ := zw.Create("CreatorStudio.sdProfile/manifest.json")
+	_, _ = wRoot.Write(rb)
+
+	pageManifest := map[string]any{
+		"Name": "Main Studio",
+		"Controllers": []map[string]any{
+			{
+				"Type": "Keypad",
+				"Actions": map[string]any{
+					"0,0": map[string]any{
+						"Name": "Play",
+						"UUID": "com.elgato.streamdeck.system.multimedia",
+						"States": []map[string]any{
+							{"Title": "PLAY", "Image": "Images/play.png"},
+						},
+					},
+				},
+			},
+		},
+	}
+	pb, _ := json.Marshal(pageManifest)
+	wPage, _ := zw.Create("CreatorStudio.sdProfile/Profiles/page-1/manifest.json")
+	_, _ = wPage.Write(pb)
+
+	var imgBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	img.Set(1, 1, color.RGBA{R: 0xD7, G: 0x19, B: 0x21, A: 0xFF})
+	_ = png.Encode(&imgBuf, img)
+	wIcon, _ := zw.Create("CreatorStudio.sdProfile/Profiles/page-1/Images/play.png")
+	_, _ = wIcon.Write(imgBuf.Bytes())
+
+	wExe, _ := zw.Create("CreatorStudio.sdProfile/helper.py")
+	_, _ = wExe.Write([]byte("print('ignored')"))
+
+	if err := zw.Close(); err != nil {
+		t.Fatalf("close zip: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestWebRTCMirrorOfferRouteAndFallback(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	_ = testPairDevice(t, client, adminBase, pubBase, sec.Hex, "Owner", domain.AllScopes())
+	guest := testPairDevice(t, client, adminBase, pubBase, sec.Hex, "Guest", nil)
+	viewer := testPairDevice(t, client, adminBase, pubBase, sec.Hex, "Viewer", []domain.Scope{domain.ScopeHUDView, domain.ScopeMirrorView})
+
+	// 1. Guest without mirror:view -> 403.
+	req403, _ := http.NewRequest("POST", pubBase+"/api/v1/mirror/webrtc/offer", strings.NewReader(`{"type":"offer","sdp":"v=0"}`))
+	req403.Header.Set("Authorization", "Bearer "+guest.LegacySessionToken)
+	r403, _ := client.Do(req403)
+	r403.Body.Close()
+	if r403.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 without mirror:view, got %d", r403.StatusCode)
+	}
+
+	// 2. Unwired OnMirrorOffer -> 501 NOT_IMPLEMENTED.
+	req501, _ := http.NewRequest("POST", pubBase+"/api/v1/mirror/webrtc/offer", strings.NewReader(`{"type":"offer","sdp":"v=0"}`))
+	req501.Header.Set("Authorization", "Bearer "+viewer.Credential)
+	r501, _ := client.Do(req501)
+	var err501 map[string]string
+	_ = json.NewDecoder(r501.Body).Decode(&err501)
+	r501.Body.Close()
+	if r501.StatusCode != http.StatusNotImplemented || err501["code"] != "NOT_IMPLEMENTED" {
+		t.Fatalf("expected 501 NOT_IMPLEMENTED, got %d %+v", r501.StatusCode, err501)
+	}
+
+	// 3. Wire WebRTCManager -> capabilities advertises webrtc, validation 400, valid SDP 200, capacity 503.
+	mgr := mirror.NewWebRTCManager(&fakeTestMirrorProvider{}, nil)
+	defer mgr.Close()
+	srv.OnMirrorOffer = mgr.HandleOffer
+
+	reqCap, _ := http.NewRequest("GET", pubBase+"/api/v1/capabilities", nil)
+	reqCap.Header.Set("Authorization", "Bearer "+viewer.Credential)
+	rCap, _ := client.Do(reqCap)
+	var capMan domain.CapabilityManifest
+	_ = json.NewDecoder(rCap.Body).Decode(&capMan)
+	rCap.Body.Close()
+	if _, ok := capMan.Providers["webrtc"]; !ok {
+		t.Fatalf("expected capabilities.providers.webrtc to be populated, got %+v", capMan.Providers)
+	}
+
+	// Validation error -> 400.
+	reqBad, _ := http.NewRequest("POST", pubBase+"/api/v1/mirror/webrtc/offer", strings.NewReader(`{"type":"offer","sdp":""}`))
+	reqBad.Header.Set("Authorization", "Bearer "+viewer.Credential)
+	rBad, _ := client.Do(reqBad)
+	rBad.Body.Close()
+	if rBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on empty sdp, got %d", rBad.StatusCode)
+	}
+
+	// Real pion/webrtc offer/answer exchange over HTTP.
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(mirror.NewWebRTCSettingEngine())).NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("client NewPeerConnection: %v", err)
+	}
+	defer pc.Close()
+	if _, err := pc.CreateDataChannel(mirror.WebRTCDataChannelLabel, nil); err != nil {
+		t.Fatalf("CreateDataChannel: %v", err)
+	}
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	gather := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(offer); err != nil {
+		t.Fatalf("SetLocalDescription: %v", err)
+	}
+	<-gather
+
+	offerBody, _ := json.Marshal(mirror.WebRTCOfferRequest{
+		Type: "offer",
+		SDP:  pc.LocalDescription().SDP,
+		W:    640,
+		FPS:  5,
+		Q:    60,
+	})
+	reqOK, _ := http.NewRequest("POST", pubBase+"/api/v1/mirror/webrtc/offer", bytes.NewReader(offerBody))
+	reqOK.Header.Set("Authorization", "Bearer "+viewer.Credential)
+	reqOK.Header.Set("Content-Type", "application/json")
+	rOK, err := client.Do(reqOK)
+	if err != nil {
+		t.Fatalf("offer request: %v", err)
+	}
+	var ans mirror.WebRTCAnswerResponse
+	_ = json.NewDecoder(rOK.Body).Decode(&ans)
+	rOK.Body.Close()
+	if rOK.StatusCode != http.StatusOK || ans.Type != "answer" || ans.SDP == "" || ans.Channel != mirror.WebRTCDataChannelLabel {
+		t.Fatalf("unexpected webrtc answer: status=%d ans=%+v", rOK.StatusCode, ans)
+	}
+
+	// Capacity error -> 503 WEBRTC_CAPACITY_REACHED.
+	srv.OnMirrorOffer = func(_ context.Context, _ mirror.WebRTCOfferRequest) (mirror.WebRTCAnswerResponse, error) {
+		return mirror.WebRTCAnswerResponse{}, mirror.ErrWebRTCCapacity
+	}
+	req503, _ := http.NewRequest("POST", pubBase+"/api/v1/mirror/webrtc/offer", bytes.NewReader(offerBody))
+	req503.Header.Set("Authorization", "Bearer "+viewer.Credential)
+	r503, _ := client.Do(req503)
+	var err503 map[string]string
+	_ = json.NewDecoder(r503.Body).Decode(&err503)
+	r503.Body.Close()
+	if r503.StatusCode != http.StatusServiceUnavailable || err503["code"] != "WEBRTC_CAPACITY_REACHED" {
+		t.Fatalf("expected 503 WEBRTC_CAPACITY_REACHED, got %d %+v", r503.StatusCode, err503)
+	}
+}
+
+func TestTemplatesAudioProfilesStreamDeckAndIcons(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	owner := testPairDevice(t, client, adminBase, pubBase, sec.Hex, "Owner", domain.AllScopes())
+	guest := testPairDevice(t, client, adminBase, pubBase, sec.Hex, "Guest", nil)
+
+	// --- 1. Templates ---
+	reqTpls, _ := http.NewRequest("GET", pubBase+"/api/v1/templates", nil)
+	reqTpls.Header.Set("Authorization", "Bearer "+guest.LegacySessionToken)
+	rTpls, _ := client.Do(reqTpls)
+	var tplResp struct {
+		Templates []domain.StarterTemplate `json:"templates"`
+	}
+	_ = json.NewDecoder(rTpls.Body).Decode(&tplResp)
+	rTpls.Body.Close()
+	if rTpls.StatusCode != http.StatusOK || len(tplResp.Templates) != 4 {
+		t.Fatalf("expected 4 starter templates, got status=%d len=%d", rTpls.StatusCode, len(tplResp.Templates))
+	}
+
+	// Unarmed template apply -> 403.
+	reqUnarmed, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/templates/apply", strings.NewReader(`{"templateId":"obs-broadcast","mode":"merge"}`))
+	reqUnarmed.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rUnarmed, _ := client.Do(reqUnarmed)
+	rUnarmed.Body.Close()
+	if rUnarmed.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 unarmed template apply, got %d", rUnarmed.StatusCode)
+	}
+
+	// Stale If-Match -> 412 PRECONDITION_FAILED.
+	arm1 := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	req412, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/templates/apply", strings.NewReader(`{"templateId":"obs-broadcast","mode":"merge"}`))
+	req412.Header.Set("Authorization", "Bearer "+owner.Credential)
+	req412.Header.Set(security.ArmTokenHeader, arm1)
+	req412.Header.Set("If-Match", `"deck-0000000000000000"`)
+	r412, _ := client.Do(req412)
+	var err412 map[string]string
+	_ = json.NewDecoder(r412.Body).Decode(&err412)
+	r412.Body.Close()
+	if r412.StatusCode != http.StatusPreconditionFailed || err412["code"] != "PRECONDITION_FAILED" {
+		t.Fatalf("expected 412 PRECONDITION_FAILED, got %d %+v", r412.StatusCode, err412)
+	}
+
+	// Replace without confirmOverwrite -> 409 TEMPLATE_OVERWRITE_CONFIRM_REQUIRED.
+	arm2 := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	req409, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/templates/apply", strings.NewReader(`{"templateId":"obs-broadcast","mode":"replace"}`))
+	req409.Header.Set("Authorization", "Bearer "+owner.Credential)
+	req409.Header.Set(security.ArmTokenHeader, arm2)
+	r409, _ := client.Do(req409)
+	var err409 map[string]string
+	_ = json.NewDecoder(r409.Body).Decode(&err409)
+	r409.Body.Close()
+	if r409.StatusCode != http.StatusConflict || err409["code"] != "TEMPLATE_OVERWRITE_CONFIRM_REQUIRED" {
+		t.Fatalf("expected 409 TEMPLATE_OVERWRITE_CONFIRM_REQUIRED, got %d %+v", r409.StatusCode, err409)
+	}
+
+	// Merge with matching If-Match + ARMED -> 200 OK, ETag set, deck.updated published.
+	origETag := DeckETag(srv.store.GetDeck())
+	origPages := len(srv.store.GetDeck().Pages)
+	arm3 := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	reqMerge, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/templates/apply", strings.NewReader(`{"templateId":"obs-broadcast","mode":"merge"}`))
+	reqMerge.Header.Set("Authorization", "Bearer "+owner.Credential)
+	reqMerge.Header.Set(security.ArmTokenHeader, arm3)
+	reqMerge.Header.Set("If-Match", origETag)
+	rMerge, _ := client.Do(reqMerge)
+	var mergeRes TemplateApplyResponse
+	_ = json.NewDecoder(rMerge.Body).Decode(&mergeRes)
+	rMerge.Body.Close()
+	if rMerge.StatusCode != http.StatusOK || rMerge.Header.Get("ETag") == "" || len(mergeRes.Deck.Pages) <= origPages {
+		t.Fatalf("expected 200 merge with more pages, got status=%d pages=%d etag=%q", rMerge.StatusCode, len(mergeRes.Deck.Pages), rMerge.Header.Get("ETag"))
+	}
+
+	// Verify deck.updated event published to hub.
+	_, polled := srv.Hub().PollSince(context.Background(), 0, []domain.Scope{domain.ScopeHUDView}, 0)
+	foundDeckUpdated := false
+	for _, ev := range polled {
+		if ev.Type == "deck.updated" {
+			foundDeckUpdated = true
+			break
+		}
+	}
+	if !foundDeckUpdated {
+		t.Fatalf("expected deck.updated event in hub, got %+v", polled)
+	}
+
+	// Replace with confirmOverwrite=true via Admin endpoint creates rolling backup and replaces deck.
+	reqAdmTpl, _ := http.NewRequest("POST", adminBase+"/admin/v1/templates/apply", strings.NewReader(`{"templateId":"ai-coding-fleet","mode":"replace","confirmOverwrite":true}`))
+	reqAdmTpl.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rAdmTpl, _ := client.Do(reqAdmTpl)
+	var admTplRes TemplateApplyResponse
+	_ = json.NewDecoder(rAdmTpl.Body).Decode(&admTplRes)
+	rAdmTpl.Body.Close()
+	if rAdmTpl.StatusCode != http.StatusOK || admTplRes.Backup == nil || admTplRes.Deck.Name != "AI Coding Fleet" {
+		t.Fatalf("expected 200 admin replace with backup, got status=%d res=%+v", rAdmTpl.StatusCode, admTplRes)
+	}
+
+	// --- 2. Audio Profiles ---
+	reqAPList, _ := http.NewRequest("GET", pubBase+"/api/v1/audio/profiles", nil)
+	reqAPList.Header.Set("Authorization", "Bearer "+guest.LegacySessionToken)
+	rAPList, _ := client.Do(reqAPList)
+	var apListRes struct {
+		Profiles []domain.AudioRoutingProfile `json:"profiles"`
+	}
+	_ = json.NewDecoder(rAPList.Body).Decode(&apListRes)
+	rAPList.Body.Close()
+	if rAPList.StatusCode != http.StatusOK || len(apListRes.Profiles) < 3 {
+		t.Fatalf("expected 200 with default audio profiles, got %d %+v", rAPList.StatusCode, apListRes)
+	}
+
+	// Guest lacks audio:write -> 403 on PUT/POST/DELETE.
+	reqAPForbid, _ := http.NewRequest("PUT", pubBase+"/api/v1/audio/profiles/gaming", strings.NewReader(`{"name":"Gaming","masterVolume":0.6}`))
+	reqAPForbid.Header.Set("Authorization", "Bearer "+guest.LegacySessionToken)
+	rAPForbid, _ := client.Do(reqAPForbid)
+	rAPForbid.Body.Close()
+	if rAPForbid.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 guest audio profile PUT, got %d", rAPForbid.StatusCode)
+	}
+
+	// Owner PUT / POST snapshot / POST apply / DELETE.
+	reqAPPut, _ := http.NewRequest("PUT", pubBase+"/api/v1/audio/profiles/gaming", strings.NewReader(`{"name":"Gaming","masterVolume":0.65,"masterMuted":false}`))
+	reqAPPut.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rAPPut, _ := client.Do(reqAPPut)
+	rAPPut.Body.Close()
+	if rAPPut.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PUT audio profile, got %d", rAPPut.StatusCode)
+	}
+
+	srv.OnSaveAudioProfile = func(_ context.Context, id, name, _ string, _ *domain.AudioRoutingProfile) (domain.AudioRoutingProfile, int, error) {
+		return domain.AudioRoutingProfile{ID: id, Name: name, MasterVolume: 0.5}, http.StatusOK, nil
+	}
+	srv.OnApplyAudioProfile = func(_ context.Context, _, profileID string) (any, int, error) {
+		return map[string]any{"profileId": profileID, "audioState": providers.AudioState{MasterVolume: 0.65}, "warnings": []string{}}, http.StatusOK, nil
+	}
+	reqAPSnap, _ := http.NewRequest("POST", pubBase+"/api/v1/audio/profiles/custom/snapshot", strings.NewReader(`{"name":"Custom"}`))
+	reqAPSnap.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rAPSnap, _ := client.Do(reqAPSnap)
+	rAPSnap.Body.Close()
+	if rAPSnap.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 POST snapshot, got %d", rAPSnap.StatusCode)
+	}
+
+	reqAPApply, _ := http.NewRequest("POST", pubBase+"/api/v1/audio/profiles/gaming/apply", nil)
+	reqAPApply.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rAPApply, _ := client.Do(reqAPApply)
+	rAPApply.Body.Close()
+	if rAPApply.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 POST apply, got %d", rAPApply.StatusCode)
+	}
+
+	reqAPDel, _ := http.NewRequest("DELETE", pubBase+"/api/v1/audio/profiles/gaming", nil)
+	reqAPDel.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rAPDel, _ := client.Do(reqAPDel)
+	rAPDel.Body.Close()
+	if rAPDel.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 DELETE audio profile, got %d", rAPDel.StatusCode)
+	}
+
+	// --- 3. Stream Deck HID, Marketplace Import & Icon Serving ---
+	var gotBrightness int
+	srv.OnListStreamDeckDevices = func() ([]streamdeck.DeviceInfo, providers.CapabilityInfo) {
+		return []streamdeck.DeviceInfo{{Path: "/dev/hidraw9", VendorID: streamdeck.ElgatoVID, ProductID: streamdeck.PIDMK2, ProductName: "MK.2"}},
+			providers.CapabilityInfo{Available: true, Backend: "synthetic-hid", Detail: "1 device"}
+	}
+	srv.OnSetStreamDeckBrightness = func(_ string, pct int) error {
+		gotBrightness = pct
+		return nil
+	}
+
+	reqSDDevs, _ := http.NewRequest("GET", pubBase+"/api/v1/streamdeck/devices", nil)
+	reqSDDevs.Header.Set("Authorization", "Bearer "+guest.LegacySessionToken)
+	rSDDevs, _ := client.Do(reqSDDevs)
+	var sdDevsRes struct {
+		Devices []streamdeck.DeviceInfo `json:"devices"`
+	}
+	_ = json.NewDecoder(rSDDevs.Body).Decode(&sdDevsRes)
+	rSDDevs.Body.Close()
+	if rSDDevs.StatusCode != http.StatusOK || len(sdDevsRes.Devices) != 1 {
+		t.Fatalf("expected 1 streamdeck device, got %d %+v", rSDDevs.StatusCode, sdDevsRes)
+	}
+
+	reqSDBright403, _ := http.NewRequest("POST", pubBase+"/api/v1/streamdeck/brightness", strings.NewReader(`{"brightness":75}`))
+	reqSDBright403.Header.Set("Authorization", "Bearer "+guest.LegacySessionToken)
+	rSDBright403, _ := client.Do(reqSDBright403)
+	rSDBright403.Body.Close()
+	if rSDBright403.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 guest brightness, got %d", rSDBright403.StatusCode)
+	}
+
+	reqSDBright, _ := http.NewRequest("POST", pubBase+"/api/v1/streamdeck/brightness", strings.NewReader(`{"brightness":75}`))
+	reqSDBright.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rSDBright, _ := client.Do(reqSDBright)
+	rSDBright.Body.Close()
+	if rSDBright.StatusCode != http.StatusOK || gotBrightness != 75 {
+		t.Fatalf("expected 200 brightness=75, got status=%d b=%d", rSDBright.StatusCode, gotBrightness)
+	}
+
+	// Import .streamDeckProfile via multipart/form-data with ARMED interlock.
+	zipBytes := buildTestStreamDeckZip(t)
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, _ := mw.CreateFormFile("file", "CreatorStudio.streamDeckProfile")
+	_, _ = fw.Write(zipBytes)
+	_ = mw.WriteField("mode", "merge")
+	_ = mw.Close()
+
+	arm4 := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	reqImp, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/import/streamdeck", &mpBuf)
+	reqImp.Header.Set("Authorization", "Bearer "+owner.Credential)
+	reqImp.Header.Set(security.ArmTokenHeader, arm4)
+	reqImp.Header.Set("Content-Type", mw.FormDataContentType())
+	rImp, err := client.Do(reqImp)
+	if err != nil {
+		t.Fatalf("import streamdeck: %v", err)
+	}
+	var impRes StreamDeckImportResponse
+	_ = json.NewDecoder(rImp.Body).Decode(&impRes)
+	rImp.Body.Close()
+	if rImp.StatusCode != http.StatusOK || impRes.Report.IconsImported != 1 || len(impRes.Report.Warnings) != 1 {
+		t.Fatalf("unexpected import response: status=%d res=%+v", rImp.StatusCode, impRes)
+	}
+
+	// Serve extracted icon via requireScopeQuery (?token=).
+	iconURL := pubBase + "/api/v1/icons/" + impRes.Report.PackSlug + "/play.png?token=" + guest.LegacySessionToken
+	rIcon, err := client.Get(iconURL)
+	if err != nil {
+		t.Fatalf("get icon: %v", err)
+	}
+	iconBody, _ := io.ReadAll(rIcon.Body)
+	rIcon.Body.Close()
+	if rIcon.StatusCode != http.StatusOK || rIcon.Header.Get("Content-Type") != "image/png" ||
+		rIcon.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		rIcon.Header.Get("Content-Security-Policy") != "sandbox" || len(iconBody) == 0 {
+		t.Fatalf("unexpected icon response: status=%d headers=%v len=%d", rIcon.StatusCode, rIcon.Header, len(iconBody))
+	}
+
+	// Icon traversal attempt rejected.
+	rTrav, _ := client.Get(pubBase + "/api/v1/icons/" + impRes.Report.PackSlug + "/.hidden.png?token=" + guest.LegacySessionToken)
+	rTrav.Body.Close()
+	if rTrav.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on dotfile icon request, got %d", rTrav.StatusCode)
+	}
+}
+
+func TestAdminPluginKeysAndTRMLFirmwareOTA(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// --- 1. Trusted Plugin Keys & Ed25519 Verification ---
+	tks, err := plugins.NewTrustedKeyStore(srv.store.Dir())
+	if err != nil {
+		t.Fatalf("NewTrustedKeyStore: %v", err)
+	}
+	ph := plugins.NewHost(false)
+	defer ph.Close()
+	ph.SetTrustedKeys(tks)
+	srv.MountPluginAndMCP(nil, ph.Handler())
+	srv.OnListPluginKeys = tks.List
+	srv.OnAddPluginKey = tks.Add
+	srv.OnRemovePluginKey = tks.Remove
+	srv.OnListPlugins = func() any {
+		return map[string]any{"plugins": ph.List(), "safeMode": ph.SafeMode()}
+	}
+
+	// Public listener must return 404 on /admin/v1/plugins/keys.
+	rPub404, _ := client.Get(pubBase + "/admin/v1/plugins/keys")
+	rPub404.Body.Close()
+	if rPub404.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on public /admin/v1/plugins/keys, got %d", rPub404.StatusCode)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	addKeyBody, _ := json.Marshal(map[string]string{"label": "CI Signer", "publicKey": pubB64})
+	reqAddKey, _ := http.NewRequest("POST", adminBase+"/admin/v1/plugins/keys", bytes.NewReader(addKeyBody))
+	reqAddKey.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rAddKey, _ := client.Do(reqAddKey)
+	var addedKey plugins.TrustedKey
+	_ = json.NewDecoder(rAddKey.Body).Decode(&addedKey)
+	rAddKey.Body.Close()
+	if rAddKey.StatusCode != http.StatusOK || addedKey.KeyID == "" {
+		t.Fatalf("expected 200 adding trusted key, got %d %+v", rAddKey.StatusCode, addedKey)
+	}
+
+	// Register a signed plugin via /plugin/v1/register on admin listener.
+	manifest := plugins.Manifest{
+		ID:          "com.test.signed",
+		Name:        "Signed Plugin",
+		Version:     "1.0.0",
+		MinProtocol: plugins.ProtocolVersion,
+		Actions:     []string{"ping"},
+	}
+	if err := plugins.SignManifest(priv, &manifest); err != nil {
+		t.Fatalf("SignManifest: %v", err)
+	}
+	manBytes, _ := json.Marshal(manifest)
+	reqReg, _ := http.NewRequest("POST", adminBase+"/plugin/v1/register", bytes.NewReader(manBytes))
+	reqReg.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rReg, _ := client.Do(reqReg)
+	var regRes map[string]any
+	_ = json.NewDecoder(rReg.Body).Decode(&regRes)
+	rReg.Body.Close()
+	if rReg.StatusCode != http.StatusOK || regRes["verificationStatus"] != plugins.VerificationStatusVerified {
+		t.Fatalf("expected verified plugin registration, got %d %+v", rReg.StatusCode, regRes)
+	}
+
+	// Remove trusted key -> subsequent registration must fail with 403.
+	reqDelKey, _ := http.NewRequest("DELETE", adminBase+"/admin/v1/plugins/keys/"+addedKey.KeyID, nil)
+	reqDelKey.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rDelKey, _ := client.Do(reqDelKey)
+	rDelKey.Body.Close()
+	if rDelKey.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 removing trusted key, got %d", rDelKey.StatusCode)
+	}
+	reqReg2, _ := http.NewRequest("POST", adminBase+"/plugin/v1/register", bytes.NewReader(manBytes))
+	reqReg2.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rReg2, _ := client.Do(reqReg2)
+	rReg2.Body.Close()
+	if rReg2.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 after key removal, got %d", rReg2.StatusCode)
+	}
+
+	// Admin UI renders all 4 new sections.
+	reqUI, _ := http.NewRequest("GET", adminBase+"/admin/v1/ui", nil)
+	reqUI.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rUI, _ := client.Do(reqUI)
+	uiBytes, _ := io.ReadAll(rUI.Body)
+	rUI.Body.Close()
+	uiHTML := string(uiBytes)
+	for _, needle := range []string{"templates-list", "plugin-keys-list", "sd-devices-list", "fw-status", "btn-pk-add", "btn-sd-import", "btn-fw-upload"} {
+		if !strings.Contains(uiHTML, needle) {
+			t.Fatalf("admin UI missing %q", needle)
+		}
+	}
+
+	// --- 2. TRMNL Local OTA Firmware ---
+	fwStore, err := NewFirmwareStore(srv.store.Dir(), nil)
+	if err != nil {
+		t.Fatalf("NewFirmwareStore: %v", err)
+	}
+	srv.SetFirmwareStore(fwStore)
+
+	// Rotate display token for TRMNL device.
+	reqDT, _ := http.NewRequest("POST", adminBase+"/admin/v1/display-token/rotate", nil)
+	reqDT.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rDT, _ := client.Do(reqDT)
+	var dtRes struct {
+		DisplayToken string `json:"displayToken"`
+	}
+	_ = json.NewDecoder(rDT.Body).Decode(&dtRes)
+	rDT.Body.Close()
+
+	fwBytes := []byte("TRMNL-ESP32-LOCAL-OTA-IMAGE-v2.5.0")
+	fwSum := sha256.Sum256(fwBytes)
+	fwSHA := hex.EncodeToString(fwSum[:])
+
+	// Checksum mismatch -> 400 FIRMWARE_CHECKSUM_MISMATCH.
+	reqBadFW, _ := http.NewRequest("POST", adminBase+"/admin/v1/firmware/upload", bytes.NewReader(fwBytes))
+	reqBadFW.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	reqBadFW.Header.Set("X-Firmware-Filename", "trmnl-2.5.0.bin")
+	reqBadFW.Header.Set("X-Firmware-Version", "2.5.0")
+	reqBadFW.Header.Set("X-Firmware-SHA256", strings.Repeat("0", 64))
+	reqBadFW.Header.Set("X-Firmware-Update", "true")
+	rBadFW, _ := client.Do(reqBadFW)
+	var fwErr map[string]string
+	_ = json.NewDecoder(rBadFW.Body).Decode(&fwErr)
+	rBadFW.Body.Close()
+	if rBadFW.StatusCode != http.StatusBadRequest || fwErr["code"] != "FIRMWARE_CHECKSUM_MISMATCH" {
+		t.Fatalf("expected 400 FIRMWARE_CHECKSUM_MISMATCH, got %d %+v", rBadFW.StatusCode, fwErr)
+	}
+
+	// Valid raw firmware upload -> 200 OK.
+	reqUpFW, _ := http.NewRequest("POST", adminBase+"/admin/v1/firmware/upload", bytes.NewReader(fwBytes))
+	reqUpFW.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	reqUpFW.Header.Set("X-Firmware-Filename", "trmnl-2.5.0.bin")
+	reqUpFW.Header.Set("X-Firmware-Version", "2.5.0")
+	reqUpFW.Header.Set("X-Firmware-SHA256", fwSHA)
+	reqUpFW.Header.Set("X-Firmware-Update", "true")
+	rUpFW, _ := client.Do(reqUpFW)
+	var rel FirmwareRelease
+	_ = json.NewDecoder(rUpFW.Body).Decode(&rel)
+	rUpFW.Body.Close()
+	if rUpFW.StatusCode != http.StatusOK || rel.SHA256 != fwSHA || !rel.UpdateFirmware {
+		t.Fatalf("expected 200 firmware upload, got %d %+v", rUpFW.StatusCode, rel)
+	}
+
+	// GET /api/v1/display (OnDisplayJSON == nil fallback) advertises firmware metadata.
+	rDisp, _ := client.Get(pubBase + "/api/v1/display?displayToken=" + dtRes.DisplayToken)
+	var dispMap map[string]any
+	_ = json.NewDecoder(rDisp.Body).Decode(&dispMap)
+	rDisp.Body.Close()
+	if rDisp.StatusCode != http.StatusOK || dispMap["update_firmware"] != true ||
+		dispMap["firmware_url"] != "/api/v1/display/firmware/trmnl-2.5.0.bin" ||
+		dispMap["firmware_sha256"] != fwSHA {
+		t.Fatalf("expected OTA metadata in /api/v1/display fallback, got %d %+v", rDisp.StatusCode, dispMap)
+	}
+
+	// GET /api/v1/display/firmware/{name} with mismatched ?sha256= -> 409 Conflict.
+	rFW409, _ := client.Get(pubBase + "/api/v1/display/firmware/trmnl-2.5.0.bin?displayToken=" + dtRes.DisplayToken + "&sha256=" + strings.Repeat("f", 64))
+	rFW409.Body.Close()
+	if rFW409.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on sha256 mismatch, got %d", rFW409.StatusCode)
+	}
+
+	// GET /api/v1/display/firmware/{name} valid -> 200 OK with security headers & exact bytes.
+	rFWOK, _ := client.Get(pubBase + "/api/v1/display/firmware/trmnl-2.5.0.bin?displayToken=" + dtRes.DisplayToken + "&sha256=" + fwSHA)
+	gotFW, _ := io.ReadAll(rFWOK.Body)
+	rFWOK.Body.Close()
+	if rFWOK.StatusCode != http.StatusOK || !bytes.Equal(gotFW, fwBytes) ||
+		rFWOK.Header.Get("Content-Type") != "application/octet-stream" ||
+		rFWOK.Header.Get("X-Content-Type-Options") != "nosniff" ||
+		rFWOK.Header.Get("Cache-Control") != "no-store" ||
+		rFWOK.Header.Get("X-Firmware-SHA256") != fwSHA ||
+		rFWOK.Header.Get("X-Firmware-Version") != "2.5.0" ||
+		!strings.Contains(rFWOK.Header.Get("Content-Disposition"), "trmnl-2.5.0.bin") {
+		t.Fatalf("unexpected firmware download response: status=%d headers=%v len=%d", rFWOK.StatusCode, rFWOK.Header, len(gotFW))
+	}
+
+	// POST /admin/v1/firmware/state + DELETE /admin/v1/firmware.
+	reqFWState, _ := http.NewRequest("POST", adminBase+"/admin/v1/firmware/state", strings.NewReader(`{"updateFirmware":false,"resetFirmware":true,"version":"2.5.1"}`))
+	reqFWState.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rFWState, _ := client.Do(reqFWState)
+	rFWState.Body.Close()
+	if rFWState.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 firmware state update, got %d", rFWState.StatusCode)
+	}
+
+	reqFWDel, _ := http.NewRequest("DELETE", adminBase+"/admin/v1/firmware", nil)
+	reqFWDel.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rFWDel, _ := client.Do(reqFWDel)
+	rFWDel.Body.Close()
+	if rFWDel.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 DELETE firmware, got %d", rFWDel.StatusCode)
+	}
+	rFWAfter, err := client.Get(pubBase + "/api/v1/display/firmware/trmnl-2.5.0.bin?displayToken=" + dtRes.DisplayToken)
+	if err != nil {
+		t.Fatalf("post-delete firmware req: %v", err)
+	}
+	rFWAfter.Body.Close()
+	if rFWAfter.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 after firmware delete, got %d", rFWAfter.StatusCode)
+	}
+}
+
+func TestStreamDeckImportPreservesAudioProfilesAndIfMatch(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	owner := testPairDevice(t, client, adminBase, pubBase, sec.Hex, "Owner", domain.AllScopes())
+
+	// Add a custom AudioRoutingProfile via API before import.
+	reqAP, _ := http.NewRequest("PUT", pubBase+"/api/v1/audio/profiles/podcast", strings.NewReader(`{"name":"Podcast","masterVolume":0.72,"masterMuted":false}`))
+	reqAP.Header.Set("Authorization", "Bearer "+owner.Credential)
+	rAP, err := client.Do(reqAP)
+	if err != nil {
+		t.Fatalf("put audio profile: %v", err)
+	}
+	rAP.Body.Close()
+	if rAP.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 putting audio profile, got %d", rAP.StatusCode)
+	}
+
+	zipBytes := buildTestStreamDeckZip(t)
+	makeMultipart := func(mode, confirm string) (*bytes.Buffer, string) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		fw, _ := mw.CreateFormFile("file", "CreatorStudio.streamDeckProfile")
+		_, _ = fw.Write(zipBytes)
+		_ = mw.WriteField("mode", mode)
+		if confirm != "" {
+			_ = mw.WriteField("confirmOverwrite", confirm)
+		}
+		_ = mw.Close()
+		return &buf, mw.FormDataContentType()
+	}
+
+	// 1. Stale If-Match must return 412 and write zero icons to disk.
+	bufBad, ctBad := makeMultipart("merge", "")
+	armBad := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	reqBad, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/import/streamdeck", bufBad)
+	reqBad.Header.Set("Authorization", "Bearer "+owner.Credential)
+	reqBad.Header.Set(security.ArmTokenHeader, armBad)
+	reqBad.Header.Set("Content-Type", ctBad)
+	reqBad.Header.Set("If-Match", `"deck-0000000000000000"`)
+	rBad, err := client.Do(reqBad)
+	if err != nil {
+		t.Fatalf("stale if-match import: %v", err)
+	}
+	rBad.Body.Close()
+	if rBad.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("expected 412 on stale If-Match, got %d", rBad.StatusCode)
+	}
+	if _, statErr := os.Stat(filepath.Join(srv.store.Dir(), "icons", "creator-studio")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected zero icons written on failed If-Match, got statErr=%v", statErr)
+	}
+
+	// 2. Concurrent Store.UpdateDeck audio profile update combined with merge import preserves all profiles.
+	if _, err := srv.store.UpdateDeck(func(d *domain.Deck) error {
+		d.AudioProfiles = append(d.AudioProfiles, domain.AudioRoutingProfile{
+			ID:           "concurrent-studio",
+			Name:         "Concurrent Studio",
+			MasterVolume: 0.85,
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("concurrent UpdateDeck: %v", err)
+	}
+
+	bufMerge, ctMerge := makeMultipart("merge", "")
+	armMerge := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	reqMerge, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/import/streamdeck", bufMerge)
+	reqMerge.Header.Set("Authorization", "Bearer "+owner.Credential)
+	reqMerge.Header.Set(security.ArmTokenHeader, armMerge)
+	reqMerge.Header.Set("Content-Type", ctMerge)
+	rMerge, err := client.Do(reqMerge)
+	if err != nil {
+		t.Fatalf("merge import: %v", err)
+	}
+	var mergeRes StreamDeckImportResponse
+	_ = json.NewDecoder(rMerge.Body).Decode(&mergeRes)
+	rMerge.Body.Close()
+	if rMerge.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 merge import, got %d", rMerge.StatusCode)
+	}
+
+	hasProfile := func(profiles []domain.AudioRoutingProfile, id string) bool {
+		for _, p := range profiles {
+			if p.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasProfile(mergeRes.Deck.AudioProfiles, "podcast") || !hasProfile(mergeRes.Deck.AudioProfiles, "concurrent-studio") {
+		t.Fatalf("merge import lost audio profiles: %+v", mergeRes.Deck.AudioProfiles)
+	}
+
+	// 3. Replace import also preserves existing AudioProfiles via Store.UpdateDeck.
+	bufRep, ctRep := makeMultipart("replace", "true")
+	armRep := testArmScope(t, client, pubBase, owner.Credential, domain.ScopeOpsAdmin)
+	reqRep, _ := http.NewRequest("POST", pubBase+"/api/v1/deck/import/streamdeck", bufRep)
+	reqRep.Header.Set("Authorization", "Bearer "+owner.Credential)
+	reqRep.Header.Set(security.ArmTokenHeader, armRep)
+	reqRep.Header.Set("Content-Type", ctRep)
+	rRep, err := client.Do(reqRep)
+	if err != nil {
+		t.Fatalf("replace import: %v", err)
+	}
+	var repRes StreamDeckImportResponse
+	_ = json.NewDecoder(rRep.Body).Decode(&repRes)
+	rRep.Body.Close()
+	if rRep.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 replace import, got %d", rRep.StatusCode)
+	}
+	if !hasProfile(repRes.Deck.AudioProfiles, "podcast") || !hasProfile(repRes.Deck.AudioProfiles, "concurrent-studio") {
+		t.Fatalf("replace import lost audio profiles: %+v", repRes.Deck.AudioProfiles)
 	}
 }

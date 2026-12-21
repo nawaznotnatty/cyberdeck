@@ -98,13 +98,21 @@
         </div>
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">MEDIA &amp; AUDIO</div>
+            <div class="l-card-head">MEDIA &amp; AUDIO <span id="l-audio-prof" class="l-head-right">PROFILE: NONE</span></div>
             <div id="l-media-title" class="l-media-title">No Active Media</div>
             <div class="l-spacer"></div>
-            <button id="l-prev" class="l-btn" type="button">PREV</button>
-            <button id="l-play" class="l-btn l-btn-accent" type="button">PLAY</button>
-            <button id="l-next" class="l-btn" type="button">NEXT</button>
-            <button id="l-mute" class="l-btn" type="button">MUTE</button>
+            <div class="l-btn-row">
+              <button id="l-prev" class="l-btn" type="button">PREV</button>
+              <button id="l-play" class="l-btn l-btn-accent" type="button">PLAY</button>
+              <button id="l-next" class="l-btn" type="button">NEXT</button>
+              <button id="l-mute" class="l-btn" type="button">MUTE</button>
+            </div>
+            <div class="l-dashed-rule"></div>
+            <div class="l-btn-row">
+              <button id="l-prof-focus" class="l-btn" type="button">FOCUS</button>
+              <button id="l-prof-call" class="l-btn" type="button">CALL</button>
+              <button id="l-prof-stream" class="l-btn" type="button">STREAM</button>
+            </div>
           </div>
         </div>
       </div>
@@ -147,7 +155,7 @@
       <div class="l-row">
         <div class="l-col-full">
           <div class="l-card">
-            <div class="l-card-head">MJPEG MIRROR</div>
+            <div class="l-card-head">MJPEG MIRROR <span class="l-tag">MJPEG</span></div>
             <img id="l-mirror" class="l-mirror hidden" alt="mirror stream" />
             <div id="l-mirror-idle" class="l-muted">Stream standby. Press START STREAM to begin MJPEG feed.</div>
             <div class="l-spacer"></div>

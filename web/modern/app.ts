@@ -114,6 +114,13 @@ function bootstrap(): void {
     transport.flushOnVisible();
   });
 
+  window.addEventListener("pagehide", () => {
+    transport.cleanupMirror();
+  });
+  window.addEventListener("beforeunload", () => {
+    transport.cleanupMirror();
+  });
+
   transport.loadInitialState();
 }
 

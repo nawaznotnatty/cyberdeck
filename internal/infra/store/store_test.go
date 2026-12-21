@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -292,5 +295,184 @@ func TestStoreBackupPruningAndCorruptRejection(t *testing.T) {
 	}
 	if got := st.GetDeck().Name; got != "Baseline Deck" {
 		t.Fatalf("corrupt backup restore mutated deck name to %q", got)
+	}
+}
+
+func TestAudioProfileHydrationNilVsExplicitEmpty(t *testing.T) {
+	t.Parallel()
+
+	// 1. DefaultDeck seeds DefaultAudioProfiles.
+	stDefault, err := New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("New default store: %v", err)
+	}
+	if len(stDefault.GetDeck().AudioProfiles) != 3 {
+		t.Fatalf("expected DefaultDeck to have 3 audio profiles, got %d", len(stDefault.GetDeck().AudioProfiles))
+	}
+
+	// 2. Legacy deck.json without audioProfiles field hydrates DefaultAudioProfiles.
+	legacyDir := t.TempDir()
+	legacyDeck := map[string]any{
+		"version":      1,
+		"name":         "Legacy Deck",
+		"theme":        "dark",
+		"clockMode":    "dotmatrix",
+		"columns":      6,
+		"rows":         4,
+		"activePageId": "p1",
+		"pages": []map[string]any{
+			{
+				"id":      "p1",
+				"title":   "Main",
+				"columns": 6,
+				"rows":    4,
+				"widgets": []any{},
+			},
+		},
+	}
+	rawLegacy, err := json.Marshal(legacyDeck)
+	if err != nil {
+		t.Fatalf("marshal legacy: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "deck.json"), rawLegacy, 0o600); err != nil {
+		t.Fatalf("write legacy deck.json: %v", err)
+	}
+	stLegacy, err := New(legacyDir, 2)
+	if err != nil {
+		t.Fatalf("New legacy store: %v", err)
+	}
+	if len(stLegacy.GetDeck().AudioProfiles) != 3 {
+		t.Fatalf("expected legacy nil audioProfiles to hydrate 3 defaults, got %d", len(stLegacy.GetDeck().AudioProfiles))
+	}
+
+	// 3. Explicit empty audioProfiles: [] is preserved (not overwritten with defaults).
+	emptyDir := t.TempDir()
+	legacyDeck["audioProfiles"] = []any{}
+	rawEmpty, err := json.Marshal(legacyDeck)
+	if err != nil {
+		t.Fatalf("marshal empty audioProfiles: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(emptyDir, "deck.json"), rawEmpty, 0o600); err != nil {
+		t.Fatalf("write empty deck.json: %v", err)
+	}
+	stEmpty, err := New(emptyDir, 2)
+	if err != nil {
+		t.Fatalf("New empty-profiles store: %v", err)
+	}
+	gotEmpty := stEmpty.GetDeck().AudioProfiles
+	if gotEmpty == nil || len(gotEmpty) != 0 {
+		t.Fatalf("expected explicit empty audioProfiles [] preserved, got %#v", gotEmpty)
+	}
+
+	// 4. Persisting explicit empty []domain.AudioRoutingProfile{} via UpdateDeck and SaveDeck
+	// writes "audioProfiles": [] to deck.json and does not re-seed defaults on reopen.
+	persistDir := t.TempDir()
+	stPersist, err := New(persistDir, 2)
+	if err != nil {
+		t.Fatalf("New persist store: %v", err)
+	}
+	if _, err := stPersist.UpdateDeck(func(d *domain.Deck) error {
+		d.AudioProfiles = []domain.AudioRoutingProfile{}
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateDeck empty audioProfiles: %v", err)
+	}
+	rawUpdated, err := os.ReadFile(filepath.Join(persistDir, "deck.json"))
+	if err != nil {
+		t.Fatalf("read deck.json after UpdateDeck: %v", err)
+	}
+	if !strings.Contains(string(rawUpdated), `"audioProfiles": []`) {
+		t.Fatalf("expected deck.json after UpdateDeck to retain \"audioProfiles\": [], got:\n%s", rawUpdated)
+	}
+	reopenedUpdate, err := New(persistDir, 2)
+	if err != nil {
+		t.Fatalf("reopen store after UpdateDeck: %v", err)
+	}
+	if got := reopenedUpdate.GetDeck().AudioProfiles; got == nil || len(got) != 0 {
+		t.Fatalf("expected reopened AudioProfiles != nil && len == 0 after UpdateDeck, got %#v", got)
+	}
+
+	// Also verify SaveDeck directly with explicit empty slice.
+	dSave := reopenedUpdate.GetDeck()
+	dSave.AudioProfiles = []domain.AudioRoutingProfile{}
+	if err := reopenedUpdate.SaveDeck(dSave); err != nil {
+		t.Fatalf("SaveDeck empty audioProfiles: %v", err)
+	}
+	rawSaved, err := os.ReadFile(filepath.Join(persistDir, "deck.json"))
+	if err != nil {
+		t.Fatalf("read deck.json after SaveDeck: %v", err)
+	}
+	if !strings.Contains(string(rawSaved), `"audioProfiles": []`) {
+		t.Fatalf("expected deck.json after SaveDeck to retain \"audioProfiles\": [], got:\n%s", rawSaved)
+	}
+	reopenedSave, err := New(persistDir, 2)
+	if err != nil {
+		t.Fatalf("reopen store after SaveDeck: %v", err)
+	}
+	if got := reopenedSave.GetDeck().AudioProfiles; got == nil || len(got) != 0 {
+		t.Fatalf("expected reopened AudioProfiles != nil && len == 0 after SaveDeck, got %#v", got)
+	}
+}
+
+func TestUpdateDeckSerializationAndValidation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := New(dir, 2)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+
+	// Rejected callback or invalid deck leaves stored deck untouched.
+	if _, err := st.UpdateDeck(func(d *domain.Deck) error {
+		d.Columns = 99
+		return nil
+	}); err == nil {
+		t.Fatal("expected invalid deck mutation in UpdateDeck to fail")
+	}
+	if st.GetDeck().Columns != 6 {
+		t.Fatalf("expected columns unchanged at 6, got %d", st.GetDeck().Columns)
+	}
+
+	const workers = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := st.UpdateDeck(func(d *domain.Deck) error {
+				id := fmt.Sprintf("custom-%02d", i)
+				d.AudioProfiles = append(d.AudioProfiles, domain.AudioRoutingProfile{
+					ID:           id,
+					Name:         id,
+					MasterVolume: 0.5,
+				})
+				return nil
+			})
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent UpdateDeck error: %v", err)
+	}
+
+	got := st.GetDeck()
+	// 3 defaults + 16 concurrent additions = 19 profiles (zero lost updates).
+	if len(got.AudioProfiles) != 3+workers {
+		t.Fatalf("expected %d audio profiles after concurrent UpdateDeck, got %d", 3+workers, len(got.AudioProfiles))
+	}
+
+	// Re-open store from disk to verify persisted deck.json matches in-memory state.
+	reopened, err := New(dir, 2)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	if len(reopened.GetDeck().AudioProfiles) != 3+workers {
+		t.Fatalf("reopened store has %d audio profiles, expected %d", len(reopened.GetDeck().AudioProfiles), 3+workers)
 	}
 }

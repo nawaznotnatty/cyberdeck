@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 BIN="${1:-}"
+if [[ -n "$BIN" && "$BIN" != /* ]]; then
+  BIN="$(pwd)/$BIN"
+fi
+cd "$ROOT_DIR"
+
 TMP_DIR="$(mktemp -d)"
 PID=""
 
@@ -58,7 +65,6 @@ STATE_DIR="$TMP_DIR/state"
 mkdir -p "$STATE_DIR"
 "$BIN" \
   --headless \
-  --safe \
   --allow-legacy-http \
   --config "$STATE_DIR" \
   --bind-admin "127.0.0.1:$ADMIN_PORT" \
@@ -80,11 +86,29 @@ test -f "$STATE_DIR/launch.secret"
 SECRET="$(tr -d ' \t\r\n' < "$STATE_DIR/launch.secret")"
 test -n "$SECRET"
 
-# 2. Run comprehensive feature assertions via Python urllib (zero extra deps).
-python3 - <<'PY' "$ADMIN_BASE" "$PUB_BASE" "$SECRET" "$STATE_DIR"
-import json, os, sys, urllib.error, urllib.request
+# 2. Run comprehensive feature assertions via Python urllib + stdlib/openssl (zero extra deps).
+python3 - <<'PY' "$ADMIN_BASE" "$PUB_BASE" "$SECRET" "$STATE_DIR" "$TMP_DIR"
+import base64
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+import zipfile
 
-admin_base, pub_base, secret, state_dir = sys.argv[1:5]
+admin_base, pub_base, secret, state_dir, tmp_dir = sys.argv[1:6]
+
+def req_raw(method, url, headers=None, body=None):
+    hdrs = dict(headers or {})
+    r = urllib.request.Request(url, data=body, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
 
 def req(method, url, headers=None, data=None):
     hdrs = dict(headers or {})
@@ -92,12 +116,7 @@ def req(method, url, headers=None, data=None):
     if data is not None:
         body = json.dumps(data).encode("utf-8")
         hdrs.setdefault("Content-Type", "application/json")
-    r = urllib.request.Request(url, data=body, headers=hdrs, method=method)
-    try:
-        with urllib.request.urlopen(r, timeout=5) as resp:
-            return resp.status, dict(resp.headers), resp.read()
-    except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), e.read()
+    return req_raw(method, url, headers=hdrs, body=body)
 
 adm_hdr = {"X-Cyberdeck-Launch-Secret": secret}
 
@@ -113,7 +132,7 @@ canon_deck = json.loads(raw)
 st, _, ui_raw = req("GET", admin_base + "/admin/v1/ui", headers=adm_hdr)
 assert st == 200, f"expected 200 admin ui, got {st}"
 ui_txt = ui_raw.decode("utf-8")
-for token in ("pending-out", "backups-list", "plugins-list", "probes-list", "btn-export", "btn-probe-save"):
+for token in ("pending-out", "backups-list", "plugins-list", "probes-list", "btn-export", "btn-probe-save", "templates-list", "plugin-keys-list", "sd-devices-list", "btn-fw-upload"):
     assert token in ui_txt, f"admin UI missing {token}"
 
 # Pair owner (then grant all scopes) + guest (defaults strictly to hud:view + telemetry:read).
@@ -131,8 +150,10 @@ all_scopes = ["hud:view","telemetry:read","macros:exec","audio:write","input:poi
 st, _, _ = req("POST", f"{admin_base}/admin/v1/devices/{owner['deviceId']}/scopes", headers=adm_hdr, data={"scopes": all_scopes})
 assert st == 200, st
 
-owner_hdr = {"Authorization": "Bearer " + owner["legacySessionToken"]}
-guest_hdr = {"Authorization": "Bearer " + guest["legacySessionToken"]}
+owner_tok = owner["legacySessionToken"]
+guest_tok = guest["legacySessionToken"]
+owner_hdr = {"Authorization": "Bearer " + owner_tok}
+guest_hdr = {"Authorization": "Bearer " + guest_tok}
 
 # Profile projection does not mutate canonical deck.
 st, _, raw = req("GET", pub_base + "/api/v1/deck?profile=phone", headers=guest_hdr)
@@ -148,11 +169,11 @@ assert st == 403, f"expected 403 guest mirror/displays, got {st}"
 st, _, raw = req("GET", pub_base + "/api/v1/mirror/displays", headers=owner_hdr)
 assert st == 200 and "displays" in json.loads(raw), (st, raw)
 
-# state.sync includes feedbacks & vars; guest blocked from clipboard.read.
+# state.sync includes feedbacks, vars & audioProfiles; guest blocked from clipboard.read.
 st, _, raw = req("POST", pub_base + "/api/v1/command", headers=guest_hdr, data={"action": "state.sync"})
 assert st == 200, (st, raw)
 sync_obj = json.loads(raw)
-assert "feedbacks" in sync_obj and "vars" in sync_obj, sync_obj.keys()
+assert "feedbacks" in sync_obj and "vars" in sync_obj and "audioProfiles" in sync_obj, sync_obj.keys()
 st, _, _ = req("POST", pub_base + "/api/v1/command", headers=guest_hdr, data={"action": "clipboard.read"})
 assert st == 403, f"expected 403 guest clipboard.read, got {st}"
 
@@ -200,14 +221,47 @@ tiles = mcp_call(20, "cyberdeck_list_tiles", {"includeStale": True})["data"]["ti
 assert len(tiles["fv-agent"]["steps"]) == 5, tiles["fv-agent"]["steps"]
 assert mcp_call(21, "cyberdeck_send_notification", {"title": "FV", "message": "Hello", "level": "ok"})["data"]["sent"] is True
 
-# E-Ink all 4 layouts + ETag / 304 + /api/v1/display parity.
+# R1: WebRTC capabilities, signaling validation, scope enforcement, and legacy bundle check.
+st, _, cap_raw = req("GET", pub_base + "/api/v1/capabilities", headers=guest_hdr)
+assert st == 200, (st, cap_raw)
+caps = json.loads(cap_raw)
+webrtc_cap = caps.get("providers", {}).get("webrtc", {})
+assert webrtc_cap.get("available") is True, f"expected providers.webrtc.available == true, got {webrtc_cap}"
+
+st, _, _ = req("POST", pub_base + "/api/v1/mirror/webrtc/offer", headers=guest_hdr, data={"type": "offer", "sdp": "v=0\r\n"})
+assert st == 403, f"expected 403 guest /api/v1/mirror/webrtc/offer without mirror:view, got {st}"
+
+st, _, bad_raw = req("POST", pub_base + "/api/v1/mirror/webrtc/offer", headers=owner_hdr, data={"type": "offer", "sdp": ""})
+assert st == 400, f"expected 400 empty SDP offer, got {st} {bad_raw}"
+st, _, bad_raw2 = req("POST", pub_base + "/api/v1/mirror/webrtc/offer", headers=owner_hdr, data={"type": "offer", "sdp": "not-valid-sdp"})
+assert st == 400, f"expected 400 malformed SDP offer, got {st} {bad_raw2}"
+
+st, _, legacy_js_raw = req("GET", pub_base + "/legacy/legacy.js")
+assert st == 200, st
+legacy_js = legacy_js_raw.decode("utf-8")
+for forbidden in ("RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection", "createDataChannel", "setLocalDescription", ".sendWebRTCOffer("):
+    assert forbidden not in legacy_js, f"legacy bundle must not contain WebRTC call {forbidden}"
+print("PASS: R1 WebRTC capabilities, offer validation/scope gate & legacy bundle verified")
+
+# R2: E-Ink all 4 layouts + dirty_rects + ETag / 304 + /api/v1/display parity.
 for layout in ("hud", "focus", "agent", "radar"):
     q = f"w=800&h=480&theme=eink&layout={layout}"
     st, hdrs, body = req("GET", f"{pub_base}/api/v1/display?{q}", headers=guest_hdr)
     assert st == 200, (layout, st, body)
     disp = json.loads(body)
-    assert "full_refresh" in disp and "etag" in disp and disp["filename"].startswith("cyberdeck-"), disp
+    assert "full_refresh" in disp and "etag" in disp and "refresh_rate" in disp and disp["filename"].startswith("cyberdeck-"), disp
+    assert isinstance(disp.get("dirty_rects"), list) and len(disp["dirty_rects"]) >= 1, (layout, disp)
+    for dr in disp["dirty_rects"]:
+        for k in ("region", "x", "y", "w", "h"):
+            assert k in dr, (layout, dr)
     assert f"layout={layout}" in disp["image_url"], disp
+
+    st2, _, body2 = req("GET", f"{pub_base}/api/v1/display?{q}", headers=guest_hdr)
+    assert st2 == 200, (layout, st2)
+    disp2 = json.loads(body2)
+    assert isinstance(disp2.get("dirty_rects"), list), (layout, disp2)
+    if disp2["etag"] == disp["etag"] and not disp2["full_refresh"]:
+        assert disp2["dirty_rects"] == [], (layout, disp2)
 
     st, phdrs, png = req("GET", f"{pub_base}{disp['image_url']}", headers=guest_hdr)
     assert st == 200, (layout, st)
@@ -220,15 +274,274 @@ for layout in ("hud", "focus", "agent", "radar"):
     assert st304 == 304 and len(body304) == 0, (layout, st304, len(body304))
 
 assert mcp_call(22, "cyberdeck_clear_tile", {"tileId": "fv-agent"})["data"]["cleared"] is True
+print("PASS: R2 E-Ink dirty_rects, 4 layouts, <=90KB PNG & ETag/304 verified")
+
+# R3: Starter Templates discovery, ARMED interlock, non-destructive merge, replace confirm guard.
+st, _, tpl_raw = req("GET", pub_base + "/api/v1/templates", headers=guest_hdr)
+assert st == 200, (st, tpl_raw)
+tpls = json.loads(tpl_raw).get("templates", [])
+tpl_ids = {t["id"] for t in tpls}
+for req_id in ("obs-broadcast", "kubernetes-ops", "ai-coding-fleet", "sim-racing-telemetry"):
+    assert req_id in tpl_ids, f"missing starter template {req_id} in {tpl_ids}"
+
+st, _, _ = req("POST", pub_base + "/api/v1/deck/templates/apply", headers=owner_hdr, data={"templateId": "obs-broadcast", "mode": "merge"})
+assert st == 403, f"expected 403 unarmed templates/apply, got {st}"
+
+st, _, raw = req("POST", pub_base + "/api/v1/interlock/arm", headers=owner_hdr, data={"scope": "ops:admin"})
+assert st == 200, st
+arm_tok = json.loads(raw)["armToken"]
+st, _, merge_raw = req("POST", pub_base + "/api/v1/deck/templates/apply", headers={**owner_hdr, "X-Cyberdeck-Arm-Token": arm_tok}, data={"templateId": "obs-broadcast", "mode": "merge"})
+assert st == 200, (st, merge_raw)
+merge_res = json.loads(merge_raw)
+assert merge_res.get("templateId") == "obs-broadcast" and merge_res.get("mode") == "merge", merge_res
+merged_widgets = {w["id"] for p in merge_res["deck"]["pages"] for w in p.get("widgets", [])}
+for orig_w in canon_deck["pages"][0]["widgets"]:
+    assert orig_w["id"] in merged_widgets, f"existing widget {orig_w['id']} overwritten during merge"
+merged_macros = {m["id"] for m in merge_res["deck"].get("macros", [])}
+assert "fv-leaf" in merged_macros and "fv-wrap" in merged_macros, "existing macros lost during template merge"
+assert "obs-live" in {p["id"] for p in merge_res["deck"]["pages"]}, "obs-broadcast page missing after merge"
+
+st, _, raw = req("POST", pub_base + "/api/v1/interlock/arm", headers=owner_hdr, data={"scope": "ops:admin"})
+assert st == 200, st
+arm_tok = json.loads(raw)["armToken"]
+st, _, _ = req("POST", pub_base + "/api/v1/deck/templates/apply", headers={**owner_hdr, "X-Cyberdeck-Arm-Token": arm_tok}, data={"templateId": "kubernetes-ops", "mode": "replace"})
+assert st == 409, f"expected 409 templates/apply replace without confirmOverwrite, got {st}"
+print("PASS: R3 Starter Templates list, ARMED merge & overwrite guard verified")
+
+# R4: Ed25519-signed /plugin/v1 manifests & trusted keys trust boundary.
+st, _, _ = req("GET", pub_base + "/admin/v1/plugins/keys")
+assert st == 404, f"expected 404 public /admin/v1/plugins/keys, got {st}"
+st, _, _ = req("POST", pub_base + "/plugin/v1/register", data={"id": "x"})
+assert st == 404, f"expected 404 public /plugin/v1/register, got {st}"
+
+# Unsigned manifest allowed with verificationStatus="unverified".
+unsigned_manifest = {
+    "id": "fv-unsigned-plugin",
+    "name": "FV Unsigned",
+    "version": "1.0.0",
+    "minProtocol": "plugin/v1",
+    "actions": ["ping"],
+    "feedbacks": [],
+    "variables": [],
+}
+st, _, reg_raw = req("POST", admin_base + "/plugin/v1/register", headers=adm_hdr, data=unsigned_manifest)
+assert st == 200, (st, reg_raw)
+reg_obj = json.loads(reg_raw)
+assert reg_obj.get("verificationStatus") == "unverified", reg_obj
+assert reg_obj.get("verified") is False and reg_obj.get("trustedMacrosExec") is False, reg_obj
+
+# Generate Ed25519 keypair via openssl & compute canonical payload signature.
+priv_pem_path = os.path.join(tmp_dir, "plugin_priv.pem")
+pub_pem_path = os.path.join(tmp_dir, "plugin_pub.pem")
+canon_msg_path = os.path.join(tmp_dir, "plugin_canon.bin")
+sig_bin_path = os.path.join(tmp_dir, "plugin_sig.bin")
+subprocess.check_call(["openssl", "genpkey", "-algorithm", "ED25519", "-out", priv_pem_path], stderr=subprocess.DEVNULL)
+subprocess.check_call(["openssl", "pkey", "-in", priv_pem_path, "-pubout", "-out", pub_pem_path], stderr=subprocess.DEVNULL)
+with open(pub_pem_path, "r", encoding="utf-8") as f:
+    pub_pem = f.read()
+
+signed_payload = {
+    "id": "fv-signed-plugin",
+    "name": "FV Signed",
+    "version": "1.0.0",
+    "minProtocol": "plugin/v1",
+    "actions": ["deploy"],
+    "feedbacks": ["ready"],
+    "variables": ["status"],
+}
+canon_bytes = b"cyberdeck-plugin-manifest-v1\n" + json.dumps(signed_payload, separators=(",", ":")).encode("utf-8")
+with open(canon_msg_path, "wb") as f:
+    f.write(canon_bytes)
+subprocess.check_call(["openssl", "pkeyutl", "-sign", "-inkey", priv_pem_path, "-rawin", "-in", canon_msg_path, "-out", sig_bin_path])
+with open(sig_bin_path, "rb") as f:
+    sig_bytes = f.read()
+sig_b64 = base64.b64encode(sig_bytes).decode("ascii")
+
+# Valid signature with untrusted key must be rejected (403).
+signed_manifest = {**signed_payload, "publicKey": pub_pem, "signature": sig_b64}
+st, _, _ = req("POST", admin_base + "/plugin/v1/register", headers=adm_hdr, data=signed_manifest)
+assert st == 403, f"expected 403 untrusted signed plugin manifest, got {st}"
+
+# Add trusted public key via Loopback Admin.
+st, _, key_raw = req("POST", admin_base + "/admin/v1/plugins/keys", headers=adm_hdr, data={"label": "FV Signer", "publicKey": pub_pem})
+assert st == 200, (st, key_raw)
+key_obj = json.loads(key_raw)
+key_id = key_obj["keyId"]
+
+# Tampered signature must be rejected (403).
+bad_sig = bytearray(sig_bytes)
+bad_sig[0] ^= 0xFF
+tampered_manifest = {**signed_payload, "publicKey": pub_pem, "signature": base64.b64encode(bytes(bad_sig)).decode("ascii")}
+st, _, _ = req("POST", admin_base + "/plugin/v1/register", headers=adm_hdr, data=tampered_manifest)
+assert st == 403, f"expected 403 tampered plugin manifest signature, got {st}"
+
+# Tampered manifest content must be rejected (403).
+tampered_body = {**signed_payload, "version": "9.9.9", "publicKey": pub_pem, "signature": sig_b64}
+st, _, _ = req("POST", admin_base + "/plugin/v1/register", headers=adm_hdr, data=tampered_body)
+assert st == 403, f"expected 403 tampered plugin manifest fields, got {st}"
+
+# Trusted valid signature succeeds with verified=true & trustedMacrosExec=true.
+st, _, ok_reg_raw = req("POST", admin_base + "/plugin/v1/register", headers=adm_hdr, data=signed_manifest)
+assert st == 200, (st, ok_reg_raw)
+ok_reg = json.loads(ok_reg_raw)
+assert ok_reg.get("verificationStatus") == "verified", ok_reg
+assert ok_reg.get("verified") is True and ok_reg.get("trustedMacrosExec") is True, ok_reg
+assert ok_reg.get("signerKeyId") == key_id, ok_reg
+
+st, _, keys_list_raw = req("GET", admin_base + "/admin/v1/plugins/keys", headers=adm_hdr)
+assert st == 200 and any(k["keyId"] == key_id for k in json.loads(keys_list_raw).get("keys", []))
+st, _, _ = req("DELETE", f"{admin_base}/admin/v1/plugins/keys/{key_id}", headers=adm_hdr)
+assert st == 200, st
+print("PASS: R4 Ed25519 plugin signing, trusted keys & boundary verified")
+
+# R5: Audio Routing Profiles list, audio:write scope gate & atomic persistence.
+st, _, ap_raw = req("GET", pub_base + "/api/v1/audio/profiles", headers=guest_hdr)
+assert st == 200, (st, ap_raw)
+ap_ids = {p["id"] for p in json.loads(ap_raw).get("profiles", [])}
+for req_prof in ("focus", "call", "stream"):
+    assert req_prof in ap_ids, f"missing default audio profile {req_prof} in {ap_ids}"
+
+st, _, _ = req("PUT", pub_base + "/api/v1/audio/profiles/fv-custom", headers=guest_hdr, data={"name": "GuestFail", "masterVolume": 0.5, "masterMuted": False})
+assert st == 403, f"expected 403 guest PUT /api/v1/audio/profiles/fv-custom, got {st}"
+st, _, _ = req("POST", pub_base + "/api/v1/audio/profiles/focus/apply", headers=guest_hdr, data={})
+assert st == 403, f"expected 403 guest POST /api/v1/audio/profiles/focus/apply, got {st}"
+
+st, _, put_raw = req("PUT", pub_base + "/api/v1/audio/profiles/fv-custom", headers=owner_hdr, data={"name": "FV Custom", "masterVolume": 0.42, "masterMuted": True})
+assert st == 200, (st, put_raw)
+with open(os.path.join(state_dir, "deck.json"), "r", encoding="utf-8") as f:
+    persisted_deck = json.load(f)
+assert any(p["id"] == "fv-custom" and abs(p["masterVolume"] - 0.42) < 1e-6 for p in persisted_deck.get("audioProfiles", [])), "fv-custom audio profile not atomically persisted"
+
+st, _, _ = req("DELETE", pub_base + "/api/v1/audio/profiles/fv-custom", headers=owner_hdr)
+assert st == 200, st
+print("PASS: R5 Audio Routing Profiles scope gate & atomic persistence verified")
+
+# R6: Stream Deck HID capability, Marketplace import (ARMED) & icon serving.
+st, _, sd_raw = req("GET", pub_base + "/api/v1/streamdeck/devices", headers=guest_hdr)
+assert st == 200, (st, sd_raw)
+sd_obj = json.loads(sd_raw)
+assert "devices" in sd_obj and "capability" in sd_obj and sd_obj["capability"].get("backend"), sd_obj
+
+# Valid 1x1 transparent PNG.
+mini_png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+zip_buf = io.BytesIO()
+with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("FVTest.sdProfile/manifest.json", json.dumps({
+        "Name": "FV Pack",
+        "Pages": {"Current": "p1", "Pages": ["p1"]},
+    }))
+    zf.writestr("FVTest.sdProfile/Profiles/p1/manifest.json", json.dumps({
+        "Name": "FV Deck Page",
+        "Controllers": [{
+            "Type": "Keypad",
+            "Actions": {
+                "0,0": {
+                    "Name": "Play Media",
+                    "UUID": "com.elgato.streamdeck.system.multimedia",
+                    "States": [{"Title": "PLAY", "Image": "Icons/play.png"}],
+                }
+            },
+        }],
+    }))
+    zf.writestr("FVTest.sdProfile/Profiles/p1/Icons/play.png", mini_png)
+    zf.writestr("FVTest.sdProfile/unsafe.sh", "#!/bin/sh\necho ignored\n")
+zip_bytes = zip_buf.getvalue()
+
+st, _, _ = req_raw("POST", pub_base + "/api/v1/deck/import/streamdeck?mode=merge", headers={**owner_hdr, "Content-Type": "application/zip"}, body=zip_bytes)
+assert st == 403, f"expected 403 unarmed streamdeck import, got {st}"
+
+st, _, raw = req("POST", pub_base + "/api/v1/interlock/arm", headers=owner_hdr, data={"scope": "ops:admin"})
+assert st == 200, st
+arm_tok = json.loads(raw)["armToken"]
+st, _, imp_raw = req_raw(
+    "POST",
+    pub_base + "/api/v1/deck/import/streamdeck?mode=merge",
+    headers={**owner_hdr, "X-Cyberdeck-Arm-Token": arm_tok, "Content-Type": "application/zip"},
+    body=zip_bytes,
+)
+assert st == 200, (st, imp_raw)
+imp_res = json.loads(imp_raw)
+rep = imp_res.get("report", {})
+assert rep.get("kind") == "profile" and rep.get("pagesAdded") == 1 and rep.get("widgetsAdded") == 1 and rep.get("iconsImported") == 1, rep
+assert any("ignored executable/script payload" in w for w in rep.get("warnings", [])), rep
+
+icon_url = None
+for p in imp_res["deck"]["pages"]:
+    for w in p.get("widgets", []):
+        u = (w.get("config") or {}).get("iconUrl")
+        if u and u.startswith("/api/v1/icons/"):
+            icon_url = u
+            break
+assert icon_url, "imported widget missing iconUrl"
+
+st, _, _ = req("GET", pub_base + icon_url)
+assert st == 401, f"expected 401 unauthenticated icon fetch, got {st}"
+st, ihdrs, ibody = req_raw("GET", f"{pub_base}{icon_url}?token={guest_tok}")
+assert st == 200 and ibody == mini_png, (st, len(ibody))
+assert (ihdrs.get("X-Content-Type-Options") or "").lower() == "nosniff", ihdrs
+assert "sandbox" in (ihdrs.get("Content-Security-Policy") or "").lower(), ihdrs
+print("PASS: R6 Stream Deck capabilities, ARMED pack import & icon endpoint verified")
+
+# R7: TRMNL Local OTA Firmware upload, /api/v1/display metadata, download & SHA-256 check.
+st, _, _ = req("GET", pub_base + "/admin/v1/firmware")
+assert st == 404, f"expected 404 public /admin/v1/firmware, got {st}"
+
+fw_bytes = b"CYBERDECK-TRMNL-OTA-TEST-BIN-1.5.0\x00\x01\x02\x03" * 32
+fw_sha = hashlib.sha256(fw_bytes).hexdigest()
+
+st, _, fw_up_raw = req_raw(
+    "POST",
+    admin_base + "/admin/v1/firmware/upload",
+    headers={
+        **adm_hdr,
+        "Content-Type": "application/octet-stream",
+        "X-Firmware-Filename": "trmnl-fv.bin",
+        "X-Firmware-Version": "1.5.0",
+        "X-Firmware-SHA256": fw_sha,
+        "X-Firmware-Update": "true",
+        "X-Firmware-Reset": "false",
+    },
+    body=fw_bytes,
+)
+assert st == 200, (st, fw_up_raw)
+fw_rel = json.loads(fw_up_raw)
+assert fw_rel["filename"] == "trmnl-fv.bin" and fw_rel["sha256"] == fw_sha and fw_rel["size"] == len(fw_bytes), fw_rel
+
+st, _, disp_fw_raw = req("GET", pub_base + "/api/v1/display?w=800&h=480&theme=eink&layout=hud", headers=guest_hdr)
+assert st == 200, (st, disp_fw_raw)
+disp_fw = json.loads(disp_fw_raw)
+assert disp_fw.get("update_firmware") is True, disp_fw
+assert disp_fw.get("firmware_url") == "/api/v1/display/firmware/trmnl-fv.bin", disp_fw
+assert disp_fw.get("firmware_sha256") == fw_sha, disp_fw
+assert disp_fw.get("firmware_size") == len(fw_bytes), disp_fw
+assert disp_fw.get("firmware_version") == "1.5.0", disp_fw
+
+st, _, disp_same_raw = req("GET", pub_base + "/api/v1/display?fw_version=1.5.0&w=800&h=480&theme=eink&layout=hud", headers=guest_hdr)
+assert st == 200 and json.loads(disp_same_raw).get("update_firmware") is False, disp_same_raw
+
+st, fwhdrs, dl_bytes = req_raw("GET", pub_base + disp_fw["firmware_url"], headers=guest_hdr)
+assert st == 200 and dl_bytes == fw_bytes, (st, len(dl_bytes))
+fwhdrs_low = {k.lower(): v for k, v in fwhdrs.items()}
+assert fwhdrs_low.get("x-firmware-sha256") == fw_sha, fwhdrs
+assert fwhdrs_low.get("x-content-type-options", "").lower() == "nosniff", fwhdrs
+
+wrong_sha = "0" * 64
+st, _, _ = req("GET", f"{pub_base}{disp_fw['firmware_url']}?sha256={wrong_sha}", headers=guest_hdr)
+assert st == 409, f"expected 409 firmware sha256 mismatch, got {st}"
+
+st, _, _ = req("DELETE", admin_base + "/admin/v1/firmware", headers=adm_hdr)
+assert st == 200, st
+st, _, disp_cleared_raw = req("GET", pub_base + "/api/v1/display?w=800&h=480&theme=eink&layout=hud", headers=guest_hdr)
+assert st == 200 and json.loads(disp_cleared_raw).get("update_firmware") is False, disp_cleared_raw
+print("PASS: R7 TRMNL local OTA firmware upload, display push, download & cleanup verified")
 
 # Modern & Legacy UI serving + nosniff.
 for path in ("/app/", "/legacy/"):
     st, hdrs, body = req("GET", pub_base + path)
     assert st == 200 and b"CYBERDECK" in body.upper(), (path, st)
-    nosniff = hdrs.get("X-Content-Type-Options") or hdrs.get("X-Content-Options")
     assert (hdrs.get("X-Content-Type-Options") or "").lower() == "nosniff", (path, hdrs)
 
-print("PASS: All M2-M5 API, scope, macro, MCP, E-Ink layout/ETag/304, and UI checks passed")
+print("PASS: All R1-R8 API, scope, macro, MCP, E-Ink, template, plugin, audio, Stream Deck, OTA, and UI checks passed")
 PY
 
 # 3. Verify stdio-to-HTTP MCP bridge script without leaking launch.secret.

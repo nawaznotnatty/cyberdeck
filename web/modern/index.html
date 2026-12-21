@@ -101,6 +101,32 @@
       </div>
       <div class="dotted-divider"></div>
       <div id="collections-list" class="collections-list"></div>
+      <div class="dotted-divider"></div>
+      <div id="templates-section" class="templates-section">
+        <div class="editor-subhead mono tiny muted">STARTER TEMPLATES // MERGE OR EXPLICIT REPLACE (WITH BACKUP)</div>
+        <div id="templates-list" class="templates-list"></div>
+      </div>
+      <div class="dotted-divider"></div>
+      <div id="streamdeck-import-section" class="streamdeck-import-section">
+        <div class="editor-subhead mono tiny muted">STREAM DECK PACK IMPORT (.streamDeckProfile / .streamDeckPlugin)</div>
+        <div class="sd-import-controls">
+          <label class="btn btn-pill file-upload-btn" for="sd-pack-file">
+            <span id="sd-pack-btn-label">CHOOSE PACK</span>
+            <input id="sd-pack-file" class="file-overlay" type="file" accept=".streamDeckProfile,.streamDeckPlugin" aria-label="Choose Stream Deck profile or plugin pack" />
+          </label>
+          <span id="sd-pack-filename" class="mono tiny muted">No file selected</span>
+          <button id="btn-sd-merge" class="btn btn-pill" type="button">MERGE</button>
+          <button id="btn-sd-replace" class="btn btn-pill" type="button">REPLACE (BACKUP)</button>
+        </div>
+        <div id="sd-replace-confirm" class="sd-confirm-bar hidden">
+          <span class="mono tiny">Overwrite current deck? A backup will be created first.</span>
+          <div class="sd-confirm-actions">
+            <button id="btn-sd-replace-confirm" class="btn btn-crimson btn-pill" type="button">CONFIRM REPLACE</button>
+            <button id="btn-sd-replace-cancel" class="btn btn-pill" type="button">CANCEL</button>
+          </div>
+        </div>
+        <div id="sd-import-report" class="sd-import-report hidden"></div>
+      </div>
       <p class="tiny mono muted" id="editor-msg">Editing canonical deck. Saving requires <code>ops:admin</code> scope and <code>ARMED</code> interlock.</p>
     </aside>
   </div>

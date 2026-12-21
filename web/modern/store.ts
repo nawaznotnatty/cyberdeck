@@ -1,11 +1,15 @@
 import {
   AgentTileStatus,
   ApprovalPrompt,
+  AudioRoutingProfile,
   DeckDef,
   MAX_CHART_POINTS,
   MacroDef,
+  MirrorMode,
   MultiSpanWidget,
   PageDef,
+  StarterTemplate,
+  StreamDeckImportReport,
   TelemetrySnapshot,
   pushCappedPoint,
   sanitizeWidget,
@@ -22,9 +26,19 @@ export interface DraftState {
   clip: string;
 }
 
+export interface MirrorChunkAssembly {
+  frameId: number;
+  chunkCount: number;
+  received: number;
+  totalBytes: number;
+  chunks: Array<Uint8Array | null>;
+}
+
 export interface MirrorViewState {
   error: string;
   streaming: boolean;
+  mode: MirrorMode;
+  activeTransport: "none" | "webrtc" | "mjpeg";
   flipH: boolean;
   display: string;
   fps: number;
@@ -32,7 +46,19 @@ export interface MirrorViewState {
   width: number;
   displays: string[];
   snapshotUrl: string;
+  pc: RTCPeerConnection | null;
+  dc: RTCDataChannel | null;
+  objectUrl: string;
+  connectTimer: number | null;
+  chunkAssembly: MirrorChunkAssembly | null;
+  sessionId: number;
 }
+
+export const DEFAULT_AUDIO_PROFILES: AudioRoutingProfile[] = [
+  { id: "focus", name: "Focus", masterVolume: 0.35, masterMuted: false },
+  { id: "call", name: "Call", masterVolume: 0.7, masterMuted: false },
+  { id: "stream", name: "Stream", masterVolume: 0.85, masterMuted: false },
+];
 
 export interface AppState {
   canonicalDeck: DeckDef | null;
@@ -47,6 +73,10 @@ export interface AppState {
   capabilities: Record<string, any>;
   mediaState: any;
   audioState: any;
+  audioProfiles: AudioRoutingProfile[];
+  activeAudioProfile: string;
+  templates: StarterTemplate[];
+  importReport: StreamDeckImportReport | null;
   notes: Array<{ id: string; text: string; createdAt: string }>;
   files: Array<{ name: string; size: number }>;
   feedData: any;
@@ -107,6 +137,10 @@ export function createAppStore(): AppStore {
     capabilities: {},
     mediaState: { status: "Stopped", title: "", artist: "" },
     audioState: { masterVolume: 0.5, masterMuted: false, apps: [] },
+    audioProfiles: DEFAULT_AUDIO_PROFILES.map((p) => ({ ...p })),
+    activeAudioProfile: "",
+    templates: [],
+    importReport: null,
     notes: [],
     files: [],
     feedData: { services: [], hn: [] },
@@ -125,6 +159,8 @@ export function createAppStore(): AppStore {
     mirror: {
       error: "",
       streaming: false,
+      mode: "auto",
+      activeTransport: "none",
       flipH: false,
       display: "",
       fps: 4,
@@ -132,12 +168,55 @@ export function createAppStore(): AppStore {
       width: 800,
       displays: [],
       snapshotUrl: "",
+      pc: null,
+      dc: null,
+      objectUrl: "",
+      connectTimer: null,
+      chunkAssembly: null,
+      sessionId: 0,
     },
     lastFocusedBeforeAOD: null,
     resizeTimer: null,
     hasMountedShell: false,
   };
   return { state };
+}
+
+export function cleanupMirrorResources(mirror: MirrorViewState): void {
+  mirror.sessionId += 1;
+  if (mirror.connectTimer !== null) {
+    window.clearTimeout(mirror.connectTimer);
+    mirror.connectTimer = null;
+  }
+  if (mirror.dc) {
+    const dc = mirror.dc;
+    mirror.dc = null;
+    dc.onopen = null;
+    dc.onmessage = null;
+    dc.onerror = null;
+    dc.onclose = null;
+    try {
+      dc.close();
+    } catch (_e) {}
+  }
+  if (mirror.pc) {
+    const pc = mirror.pc;
+    mirror.pc = null;
+    pc.onicegatheringstatechange = null;
+    pc.oniceconnectionstatechange = null;
+    pc.onconnectionstatechange = null;
+    pc.ondatachannel = null;
+    try {
+      pc.close();
+    } catch (_e) {}
+  }
+  if (mirror.objectUrl) {
+    try {
+      URL.revokeObjectURL(mirror.objectUrl);
+    } catch (_e) {}
+    mirror.objectUrl = "";
+  }
+  mirror.chunkAssembly = null;
 }
 
 export function getTheme(): string {
@@ -201,6 +280,7 @@ export function projectDeckForProfile(src: DeckDef, profile: string): DeckDef {
     stickyWidgets: projectWidgetList(src.stickyWidgets || [], profile),
     pages,
     serviceProbes: Array.isArray(src.serviceProbes) ? src.serviceProbes.slice() : src.serviceProbes,
+    audioProfiles: Array.isArray(src.audioProfiles) ? src.audioProfiles.slice() : src.audioProfiles,
     collections: Array.isArray(src.collections) ? src.collections.slice() : src.collections,
     macros: Array.isArray(src.macros) ? src.macros.slice() : src.macros,
   };

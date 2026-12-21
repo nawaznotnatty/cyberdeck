@@ -2,16 +2,19 @@ package transport
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/discovery"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/plugins"
 )
 
 func (s *Server) registerAdminRoutes() {
@@ -334,4 +337,219 @@ func (s *Server) registerAdminRoutes() {
 		s.mu.Unlock()
 		WriteJSON(w, http.StatusOK, map[string]any{"revoked": true})
 	})
+
+	// Starter deck templates.
+	m.HandleFunc("GET /admin/v1/templates", s.handleTemplatesList)
+	m.HandleFunc("POST /admin/v1/templates/apply", s.handleTemplatesApply)
+
+	// Trusted plugin Ed25519 signing keys.
+	m.HandleFunc("GET /admin/v1/plugins/keys", func(w http.ResponseWriter, r *http.Request) {
+		var keys []plugins.TrustedKey
+		if s.OnListPluginKeys != nil {
+			keys = s.OnListPluginKeys()
+		}
+		if keys == nil {
+			keys = []plugins.TrustedKey{}
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"keys": keys})
+	})
+
+	m.HandleFunc("POST /admin/v1/plugins/keys", func(w http.ResponseWriter, r *http.Request) {
+		if s.OnAddPluginKey == nil {
+			WriteError(w, http.StatusNotImplemented, "plugin trusted keys unavailable")
+			return
+		}
+		var body struct {
+			Label     string `json:"label"`
+			PublicKey string `json:"publicKey"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		tk, err := s.OnAddPluginKey(body.Label, body.PublicKey)
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, tk)
+	})
+
+	m.HandleFunc("DELETE /admin/v1/plugins/keys/{keyId}", func(w http.ResponseWriter, r *http.Request) {
+		if s.OnRemovePluginKey == nil {
+			WriteError(w, http.StatusNotImplemented, "plugin trusted keys unavailable")
+			return
+		}
+		keyID := strings.TrimSpace(r.PathValue("keyId"))
+		if err := s.OnRemovePluginKey(keyID); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "not found") {
+				WriteError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"removed": keyID})
+	})
+
+	// Stream Deck HID devices & Marketplace pack import.
+	m.HandleFunc("GET /admin/v1/streamdeck/devices", s.handleStreamDeckDevices)
+	m.HandleFunc("POST /admin/v1/streamdeck/import", s.handleStreamDeckImport)
+
+	// Local TRMNL OTA firmware hosting & control.
+	m.HandleFunc("GET /admin/v1/firmware", func(w http.ResponseWriter, r *http.Request) {
+		fw := s.FirmwareStore()
+		if fw == nil {
+			WriteJSON(w, http.StatusOK, map[string]any{"configured": false, "release": nil})
+			return
+		}
+		cfg, rel := fw.Status()
+		WriteJSON(w, http.StatusOK, map[string]any{"configured": cfg, "release": rel})
+	})
+
+	m.HandleFunc("POST /admin/v1/firmware/upload", s.handleAdminFirmwareUpload)
+
+	m.HandleFunc("POST /admin/v1/firmware/state", func(w http.ResponseWriter, r *http.Request) {
+		fw := s.FirmwareStore()
+		if fw == nil {
+			WriteError(w, http.StatusNotImplemented, "firmware store unavailable")
+			return
+		}
+		var body struct {
+			UpdateFirmware bool   `json:"updateFirmware"`
+			ResetFirmware  bool   `json:"resetFirmware"`
+			Version        string `json:"version"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		rel, err := fw.SetState(body.UpdateFirmware, body.ResetFirmware, body.Version)
+		if err != nil {
+			if errors.Is(err, ErrFirmwareNotFound) {
+				WriteError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, rel)
+	})
+
+	m.HandleFunc("DELETE /admin/v1/firmware", func(w http.ResponseWriter, r *http.Request) {
+		fw := s.FirmwareStore()
+		if fw == nil {
+			WriteError(w, http.StatusNotImplemented, "firmware store unavailable")
+			return
+		}
+		if err := fw.Delete(); err != nil {
+			s.logger.Error("delete firmware failed", "error", err)
+			WriteError(w, http.StatusInternalServerError, "failed to delete firmware")
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
+	})
+}
+
+func (s *Server) handleAdminFirmwareUpload(w http.ResponseWriter, r *http.Request) {
+	fw := s.FirmwareStore()
+	if fw == nil {
+		WriteError(w, http.StatusNotImplemented, "firmware store unavailable")
+		return
+	}
+
+	var (
+		filename       string
+		version        string
+		expectedSHA256 string
+		updateFirmware bool
+		resetFirmware  bool
+		data           []byte
+	)
+
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, MaxFirmwareBytes+(1<<20))
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			WriteError(w, http.StatusRequestEntityTooLarge, "invalid or oversized multipart payload")
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "missing file field")
+			return
+		}
+		defer file.Close()
+		raw, err := io.ReadAll(io.LimitReader(file, MaxFirmwareBytes+1))
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "failed to read firmware file")
+			return
+		}
+		if int64(len(raw)) > MaxFirmwareBytes {
+			WriteError(w, http.StatusRequestEntityTooLarge, ErrFirmwareTooLarge.Error())
+			return
+		}
+		data = raw
+		filename = strings.TrimSpace(r.FormValue("filename"))
+		if filename == "" {
+			filename = header.Filename
+		}
+		if filename == "" {
+			filename = strings.TrimSpace(r.Header.Get("X-Firmware-Filename"))
+		}
+		version = firstNonEmpty(r.FormValue("version"), r.Header.Get("X-Firmware-Version"), r.URL.Query().Get("version"))
+		expectedSHA256 = firstNonEmpty(r.FormValue("sha256"), r.Header.Get("X-Firmware-SHA256"), r.URL.Query().Get("sha256"))
+		updateFirmware = parseBoolFlag(firstNonEmpty(r.FormValue("updateFirmware"), r.Header.Get("X-Firmware-Update"), r.URL.Query().Get("updateFirmware")))
+		resetFirmware = parseBoolFlag(firstNonEmpty(r.FormValue("resetFirmware"), r.Header.Get("X-Firmware-Reset"), r.URL.Query().Get("resetFirmware")))
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, MaxFirmwareBytes+1)
+		raw, err := io.ReadAll(io.LimitReader(r.Body, MaxFirmwareBytes+1))
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				WriteError(w, http.StatusRequestEntityTooLarge, ErrFirmwareTooLarge.Error())
+				return
+			}
+			WriteError(w, http.StatusBadRequest, "failed to read firmware body")
+			return
+		}
+		if int64(len(raw)) > MaxFirmwareBytes {
+			WriteError(w, http.StatusRequestEntityTooLarge, ErrFirmwareTooLarge.Error())
+			return
+		}
+		data = raw
+		filename = firstNonEmpty(r.Header.Get("X-Firmware-Filename"), r.URL.Query().Get("filename"))
+		version = firstNonEmpty(r.Header.Get("X-Firmware-Version"), r.URL.Query().Get("version"))
+		expectedSHA256 = firstNonEmpty(r.Header.Get("X-Firmware-SHA256"), r.URL.Query().Get("sha256"))
+		updateFirmware = parseBoolFlag(firstNonEmpty(r.Header.Get("X-Firmware-Update"), r.URL.Query().Get("updateFirmware")))
+		resetFirmware = parseBoolFlag(firstNonEmpty(r.Header.Get("X-Firmware-Reset"), r.URL.Query().Get("resetFirmware")))
+	}
+
+	rel, err := fw.SaveUpload(filename, version, expectedSHA256, updateFirmware, resetFirmware, data)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrFirmwareTooLarge):
+			WriteError(w, http.StatusRequestEntityTooLarge, err.Error())
+		case errors.Is(err, ErrFirmwareChecksumMismatch):
+			WriteErrorCode(w, http.StatusBadRequest, "FIRMWARE_CHECKSUM_MISMATCH", err.Error())
+		default:
+			WriteError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	WriteJSON(w, http.StatusOK, rel)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }

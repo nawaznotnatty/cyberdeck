@@ -619,6 +619,13 @@ html[data-theme="eink"] .tile { border-width: 1.5px; }
 }
 .tile-qs.qs-active .tile-qs-dot { background: var(--bg); }
 .tile-qs.qs-danger .tile-qs-dot { background: #FFFFFF; }
+.tile-qs-icon {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+}
 html[data-theme="braun"] .tile-qs-dot,
 html[data-theme="field"] .tile-qs-dot { border-radius: 2px; }
 
@@ -935,6 +942,53 @@ html[data-theme="field"] .tile-qs-dot { border-radius: 2px; }
   border-radius: 12px;
   background: #000000;
 }
+.mirror-img.is-flipped {
+  transform: scaleX(-1);
+}
+.mirror-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Audio Routing Profiles & Snapshot Controls */
+.audio-profiles-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px var(--divider-style) var(--border);
+  padding-top: 8px;
+}
+.audio-profiles-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.audio-profiles-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.audio-profile-btn {
+  min-width: 48px;
+  min-height: 48px;
+  flex: 1 1 auto;
+}
+.audio-snapshot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.audio-snapshot-inp {
+  flex: 1 1 140px;
+  min-width: 120px;
+}
+.audio-snapshot-btn {
+  flex: 0 0 auto;
+}
 
 /* Terminal Chamber */
 .pty-shell-wrap {
@@ -1110,6 +1164,87 @@ html[data-theme="eink"] .pty-chrome { color: #000000; border-bottom-color: #0000
   text-align: center;
 }
 .collections-list { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
+.editor-subhead {
+  letter-spacing: 0.12em;
+  margin-bottom: 10px;
+}
+.templates-section,
+.streamdeck-import-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.templates-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+.template-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctrl);
+  background: var(--bg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+.template-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.template-desc {
+  margin: 0;
+  line-height: 1.4;
+}
+.template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sd-import-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sd-confirm-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-ctrl);
+  background: var(--bg-inset);
+  padding: 10px 12px;
+}
+.sd-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sd-import-report {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctrl);
+  background: var(--bg-inset);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sd-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--accent);
+}
+.sd-warning-item {
+  overflow-wrap: anywhere;
+}
 
 /* Nothing OS AOD / Glyph Dial Clock Screen */
 .file-upload-btn { position: relative; overflow: hidden; }
