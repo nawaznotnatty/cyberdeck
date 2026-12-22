@@ -1,0 +1,40 @@
+docs:
+  - path: docs/adr/0001-pure-go-zero-cgo.md
+    type: ADR
+    precedence: 0
+  - path: docs/adr/0002-dual-listener-security-tofu.md
+    type: ADR
+    precedence: 0
+  - path: docs/adr/0003-websocket-coder-and-three-tier-transport.md
+    type: ADR
+    precedence: 0
+  - path: docs/adr/0004-strict-es5-legacy-pipeline.md
+    type: ADR
+    precedence: 0
+  - path: docs/adr/0005-pure-go-os-providers-and-sqlite.md
+    type: ADR
+    precedence: 0
+  - path: docs/adr/0006-plugins-mcp-and-android-kiosk.md
+    type: ADR
+    precedence: 0
+  - path: docs/BRAND.md
+    type: SPEC
+    precedence: 1
+  - path: docs/EVALUATION_GUIDELINES.md
+    type: SPEC
+    precedence: 1
+  - path: docs/PROTOCOL.md
+    type: SPEC
+    precedence: 1
+  - path: docs/SECURITY.md
+    type: SPEC
+    precedence: 1
+  - path: docs/HARDWARE_MOD.md
+    type: DOC
+    precedence: 2
+  - path: docs/RELEASING.md
+    type: DOC
+    precedence: 2
+  - path: docs/RESEARCH_AND_ROADMAP.md
+    type: DOC
+    precedence: 2

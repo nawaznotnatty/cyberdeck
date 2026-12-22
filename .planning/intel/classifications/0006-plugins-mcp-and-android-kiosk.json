@@ -1,0 +1,22 @@
+{
+  "source_path": "/home/nawaznotnatty/Dev/active/cyberdeck/docs/adr/0006-plugins-mcp-and-android-kiosk.md",
+  "type": "ADR",
+  "confidence": "high",
+  "manifest_override": true,
+  "title": "ADR 0006: Plugin Host (`/plugin/v1`), Loopback MCP Server & Zero-AndroidX Kiosk APK",
+  "summary": "Adopts out-of-process /plugin/v1 plugins, a 13-tool loopback JSON-RPC MCP server, a zero-AndroidX Android kiosk APK, and a pure-Go edge satellite binary.",
+  "scope": [
+    "Plugin Host",
+    "/plugin/v1",
+    "Loopback MCP Server",
+    "Loopback Admin Listener",
+    "Android Kiosk APK",
+    "CyberdeckNative",
+    "Edge Satellite",
+    "UDP DNS sinkhole"
+  ],
+  "cross_refs": [],
+  "locked": true,
+  "precedence": 0,
+  "notes": ""
+}

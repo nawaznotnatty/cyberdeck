@@ -1,0 +1,28 @@
+{
+  "source_path": "/home/nawaznotnatty/Dev/active/cyberdeck/docs/adr/0005-pure-go-os-providers-and-sqlite.md",
+  "type": "ADR",
+  "confidence": "high",
+  "manifest_override": false,
+  "title": "ADR 0005: Pure-Go OS Providers, SQLite WAL & Ambient E-Ink Renderer",
+  "summary": "Selects pure-Go OS providers without CGO, atomic JSON with SQLite WAL history, graceful degradation, bitmap E-Ink rendering, and systray fallback across Linux, Windows, and macOS.",
+  "scope": [
+    "OS providers",
+    "SQLite WAL",
+    "atomic JSON persistence",
+    "telemetry",
+    "audio and media",
+    "input",
+    "mirror",
+    "window",
+    "PTY",
+    "E-Ink renderer",
+    "system tray",
+    "Linux",
+    "Windows",
+    "macOS"
+  ],
+  "cross_refs": [],
+  "locked": true,
+  "precedence": null,
+  "notes": ""
+}
