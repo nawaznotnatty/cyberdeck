@@ -65,9 +65,9 @@ fi
 
 # 1. Admin serves secret-free static /admin/v1/ui shell (200) while enforcing 401 on POST /admin/v1/ui and all /admin/v1/* APIs.
 UI_HTML="$(curl -sf "${ADMIN_URL}/admin/v1/ui?bootstrap=fake-probe")"
-echo "$UI_HTML" | grep -q 'id="sec"' || { echo "FAIL: admin UI missing #sec input"; exit 1; }
-echo "$UI_HTML" | grep -q 'btn-dt-rotate' || { echo "FAIL: admin UI missing display token controls"; exit 1; }
-if echo "$UI_HTML" | grep -qF "$SECRET"; then
+[[ "$UI_HTML" == *'id="sec"'* ]] || { echo "FAIL: admin UI missing #sec input"; exit 1; }
+[[ "$UI_HTML" == *'btn-dt-rotate'* ]] || { echo "FAIL: admin UI missing display token controls"; exit 1; }
+if [[ "$UI_HTML" == *"$SECRET"* ]]; then
   echo "FAIL: /admin/v1/ui leaked launch.secret!"
   exit 1
 fi
@@ -161,7 +161,8 @@ PNG_MAGIC="$(od -An -tx1 -N8 "$TMP_DIR/frame.png" | tr -d ' \n')"
 [[ "$PNG_MAGIC" == "89504e470d0a1a0a" ]] || { echo "FAIL: invalid PNG magic $PNG_MAGIC"; exit 1; }
 (( PNG_SIZE <= 92160 )) || { echo "FAIL: frame.png size ${PNG_SIZE} > 90 KB"; exit 1; }
 grep -qi '^X-Content-Type-Options: nosniff' "$TMP_DIR/frame.hdr" || { echo "FAIL: missing nosniff header"; exit 1; }
-curl -sf -H "X-Cyberdeck-Display-Token: ${DISPLAY_TOK}" "${PUB_URL}/api/v1/display" | grep -q '"refresh_rate"' || { echo "FAIL: /api/v1/display missing refresh_rate"; exit 1; }
+DISPLAY_JSON="$(curl -sf -H "X-Cyberdeck-Display-Token: ${DISPLAY_TOK}" "${PUB_URL}/api/v1/display")"
+[[ "$DISPLAY_JSON" == *'"refresh_rate"'* ]] || { echo "FAIL: /api/v1/display missing refresh_rate"; exit 1; }
 
 # 5. Loopback MCP tile status propagation + live WS, SSE, and XHR poll verification.
 node -e '
