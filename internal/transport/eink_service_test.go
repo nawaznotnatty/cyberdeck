@@ -499,3 +499,56 @@ func TestEInkServicePlaylistQuadAndCacheConsistency(t *testing.T) {
 		t.Fatalf("expected lastFrames capped at %d, got %d", maxTrackedEInkFrames, frameCount)
 	}
 }
+
+func TestEInkServiceMultiSlotRenderCache(t *testing.T) {
+	t.Parallel()
+	fixedNow := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	var renders atomic.Int32
+	svc := NewEInkService(
+		func(r *http.Request) EInkOptions {
+			w, h, theme, layout := ParseEInkQuery(r)
+			return EInkOptions{
+				Width:     w,
+				Height:    h,
+				Theme:     theme,
+				Layout:    layout,
+				HostState: "active",
+				Now:       fixedNow,
+			}
+		},
+		func(opts EInkOptions) ([]byte, string, string, error) {
+			renders.Add(1)
+			return RenderEInkFrameWithMeta(opts)
+		},
+		nil,
+	)
+
+	// Alternating between two panels must hit the multi-slot render cache without thrashing.
+	for i := 0; i < 3; i++ {
+		for _, layout := range []string{"hud", "quad"} {
+			rec := httptest.NewRecorder()
+			svc.ServePNG(rec, httptest.NewRequest("GET", "/api/v1/render/frame.png?w=800&h=480&layout="+layout, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("layout=%s iter=%d status=%d", layout, i, rec.Code)
+			}
+		}
+	}
+	if got := renders.Load(); got != 2 {
+		t.Fatalf("expected 2 total renders across 6 alternating polls, got %d", got)
+	}
+
+	// Render cache stays bounded at maxTrackedEInkFrames = 8.
+	for i := 0; i < 10; i++ {
+		rec := httptest.NewRecorder()
+		svc.ServePNG(rec, httptest.NewRequest("GET", fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=300&layout=hud", 400+i*20), nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("evict poll %d status=%d", i, rec.Code)
+		}
+	}
+	svc.mu.Lock()
+	rcCount := len(svc.renderCache)
+	svc.mu.Unlock()
+	if rcCount != maxTrackedEInkFrames {
+		t.Fatalf("expected renderCache capped at %d, got %d", maxTrackedEInkFrames, rcCount)
+	}
+}

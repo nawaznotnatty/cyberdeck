@@ -633,17 +633,10 @@ func validateFolders(folders []PageFolder) (map[string]string, error) {
 		}
 		curr := f.ParentID
 		for steps := 0; curr != ""; steps++ {
-			if steps >= len(folders) {
+			if steps >= len(folders) || curr == f.ID {
 				return nil, fmt.Errorf("folder parent cycle detected at %q", f.ID)
 			}
-			if curr == f.ID {
-				return nil, fmt.Errorf("folder parent cycle detected at %q", f.ID)
-			}
-			next, ok := parents[curr]
-			if !ok {
-				return nil, fmt.Errorf("folder %q references unknown parentId %q", curr, next)
-			}
-			curr = next
+			curr = parents[curr]
 		}
 	}
 	return parents, nil

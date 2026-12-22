@@ -137,6 +137,14 @@ func cloneAnyValue(v any) any {
 		return cp
 	case []string:
 		return slices.Clone(tv)
+	case []byte:
+		return slices.Clone(tv)
+	case map[string]string:
+		cp := make(map[string]string, len(tv))
+		for k, s := range tv {
+			cp[k] = s
+		}
+		return cp
 	default:
 		return v
 	}
@@ -174,6 +182,18 @@ func redactAnyValue(v any) any {
 		out := make([]string, len(tv))
 		for i, s := range tv {
 			out[i] = RedactText(s)
+		}
+		return out
+	case []byte:
+		return RedactText(string(tv))
+	case map[string]string:
+		out := make(map[string]string, len(tv))
+		for k, s := range tv {
+			if isSensitiveKey(strings.ToLower(strings.TrimSpace(k))) {
+				out[k] = redactedValue
+			} else {
+				out[k] = RedactText(s)
+			}
 		}
 		return out
 	case error:

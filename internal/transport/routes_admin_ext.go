@@ -80,43 +80,20 @@ func (s *Server) registerAdminExtRoutes() {
 			CalDAVUser: strings.TrimSpace(body.CalDAVUser),
 			PollSec:    body.PollSec,
 		}
-		saved, err := s.store.UpdateDeck(func(d *domain.Deck) error {
-			d.Calendar = cfg
-			return nil
-		})
-		if err != nil {
-			WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if s.escrow != nil {
-			if body.ClearPassword {
-				if err := s.escrow.DeleteSecret("caldav_password"); err != nil {
-					WriteError(w, http.StatusInternalServerError, "failed to clear caldav password")
-					return
+		s.saveEscrowedDeckConfig(w, r, "caldav_password", "caldav password", body.CalDAVPassword, body.ClearPassword,
+			func(d *domain.Deck) error {
+				d.Calendar = cfg
+				return nil
+			},
+			func(_ domain.Deck) {
+				if s.OnRefreshCalendar != nil {
+					_ = s.OnRefreshCalendar(r.Context())
 				}
-			} else if body.CalDAVPassword != "" {
-				if err := s.escrow.SetSecret("caldav_password", body.CalDAVPassword); err != nil {
-					WriteError(w, http.StatusInternalServerError, "failed to escrow caldav password")
-					return
-				}
-			}
-		}
-		if s.OnDeckUpdated != nil {
-			s.OnDeckUpdated(saved)
-		} else if s.hub != nil {
-			s.hub.Publish(Envelope{Type: "deck.updated", Payload: saved}, domain.ScopeHUDView)
-		}
-		if s.OnRefreshCalendar != nil {
-			_ = s.OnRefreshCalendar(r.Context())
-		}
-		hasPw := false
-		if s.escrow != nil {
-			_, hasPw = s.escrow.GetSecret("caldav_password")
-		}
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"calendar":    saved.Calendar,
-			"hasPassword": hasPw,
-		})
+			},
+			func(saved domain.Deck, hasPw bool) map[string]any {
+				return map[string]any{"calendar": saved.Calendar, "hasPassword": hasPw}
+			},
+		)
 	})
 
 	m.HandleFunc("POST /admin/v1/integrations/obs", func(w http.ResponseWriter, r *http.Request) {
@@ -136,46 +113,23 @@ func (s *Server) registerAdminExtRoutes() {
 			URL:           strings.TrimSpace(body.URL),
 			AutoReconnect: body.AutoReconnect,
 		}
-		saved, err := s.store.UpdateDeck(func(d *domain.Deck) error {
-			if d.Integrations == nil {
-				d.Integrations = &domain.IntegrationConfig{}
-			}
-			d.Integrations.OBS = obsCfg
-			return nil
-		})
-		if err != nil {
-			WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if s.escrow != nil {
-			if body.ClearPassword {
-				if err := s.escrow.DeleteSecret("obs_password"); err != nil {
-					WriteError(w, http.StatusInternalServerError, "failed to clear obs password")
-					return
+		s.saveEscrowedDeckConfig(w, r, "obs_password", "obs password", body.Password, body.ClearPassword,
+			func(d *domain.Deck) error {
+				if d.Integrations == nil {
+					d.Integrations = &domain.IntegrationConfig{}
 				}
-			} else if body.Password != "" {
-				if err := s.escrow.SetSecret("obs_password", body.Password); err != nil {
-					WriteError(w, http.StatusInternalServerError, "failed to escrow obs password")
-					return
+				d.Integrations.OBS = obsCfg
+				return nil
+			},
+			func(_ domain.Deck) {
+				if s.OnSyncIntegrations != nil {
+					s.OnSyncIntegrations(r.Context())
 				}
-			}
-		}
-		if s.OnDeckUpdated != nil {
-			s.OnDeckUpdated(saved)
-		} else if s.hub != nil {
-			s.hub.Publish(Envelope{Type: "deck.updated", Payload: saved}, domain.ScopeHUDView)
-		}
-		if s.OnSyncIntegrations != nil {
-			s.OnSyncIntegrations(r.Context())
-		}
-		hasPw := false
-		if s.escrow != nil {
-			_, hasPw = s.escrow.GetSecret("obs_password")
-		}
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"obs":         saved.Integrations.OBS,
-			"hasPassword": hasPw,
-		})
+			},
+			func(saved domain.Deck, hasPw bool) map[string]any {
+				return map[string]any{"obs": saved.Integrations.OBS, "hasPassword": hasPw}
+			},
+		)
 	})
 
 	m.HandleFunc("POST /admin/v1/integrations/mqtt", func(w http.ResponseWriter, r *http.Request) {
@@ -201,46 +155,23 @@ func (s *Server) registerAdminExtRoutes() {
 			TopicPrefix: strings.TrimSpace(body.TopicPrefix),
 			Scenes:      body.Scenes,
 		}
-		saved, err := s.store.UpdateDeck(func(d *domain.Deck) error {
-			if d.Integrations == nil {
-				d.Integrations = &domain.IntegrationConfig{}
-			}
-			d.Integrations.MQTT = mqttCfg
-			return nil
-		})
-		if err != nil {
-			WriteError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if s.escrow != nil {
-			if body.ClearPassword {
-				if err := s.escrow.DeleteSecret("mqtt_password"); err != nil {
-					WriteError(w, http.StatusInternalServerError, "failed to clear mqtt password")
-					return
+		s.saveEscrowedDeckConfig(w, r, "mqtt_password", "mqtt password", body.Password, body.ClearPassword,
+			func(d *domain.Deck) error {
+				if d.Integrations == nil {
+					d.Integrations = &domain.IntegrationConfig{}
 				}
-			} else if body.Password != "" {
-				if err := s.escrow.SetSecret("mqtt_password", body.Password); err != nil {
-					WriteError(w, http.StatusInternalServerError, "failed to escrow mqtt password")
-					return
+				d.Integrations.MQTT = mqttCfg
+				return nil
+			},
+			func(_ domain.Deck) {
+				if s.OnSyncIntegrations != nil {
+					s.OnSyncIntegrations(r.Context())
 				}
-			}
-		}
-		if s.OnDeckUpdated != nil {
-			s.OnDeckUpdated(saved)
-		} else if s.hub != nil {
-			s.hub.Publish(Envelope{Type: "deck.updated", Payload: saved}, domain.ScopeHUDView)
-		}
-		if s.OnSyncIntegrations != nil {
-			s.OnSyncIntegrations(r.Context())
-		}
-		hasPw := false
-		if s.escrow != nil {
-			_, hasPw = s.escrow.GetSecret("mqtt_password")
-		}
-		WriteJSON(w, http.StatusOK, map[string]any{
-			"mqtt":        saved.Integrations.MQTT,
-			"hasPassword": hasPw,
-		})
+			},
+			func(saved domain.Deck, hasPw bool) map[string]any {
+				return map[string]any{"mqtt": saved.Integrations.MQTT, "hasPassword": hasPw}
+			},
+		)
 	})
 
 	m.HandleFunc("POST /admin/v1/onboarding/open", func(w http.ResponseWriter, _ *http.Request) {
@@ -264,8 +195,58 @@ func (s *Server) registerAdminExtRoutes() {
 	s.registerOnboardingRoutes(m)
 }
 
+func (s *Server) saveEscrowedDeckConfig(
+	w http.ResponseWriter,
+	_ *http.Request,
+	secretKey, secretLabel, secretVal string,
+	clearSecret bool,
+	mutate func(d *domain.Deck) error,
+	afterSave func(saved domain.Deck),
+	response func(saved domain.Deck, hasPassword bool) map[string]any,
+) {
+	saved, err := s.store.UpdateDeck(mutate)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if s.escrow != nil {
+		if clearSecret {
+			if err := s.escrow.DeleteSecret(secretKey); err != nil {
+				WriteError(w, http.StatusInternalServerError, "failed to clear "+secretLabel)
+				return
+			}
+		} else if secretVal != "" {
+			if err := s.escrow.SetSecret(secretKey, secretVal); err != nil {
+				WriteError(w, http.StatusInternalServerError, "failed to escrow "+secretLabel)
+				return
+			}
+		}
+	}
+	if s.OnDeckUpdated != nil {
+		s.OnDeckUpdated(saved)
+	} else if s.hub != nil {
+		s.hub.Publish(Envelope{Type: "deck.updated", Payload: saved}, domain.ScopeHUDView)
+	}
+	if afterSave != nil {
+		afterSave(saved)
+	}
+	hasPw := false
+	if s.escrow != nil {
+		_, hasPw = s.escrow.GetSecret(secretKey)
+	}
+	WriteJSON(w, http.StatusOK, response(saved, hasPw))
+}
+
 func (s *Server) handleLogsQuery(w http.ResponseWriter, r *http.Request) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit := 0
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid limit parameter")
+			return
+		}
+		limit = parsed
+	}
 	level := strings.TrimSpace(r.URL.Query().Get("level"))
 	ring := s.LogRing()
 	var entries []security.LogEntry

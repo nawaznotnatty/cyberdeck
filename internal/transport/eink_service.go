@@ -19,7 +19,14 @@ import (
 
 const maxTrackedEInkFrames = 8
 
-// EInkService encapsulates e-ink query parsing, single-frame render caching,
+type cachedEInkEntry struct {
+	pngBytes []byte
+	img      *image.Paletted
+	etag     string
+	hash     string
+}
+
+// EInkService encapsulates e-ink query parsing, bounded multi-slot render caching,
 // per-layout dirty-rect diffing, ETag/If-None-Match handling, and TRMNL OTA metadata.
 type EInkService struct {
 	buildOpts     func(r *http.Request) EInkOptions
@@ -28,12 +35,8 @@ type EInkService struct {
 	logger        *slog.Logger
 
 	mu                sync.Mutex
-	cachedKey         string
-	cachedResolvedKey string
-	cachedPNG         []byte
-	cachedImg         *image.Paletted
-	cachedETag        string
-	cachedHash        string
+	renderCache       map[string]cachedEInkEntry
+	renderCacheOrder  []string
 	lastFrames        map[string]*image.Paletted
 	lastFrameHashes   map[string]string
 	lastFrameStates   map[string]string
@@ -62,6 +65,7 @@ func NewEInkService(
 		render:            render,
 		defaultRender:     defaultRender,
 		logger:            logger,
+		renderCache:       make(map[string]cachedEInkEntry),
 		lastFrames:        make(map[string]*image.Paletted),
 		lastFrameHashes:   make(map[string]string),
 		lastFrameStates:   make(map[string]string),
@@ -194,6 +198,28 @@ func (e *EInkService) prepareRequestOpts(r *http.Request) EInkOptions {
 	return opts
 }
 
+func promoteKey(order []string, key string) []string {
+	for i, k := range order {
+		if k == key {
+			order = append(order[:i], order[i+1:]...)
+			break
+		}
+	}
+	return append(order, key)
+}
+
+func (e *EInkService) putRenderCacheLocked(key string, entry cachedEInkEntry) {
+	if _, exists := e.renderCache[key]; !exists {
+		for len(e.renderCache) >= maxTrackedEInkFrames && len(e.renderCacheOrder) > 0 {
+			evict := e.renderCacheOrder[0]
+			e.renderCacheOrder = e.renderCacheOrder[1:]
+			delete(e.renderCache, evict)
+		}
+	}
+	e.renderCacheOrder = promoteKey(e.renderCacheOrder, key)
+	e.renderCache[key] = entry
+}
+
 func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, string, string, error) {
 	key := einkCacheKey(opts)
 	resolvedLayout, _ := resolveEffectiveEInkLayout(opts)
@@ -204,13 +230,17 @@ func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, s
 		resolvedKey = einkCacheKey(resolvedOpts)
 	}
 	e.mu.Lock()
-	if (e.cachedKey == key || (e.cachedResolvedKey != "" && e.cachedResolvedKey == key)) && len(e.cachedPNG) > 0 {
-		pngBytes := e.cachedPNG
-		img := e.cachedImg
-		etag := e.cachedETag
-		hash := e.cachedHash
+	if entry, ok := e.renderCache[key]; ok && len(entry.pngBytes) > 0 {
+		e.renderCacheOrder = promoteKey(e.renderCacheOrder, key)
 		e.mu.Unlock()
-		return pngBytes, img, etag, hash, nil
+		return entry.pngBytes, entry.img, entry.etag, entry.hash, nil
+	}
+	if resolvedKey != "" {
+		if entry, ok := e.renderCache[resolvedKey]; ok && len(entry.pngBytes) > 0 {
+			e.renderCacheOrder = promoteKey(e.renderCacheOrder, resolvedKey)
+			e.mu.Unlock()
+			return entry.pngBytes, entry.img, entry.etag, entry.hash, nil
+		}
 	}
 	e.mu.Unlock()
 
@@ -237,42 +267,23 @@ func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, s
 		return nil, nil, "", "", err
 	}
 
+	entry := cachedEInkEntry{
+		pngBytes: pngBytes,
+		img:      img,
+		etag:     etag,
+		hash:     shortHash,
+	}
 	e.mu.Lock()
-	e.cachedKey = key
-	e.cachedResolvedKey = resolvedKey
-	e.cachedPNG = pngBytes
-	e.cachedImg = img
-	e.cachedETag = etag
-	e.cachedHash = shortHash
+	e.putRenderCacheLocked(key, entry)
+	if resolvedKey != "" {
+		e.putRenderCacheLocked(resolvedKey, entry)
+	}
 	e.mu.Unlock()
 	return pngBytes, img, etag, shortHash, nil
 }
 
 func (e *EInkService) rememberFrameLocked(frameKey string, img *image.Paletted, shortHash string, rects []DirtyRect) {
-	if e.lastFrames == nil {
-		e.lastFrames = make(map[string]*image.Paletted)
-	}
-	if e.lastFrameHashes == nil {
-		e.lastFrameHashes = make(map[string]string)
-	}
-	if e.lastFrameStates == nil {
-		e.lastFrameStates = make(map[string]string)
-	}
-	if e.lastFrameCounters == nil {
-		e.lastFrameCounters = make(map[string]uint64)
-	}
-	if e.lastDirtyRects == nil {
-		e.lastDirtyRects = make(map[string][]DirtyRect)
-	}
-
-	if _, exists := e.lastFrames[frameKey]; exists {
-		for i, k := range e.lastFrameOrder {
-			if k == frameKey {
-				e.lastFrameOrder = append(e.lastFrameOrder[:i], e.lastFrameOrder[i+1:]...)
-				break
-			}
-		}
-	} else {
+	if _, exists := e.lastFrames[frameKey]; !exists {
 		for len(e.lastFrames) >= maxTrackedEInkFrames && len(e.lastFrameOrder) > 0 {
 			evict := e.lastFrameOrder[0]
 			e.lastFrameOrder = e.lastFrameOrder[1:]
@@ -283,7 +294,7 @@ func (e *EInkService) rememberFrameLocked(frameKey string, img *image.Paletted, 
 			delete(e.lastDirtyRects, evict)
 		}
 	}
-	e.lastFrameOrder = append(e.lastFrameOrder, frameKey)
+	e.lastFrameOrder = promoteKey(e.lastFrameOrder, frameKey)
 	e.lastFrames[frameKey] = img
 	e.lastFrameHashes[frameKey] = shortHash
 	e.lastDirtyRects[frameKey] = rects
@@ -337,12 +348,6 @@ func (e *EInkService) ServeDisplayJSON(w http.ResponseWriter, r *http.Request) {
 	frameKey := einkFrameKey(opts)
 
 	e.mu.Lock()
-	if e.lastFrameStates == nil {
-		e.lastFrameStates = make(map[string]string)
-	}
-	if e.lastFrameCounters == nil {
-		e.lastFrameCounters = make(map[string]uint64)
-	}
 	prevState, hasPrevState := e.lastFrameStates[frameKey]
 	stateChanged := hasPrevState && prevState != hostState
 

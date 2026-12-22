@@ -1145,6 +1145,18 @@ func TestDoctorOpsLogsRedactionAndHistoryCap(t *testing.T) {
 		}
 	}
 
+	// 3b. Invalid non-numeric ?limit= returns 400 Bad Request.
+	badLimReq, _ := http.NewRequest("GET", adminBase+"/admin/v1/logs?limit=abc", nil)
+	badLimReq.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	badLimRes, err := client.Do(badLimReq)
+	if err != nil {
+		t.Fatalf("invalid limit request failed: %v", err)
+	}
+	_ = badLimRes.Body.Close()
+	if badLimRes.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid logs limit, got %d", badLimRes.StatusCode)
+	}
+
 	// 4. P2.1 Backend telemetry history limit raised to 600.
 	baseTS := time.Now().UTC().Add(-10 * time.Minute)
 	for i := 0; i < 350; i++ {
