@@ -7,6 +7,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- **P0–P3 UI/UX Modernization across `/app/`, `/admin/v1/ui`, and Pure-Go E-Ink**:
+  - **Core UX Fixes**: Stacked dial canvas & stepper controls to eliminate clipping (`dial-tile.ts`), removed mid-word truncation in `control_strip` with full hover tooltips, compacted mobile (`<= 640px`) topbar to 2 rows, and enabled secret-free `GET /admin/v1/ui` shell unlock with in-memory `X-Cyberdeck-Launch-Secret` entry, `LOCK / CLEAR`, and QR blob rendering (keeping `POST /admin/v1/ui` and all `/admin/v1/*` APIs strictly `401`-gated).
+  - **Visual Editor, Command Palette & Approvals**: WYSIWYG 2D drag-and-drop grid canvas with tile inspector and viewport previews (`desktop`/`tablet`/`mobile`/`eink`), global offline `Ctrl+K`/`Cmd+K` Command Palette, and structured `ToolName`/`ToolArgs` (`<= 8192 B`) preview inside the compact approval banner.
+  - **Telemetry, Fleet & Ops Console**: Telemetry history query cap raised `300 -> 600` with `1M`/`5M`/`15M`/`1H` range chips, downsampling, and crosshair readout; fleet triage summary filters, `COMPACT`/`DETAILED` density toggle, and `RESUME` copy-context; shared `BuildDoctorReport` (`internal/app/doctor.go`), redacted `LogRing` + `TeeHandler` (`internal/infra/security/logring.go`), `/admin/v1/{doctor,logs}`, `ops:admin`-gated `/api/v1/ops/{doctor,logs}`, and tabbed `DOCTOR` / `AUDIT LOGS` / `E-INK SIM` panel.
+  - **Mirror, E-Ink & Power-User Controls**: Mirror display-topology strip, `ZERO-VIDEO` toggle, and desktop/tablet collapsible split pane; E-Ink `quad` 4-quadrant digest (`<= 90 KB`, `<= 16` colors), 2-color `bw` palette, and time-of-day `playlist` mode; offline 42-icon searchable SVG picker & 7-category action tree; `PageFolder` grouping/reordering with unclipped mobile folder menu; bounded notification history drawer (`100` entries) and sandboxed drag-and-drop file overlay (`50 MiB` cap).
+- **Repository Governance & CI/CD Hardening**:
+  - Added root `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `GOVERNANCE.md`, `MAINTAINERS.md`, `.editorconfig`, `.gitattributes`, `.github/CODEOWNERS`, `.github/PULL_REQUEST_TEMPLATE.md`, structured GitHub Issue Forms (`bug_report.yml`, `feature_request.yml`, `compatibility_report.yml`, `config.yml`), and `.github/release.yml` automated release notes.
+  - Expanded `.github/workflows/ci.yml` with `static-checks` (`gofmt`, `go mod verify`, shell syntax & `shellcheck --severity=error`, version parity, zero-CDN audit), `apksigner verify` + Docker output cleanup/chown in `android-apk`, and unified `CI Gate` aggregator job; added `govulncheck` and `apksigner verify` to `.github/workflows/release.yml` and labels to `.github/dependabot.yml`.
 - **20-Feature Expansion across Modern (`/app/`), Legacy ES5 (`/legacy/`), Pure-Go E-Ink, MCP, and CLI**:
   - **16 New Canonical Widget Types** (`dial`, `tally_vu`, `safety_switch`, `control_strip`, `fleet_swimlane`, `git_status`, `meeting_bar`, `snippet_vault`, `beacon`, `mirror_watch`, `split_flap`, `glyph_matrix`, `core_matrix`, `obs_scene`, `scene_bridge`, `wol`) bringing the registry to 33 types with full `/legacy/` strict-ES5 parity.
   - **Tactile & Studio Controls**: Rotary dial modes (`volume`, `timeline`, `zoom`, `brightness`, `windows`), monitor-only `AudioPeakProvider` (`GET /api/v1/audio/peak`, Linux PulseAudio `.monitor`, Windows `IAudioMeterInformation` render endpoint, zero-capture macOS stub) + `ON AIR`/`ON CALL`/`MUTED` tally perimeter, 2-step `safety_switch` (`ARMED`), active-window `control_strip`, and synthesized Web Audio soundpack.
@@ -28,6 +36,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Pinned `go-winres` to `v0.3.3` in `.goreleaser.yml` for reproducible Windows builds.
 - Grouped weekly Dependabot updates and ignored breaking major bumps on the ES5 build toolchain (`typescript`, `@babel/core`, `@babel/preset-env`, `es-check`).
 - Redesigned `README.md` and synced documentation (`RELEASING.md`, `BRAND.md`, `SECURITY.md`, `EVALUATION_GUIDELINES.md`, `RESEARCH_AND_ROADMAP.md`) with `v1.1.0`.
+
+### Security
+- Upgraded `golang.org/x/net` (`v0.50.0 -> v0.56.0`) and `golang.org/x/crypto` (`v0.48.0 -> v0.53.0`) to resolve reachable advisory `GO-2026-5942` (`dnsmessage.Message.Unpack` panic reachable via WebRTC `SetLocalDescription`), restoring green `govulncheck` CI.
 
 ### Fixed
 - Drained PTY reader goroutines and WebSocket ping/writer goroutines before closing connections to eliminate close-race hazards.

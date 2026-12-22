@@ -1,0 +1,70 @@
+name: Bug Report
+description: Report a reproducible bug or regression in Cyberdeck.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For **security vulnerabilities**, stop and use [Private Vulnerability Reporting](../../security/advisories/new) instead.
+        **Never paste `launch.secret`, bearer tokens, recovery keys, or pairing PINs.**
+  - type: input
+    id: version
+    attributes:
+      label: Cyberdeck version
+      description: Output of `cyberdeck --version` (or commit SHA / APK version).
+      placeholder: "v1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: host_os
+    attributes:
+      label: Host OS / Architecture
+      options:
+        - Linux (amd64)
+        - Linux (arm64)
+        - Windows (amd64)
+        - Windows (arm64)
+        - macOS (amd64)
+        - macOS (arm64)
+        - Satellite Linux (armv7 / arm64)
+    validations:
+      required: true
+  - type: dropdown
+    id: client_tier
+    attributes:
+      label: Affected Client / Surface
+      multiple: true
+      options:
+        - Host daemon / CLI / MCP
+        - Modern Web UI (/app/)
+        - Loopback Admin Console (/admin/v1/ui)
+        - Legacy ES5 Web UI (/legacy/)
+        - Android Kiosk APK
+        - E-Ink / TRMNL PNG renderer
+        - Satellite daemon
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `cyberdeck ...`
+        2. Open ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Sanitized `cyberdeck --doctor` output / logs
+      description: Redact any local hostnames, tokens, or IPs you prefer not to share.
+      render: text

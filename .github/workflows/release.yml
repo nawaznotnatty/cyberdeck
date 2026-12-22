@@ -44,13 +44,15 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web audit --audit-level=high
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./cmd/... ./internal/...
           ./scripts/verify.sh
           ./scripts/verify_features.sh
 
       - name: Build Android Kiosk APK and checksum
         run: |
           docker build -t cyberdeck-android-builder clients/android
-          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder sh -c './build.sh && rm -rf /src/build && chown -R '"$(id -u):$(id -g)"' /src/cyberdeck-kiosk.apk /src/cyberdeck-kiosk.apk.idsig /src/res/mipmap-xxhdpi'
+          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder sh -c './build.sh && /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose /src/cyberdeck-kiosk.apk && rm -rf /src/build && chown -R '"$(id -u):$(id -g)"' /src/cyberdeck-kiosk.apk /src/cyberdeck-kiosk.apk.idsig /src/res/mipmap-xxhdpi'
           test -s clients/android/cyberdeck-kiosk.apk
           (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)
 

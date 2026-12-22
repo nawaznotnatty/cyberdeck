@@ -14,6 +14,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  static-checks:
+    name: static-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check Go formatting (gofmt)
+        run: |
+          UNFMT="$(gofmt -l cmd internal)"
+          if [ -n "$UNFMT" ]; then
+            echo "Unformatted Go files (run gofmt -w):"
+            echo "$UNFMT"
+            exit 1
+          fi
+
+      - name: Verify Go module checksums
+        run: go mod verify
+
+      - name: Check shell script syntax and critical issues
+        run: |
+          bash -n scripts/*.sh .githooks/pre-commit clients/android/build.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck --severity=error scripts/*.sh .githooks/pre-commit clients/android/build.sh
+          fi
+
+      - name: Check cross-artifact version parity
+        run: ./scripts/check-version.sh
+
+      - name: Enforce zero external CDN dependencies in web UI
+        run: |
+          if grep -rnE 'https?://(cdn\.|unpkg\.com|cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com)' web/modern web/legacy web/runtime; then
+            echo "FAIL: external CDN reference detected in offline-first web UI"
+            exit 1
+          fi
+
   web-quality:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -123,10 +164,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build zero-AndroidX Kiosk APK via Docker
+      - name: Build and verify zero-AndroidX Kiosk APK via Docker
         run: |
           docker build -t cyberdeck-android-builder clients/android
-          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder
+          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder sh -c './build.sh && /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose /src/cyberdeck-kiosk.apk && rm -rf /src/build && chown -R '"$(id -u):$(id -g)"' /src/cyberdeck-kiosk.apk /src/cyberdeck-kiosk.apk.idsig /src/res/mipmap-xxhdpi'
           test -s clients/android/cyberdeck-kiosk.apk
           (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)
 
@@ -137,3 +178,28 @@ jobs:
             clients/android/cyberdeck-kiosk.apk
             clients/android/cyberdeck-kiosk.apk.sha256
           retention-days: 14
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs:
+      - static-checks
+      - web-quality
+      - security-audit
+      - goreleaser-check
+      - verify
+      - android-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all CI jobs to succeed
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Job results: $RESULTS"
+          python3 -c '
+          import json, os, sys
+          results = json.loads(os.environ["RESULTS"])
+          if not results or any(r != "success" for r in results):
+              sys.exit("One or more required CI jobs did not succeed.")
+          '

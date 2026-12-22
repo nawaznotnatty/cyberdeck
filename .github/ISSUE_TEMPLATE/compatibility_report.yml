@@ -1,0 +1,54 @@
+name: Device / OS Compatibility Report
+description: Report how Cyberdeck behaves on legacy tablets, e-ink displays, Wayland compositors, Windows, or macOS.
+title: "compat: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hardware and legacy-browser reports help keep Cyberdeck working on every device.
+  - type: input
+    id: device
+    attributes:
+      label: Device / OS / Browser or E-Ink Panel
+      placeholder: "e.g., Nexus 7 (2013) Android 4.4.4 / Chromium 30, iPad Mini 2 iOS 12.5, Hyprland 0.45, TRMNL 800x480"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Cyberdeck version
+      placeholder: "v1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Transport mode
+      options:
+        - HTTPS + WebSocket
+        - HTTPS + SSE / XHR fallback
+        - Opt-in Legacy HTTP (--allow-legacy-http)
+        - USB adb reverse
+        - Tailscale
+        - E-Ink HTTP PNG / TRMNL /api/v1/display
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Overall status
+      options:
+        - Works completely
+        - Works with minor visual/UX issues
+        - Partially broken
+        - Cannot connect / crashes
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Observations, errors, or screenshots
+      description: Note rendering issues, frame rate, battery/sleep behavior, or console errors.
+    validations:
+      required: true

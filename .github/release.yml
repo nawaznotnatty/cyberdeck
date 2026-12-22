@@ -1,0 +1,45 @@
+# Automated GitHub Release Notes categorization
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+      - skip-changelog
+    authors:
+      - dependabot
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+    - title: Security
+      labels:
+        - security
+    - title: New Features
+      labels:
+        - enhancement
+        - feat
+    - title: Bug Fixes
+      labels:
+        - bug
+        - fix
+    - title: Performance
+      labels:
+        - performance
+    - title: Compatibility
+      labels:
+        - compatibility
+    - title: Documentation
+      labels:
+        - documentation
+    - title: CI / Tooling & Dependencies
+      labels:
+        - ci
+        - dependencies
+        - go
+        - javascript
+        - docker
+        - github_actions
+    - title: Other Changes
+      labels:
+        - "*"

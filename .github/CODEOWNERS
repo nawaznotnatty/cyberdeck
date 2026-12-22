@@ -1,0 +1,30 @@
+# Cyberdeck CODEOWNERS (mirrored in MAINTAINERS.md)
+# Default owner for all files
+* @nawaznotnatty
+
+# Security boundary, pairing, TLS/TOFU, and policy documents
+/internal/infra/security/ @nawaznotnatty
+/SECURITY.md @nawaznotnatty
+/docs/SECURITY.md @nawaznotnatty
+/AGENTS.md @nawaznotnatty
+
+# Core host binaries, engine, transport, MCP, and plugins
+/cmd/ @nawaznotnatty
+/internal/domain/ @nawaznotnatty
+/internal/app/ @nawaznotnatty
+/internal/mcp/ @nawaznotnatty
+/internal/plugins/ @nawaznotnatty
+/internal/transport/ @nawaznotnatty
+
+# Strict ES5 legacy web tier and shared runtime
+/web/legacy/ @nawaznotnatty
+/web/runtime/ @nawaznotnatty
+
+# Zero-AndroidX Android Kiosk APK & F-Droid metadata
+/clients/android/ @nawaznotnatty
+
+# CI/CD, releases, verification gates, and ADRs
+/.github/ @nawaznotnatty
+/.goreleaser.yml @nawaznotnatty
+/scripts/ @nawaznotnatty
+/docs/adr/ @nawaznotnatty

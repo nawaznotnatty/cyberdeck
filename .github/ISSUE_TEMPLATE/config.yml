@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/nawaznotnatty/cyberdeck/security/advisories/new
+    about: Please report security issues privately — never open a public issue.
+  - name: Documentation & Quickstart
+    url: https://github.com/nawaznotnatty/cyberdeck#documentation
+    about: Protocol spec, security model, udev rules, hardware dock guide, and CLI reference.
+  - name: Releases & Checksums
+    url: https://github.com/nawaznotnatty/cyberdeck/releases
+    about: Prebuilt CGO_ENABLED=0 binaries, Android Kiosk APK, and Cosign-verified checksums.

@@ -323,6 +323,17 @@ Key non-negotiable invariants enforced by code, tests, and CI (full details in [
 | [Interactive Launch Deck](docs/deck/index.html) | 10-slide offline HTML presentation with live 5-theme switcher |
 | [Architecture Decision Records](docs/adr/) | ADRs `0001`–`0006` covering zero-CGO, dual-listener security, transport, ES5, providers, and MCP/APK |
 
+## Community & Governance
+
+| Document | Contents |
+| :--- | :--- |
+| [Contributing Guide](CONTRIBUTING.md) | Local setup, `.githooks`, invariants, verification gates, and PR checklist |
+| [Security Policy](SECURITY.md) | Supported versions, private vulnerability disclosure, SLAs, and scope |
+| [Governance](GOVERNANCE.md) | Roles, ADR decision process, release cadence, and deprecation policy |
+| [Maintainers](MAINTAINERS.md) | Active maintainer roster and area ownership (`CODEOWNERS`) |
+| [Support](SUPPORT.md) | Diagnostics (`--doctor`) and issue routing |
+| [Code of Conduct](CODE_OF_CONDUCT.md) | Contributor Covenant v2.1 |
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
