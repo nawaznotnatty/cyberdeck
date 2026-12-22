@@ -117,6 +117,7 @@ func (s *Server) handleFleetDeck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleFleetCommand(w http.ResponseWriter, r *http.Request) {
+	dc, _ := DeviceFromRequest(r)
 	hostID := strings.TrimSpace(r.PathValue("hostId"))
 	host, ok := s.findFleetHost(hostID)
 	if !ok {
@@ -129,34 +130,34 @@ func (s *Server) handleFleetCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "state.sync", "media.cmd", "audio.set", "audio.profile.apply", "macro.exec":
+	case "state.sync":
+	case "media.cmd", "audio.set", "audio.profile.apply":
+		if !dc.HasScope(domain.ScopeAudioWrite) {
+			WriteError(w, http.StatusForbidden, "fleet audio/media command requires scope audio:write")
+			return
+		}
+	case "macro.exec":
+		armTok := strings.TrimSpace(r.Header.Get(security.ArmTokenHeader))
+		if armTok == "" {
+			armTok = strings.TrimSpace(req.ArmToken)
+		}
+		if !dc.HasScope(domain.ScopeOpsAdmin) || !s.ConsumeArmToken(armTok, dc.Device.ID, domain.ScopeOpsAdmin) {
+			WriteError(w, http.StatusForbidden, "fleet macro.exec requires ARMED interlock for ops:admin")
+			return
+		}
 	default:
 		WriteError(w, http.StatusForbidden, fmt.Sprintf("command %q not allowlisted for fleet proxy", req.Action))
 		return
 	}
 
-	armTok := strings.TrimSpace(r.Header.Get(security.ArmTokenHeader))
-	if armTok == "" {
-		armTok = strings.TrimSpace(req.ArmToken)
-	}
-	if highRisk, _ := req.Params["highRisk"].(bool); highRisk {
-		dc, _ := DeviceFromRequest(r)
-		if !dc.HasScope(domain.ScopeOpsAdmin) || !s.ConsumeArmToken(armTok, dc.Device.ID, domain.ScopeOpsAdmin) {
-			WriteError(w, http.StatusForbidden, "high-risk fleet command requires ARMED interlock for ops:admin")
-			return
-		}
-	}
-
+	// Never forward the caller's local armToken to remote peers.
+	req.ArmToken = ""
 	rawBody, err := json.Marshal(req)
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "failed to encode command")
 		return
 	}
-	extraHeaders := map[string]string{}
-	if armTok != "" {
-		extraHeaders[security.ArmTokenHeader] = armTok
-	}
-	s.proxyFleetRequest(w, r.Context(), host, http.MethodPost, "/api/v1/command", rawBody, extraHeaders)
+	s.proxyFleetRequest(w, r.Context(), host, http.MethodPost, "/api/v1/command", rawBody, nil)
 }
 
 func (s *Server) proxyFleetGET(w http.ResponseWriter, r *http.Request, remotePath string) {
@@ -187,14 +188,15 @@ func (s *Server) proxyFleetRequest(
 		return
 	}
 
-	client, targetBase, err := buildFleetHTTPClient(host)
+	reqCtx, cancel := context.WithTimeout(ctx, fleetProxyTimeout)
+	defer cancel()
+
+	client, tr, targetBase, err := buildFleetHTTPClient(reqCtx, host)
 	if err != nil {
 		WriteError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-
-	reqCtx, cancel := context.WithTimeout(ctx, fleetProxyTimeout)
-	defer cancel()
+	defer tr.CloseIdleConnections()
 
 	var bodyReader io.Reader
 	if len(body) > 0 {
@@ -225,23 +227,19 @@ func (s *Server) proxyFleetRequest(
 		WriteError(w, http.StatusBadGateway, "failed reading fleet host response")
 		return
 	}
-	ct := resp.Header.Get("Content-Type")
-	if ct == "" {
-		ct = "application/json"
-	}
-	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(respBytes)
 }
 
-func buildFleetHTTPClient(host domain.FleetHostRef) (*http.Client, string, error) {
+func buildFleetHTTPClient(ctx context.Context, host domain.FleetHostRef) (*http.Client, *http.Transport, string, error) {
 	if err := domain.ValidateFleetOrigin(host.Origin); err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	u, err := url.Parse(strings.TrimSpace(host.Origin))
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	scheme := strings.ToLower(u.Scheme)
 	hostname := u.Hostname()
@@ -254,9 +252,9 @@ func buildFleetHTTPClient(host domain.FleetHostRef) (*http.Client, string, error
 		}
 	}
 
-	pinnedIP, err := resolveLANFleetIP(hostname)
+	pinnedIP, err := resolveLANFleetIP(ctx, hostname)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	dialAddr := net.JoinHostPort(pinnedIP.String(), port)
 
@@ -265,7 +263,7 @@ func buildFleetHTTPClient(host domain.FleetHostRef) (*http.Client, string, error
 		wantFP := strings.ToLower(strings.TrimSpace(host.CertFP))
 		wantBytes, err := hex.DecodeString(wantFP)
 		if err != nil || len(wantBytes) != 32 {
-			return nil, "", errors.New("fleet host requires valid 64-hex certFp for https")
+			return nil, nil, "", errors.New("fleet host requires valid 64-hex certFp for https")
 		}
 		tlsCfg = &tls.Config{
 			InsecureSkipVerify: true, // Verified via TOFU SHA-256 leaf fingerprint below.
@@ -286,9 +284,10 @@ func buildFleetHTTPClient(host domain.FleetHostRef) (*http.Client, string, error
 
 	dialer := &net.Dialer{Timeout: fleetProxyTimeout}
 	tr := &http.Transport{
-		TLSClientConfig: tlsCfg,
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, dialAddr)
+		DisableKeepAlives: true,
+		TLSClientConfig:   tlsCfg,
+		DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(dialCtx, network, dialAddr)
 		},
 	}
 
@@ -301,10 +300,10 @@ func buildFleetHTTPClient(host domain.FleetHostRef) (*http.Client, string, error
 	}
 
 	basePath := strings.TrimRight(u.Path, "/")
-	return client, scheme + "://" + u.Host + basePath, nil
+	return client, tr, scheme + "://" + u.Host + basePath, nil
 }
 
-func resolveLANFleetIP(host string) (net.IP, error) {
+func resolveLANFleetIP(ctx context.Context, host string) (net.IP, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
 		if !domain.IsLANAddr(addr) {
@@ -312,16 +311,16 @@ func resolveLANFleetIP(host string) (net.IP, error) {
 		}
 		return net.IP(addr.AsSlice()), nil
 	}
-	ips, err := net.LookupIP(host)
+	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
 		return nil, fmt.Errorf("resolve fleet host %q: %w", host, err)
 	}
-	if len(ips) == 0 {
+	if len(resolved) == 0 {
 		return nil, fmt.Errorf("resolve fleet host %q: no addresses", host)
 	}
 	var chosen net.IP
-	for _, rawIP := range ips {
-		addr, ok := netip.AddrFromSlice(rawIP)
+	for _, rAddr := range resolved {
+		addr, ok := netip.AddrFromSlice(rAddr.IP)
 		if !ok {
 			return nil, fmt.Errorf("fleet host %q resolved invalid address", host)
 		}

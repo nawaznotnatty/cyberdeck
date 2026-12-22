@@ -2,6 +2,7 @@ package transport
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -85,6 +86,17 @@ func (s *Server) registerAdminExtRoutes() {
 				d.Calendar = cfg
 				return nil
 			},
+			func(prev, next domain.Deck) bool {
+				prevURL := ""
+				if prev.Calendar != nil {
+					prevURL = strings.TrimSpace(prev.Calendar.CalDAVURL)
+				}
+				nextURL := ""
+				if next.Calendar != nil {
+					nextURL = strings.TrimSpace(next.Calendar.CalDAVURL)
+				}
+				return prevURL != "" && nextURL != "" && !strings.EqualFold(prevURL, nextURL)
+			},
 			func(_ domain.Deck) {
 				if s.OnRefreshCalendar != nil {
 					_ = s.OnRefreshCalendar(r.Context())
@@ -120,6 +132,17 @@ func (s *Server) registerAdminExtRoutes() {
 				}
 				d.Integrations.OBS = obsCfg
 				return nil
+			},
+			func(prev, next domain.Deck) bool {
+				prevURL := ""
+				if prev.Integrations != nil && prev.Integrations.OBS != nil {
+					prevURL = strings.TrimSpace(prev.Integrations.OBS.URL)
+				}
+				nextURL := ""
+				if next.Integrations != nil && next.Integrations.OBS != nil {
+					nextURL = strings.TrimSpace(next.Integrations.OBS.URL)
+				}
+				return prevURL != "" && nextURL != "" && !strings.EqualFold(prevURL, nextURL)
 			},
 			func(_ domain.Deck) {
 				if s.OnSyncIntegrations != nil {
@@ -163,6 +186,17 @@ func (s *Server) registerAdminExtRoutes() {
 				d.Integrations.MQTT = mqttCfg
 				return nil
 			},
+			func(prev, next domain.Deck) bool {
+				prevBroker := ""
+				if prev.Integrations != nil && prev.Integrations.MQTT != nil {
+					prevBroker = strings.TrimSpace(prev.Integrations.MQTT.Broker)
+				}
+				nextBroker := ""
+				if next.Integrations != nil && next.Integrations.MQTT != nil {
+					nextBroker = strings.TrimSpace(next.Integrations.MQTT.Broker)
+				}
+				return prevBroker != "" && nextBroker != "" && !strings.EqualFold(prevBroker, nextBroker)
+			},
 			func(_ domain.Deck) {
 				if s.OnSyncIntegrations != nil {
 					s.OnSyncIntegrations(r.Context())
@@ -201,26 +235,86 @@ func (s *Server) saveEscrowedDeckConfig(
 	secretKey, secretLabel, secretVal string,
 	clearSecret bool,
 	mutate func(d *domain.Deck) error,
+	targetChanged func(prev, next domain.Deck) bool,
 	afterSave func(saved domain.Deck),
 	response func(saved domain.Deck, hasPassword bool) map[string]any,
 ) {
-	saved, err := s.store.UpdateDeck(mutate)
-	if err != nil {
-		WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if s.escrow != nil {
-		if clearSecret {
-			if err := s.escrow.DeleteSecret(secretKey); err != nil {
-				WriteError(w, http.StatusInternalServerError, "failed to clear "+secretLabel)
-				return
+	errEscrow := errors.New("escrow update failed")
+	var (
+		prevSecret    string
+		hadPrevSecret bool
+		escrowMutated bool
+		escrowStatus  int
+		escrowErrMsg  string
+	)
+	saved, err := s.store.UpdateDeckWithPrecheck(
+		func(cur domain.Deck) error {
+			raw, err := json.Marshal(cur)
+			if err != nil {
+				return err
 			}
-		} else if secretVal != "" {
-			if err := s.escrow.SetSecret(secretKey, secretVal); err != nil {
-				WriteError(w, http.StatusInternalServerError, "failed to escrow "+secretLabel)
-				return
+			var cand domain.Deck
+			if err := json.Unmarshal(raw, &cand); err != nil {
+				return err
+			}
+			if err := mutate(&cand); err != nil {
+				return err
+			}
+			if err := cand.Validate(); err != nil {
+				return err
+			}
+			if targetChanged != nil && targetChanged(cur, cand) && secretVal == "" && !clearSecret {
+				if s.escrow != nil {
+					if _, exists := s.escrow.GetSecret(secretKey); exists {
+						return errors.New("target changed; supply a new password or set clearPassword=true")
+					}
+				}
+			}
+			return nil
+		},
+		func(d *domain.Deck) error {
+			if err := mutate(d); err != nil {
+				return err
+			}
+			if s.escrow != nil && (clearSecret || secretVal != "") {
+				prevSecret, hadPrevSecret = s.escrow.GetSecret(secretKey)
+				if clearSecret {
+					if err := s.escrow.DeleteSecret(secretKey); err != nil {
+						escrowStatus = http.StatusInternalServerError
+						escrowErrMsg = "failed to clear " + secretLabel
+						return errEscrow
+					}
+					escrowMutated = true
+				} else if secretVal != "" {
+					if err := s.escrow.SetSecret(secretKey, secretVal); err != nil {
+						escrowStatus = http.StatusInternalServerError
+						escrowErrMsg = "failed to escrow " + secretLabel
+						return errEscrow
+					}
+					escrowMutated = true
+				}
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		if escrowMutated && s.escrow != nil {
+			if hadPrevSecret {
+				if rbErr := s.escrow.SetSecret(secretKey, prevSecret); rbErr != nil {
+					s.logger.Error("escrow rollback failed", "key", secretKey, "error", rbErr)
+				}
+			} else {
+				if rbErr := s.escrow.DeleteSecret(secretKey); rbErr != nil {
+					s.logger.Error("escrow rollback delete failed", "key", secretKey, "error", rbErr)
+				}
 			}
 		}
+		if errors.Is(err, errEscrow) {
+			WriteError(w, escrowStatus, escrowErrMsg)
+			return
+		}
+		WriteError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if s.OnDeckUpdated != nil {
 		s.OnDeckUpdated(saved)

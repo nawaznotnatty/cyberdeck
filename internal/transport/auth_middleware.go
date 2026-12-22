@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -226,11 +228,46 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return s.requireAuthMode(false, next)
 }
 
+func validateCookieCSRF(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
+		return true
+	}
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return true
+	}
+	cookie, err := r.Cookie(security.LegacyCookieName)
+	if err != nil || strings.TrimSpace(cookie.Value) == "" {
+		return true
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" {
+		u, err := url.Parse(origin)
+		return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	}
+	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
+		u, err := url.Parse(referer)
+		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	if r.URL.Path == "/api/v1/files/upload" || r.URL.Path == "/api/v1/deck/import/streamdeck" {
+		return true
+	}
+	mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(r.Header.Get("Content-Type")))
+	return err == nil && strings.EqualFold(mediaType, "application/json")
+}
+
 func (s *Server) requireAuthMode(allowQuery bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dc, ok := s.authenticateRequest(r, allowQuery)
 		if !ok {
 			WriteError(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		if !validateCookieCSRF(r) {
+			WriteError(w, http.StatusForbidden, "cross-origin or non-JSON cookie-authenticated request rejected")
 			return
 		}
 		ctx := context.WithValue(r.Context(), deviceCtxKey, dc)

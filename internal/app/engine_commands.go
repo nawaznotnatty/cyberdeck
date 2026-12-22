@@ -170,18 +170,31 @@ func (e *Engine) execTriggerStep(ctx context.Context, step domain.TriggerStep) {
 	case "macro.exec":
 		_, _ = e.ExecuteAllowlistedAction(ctx, step.Target)
 	case "notify":
-		e.hub.Publish(transport.Envelope{
-			Type:    "notify",
-			Payload: map[string]any{"message": toString(step.Value), "target": step.Target},
-		}, domain.ScopeHUDView)
+		if e.hub != nil {
+			e.hub.Publish(transport.Envelope{
+				Type:    "notify",
+				Payload: map[string]any{"message": toString(step.Value), "target": step.Target},
+			}, domain.ScopeHUDView)
+		}
 	}
 }
 
-// ExecuteAllowlistedAction executes an action strictly if its ID is in Deck.AllowlistedMCP.
+// ExecuteAllowlistedAction executes an action strictly if its ID is in Deck.AllowlistedMCP
+// and does not require ARMED interlock.
 func (e *Engine) ExecuteAllowlistedAction(ctx context.Context, actionID string) (string, error) {
+	if e.store == nil {
+		return "", errors.New("store unavailable")
+	}
 	deck := e.store.GetDeck()
 	if !slices.Contains(deck.AllowlistedMCP, actionID) {
 		return "", fmt.Errorf("action %q is not allowlisted", actionID)
+	}
+	highRisk, err := macroRequiresArm(actionID, 0, make(map[string]bool), deck.MacroIndex())
+	if err != nil {
+		return "", err
+	}
+	if highRisk {
+		return "", fmt.Errorf("high-risk action %q requires ARMED ops:admin interlock", actionID)
 	}
 	return e.runMacroByID(ctx, deck, actionID)
 }
@@ -433,8 +446,8 @@ func (e *Engine) execMacroAudioStep(ctx context.Context, step domain.MacroStep) 
 			return errors.New("audio volume step requires value argument")
 		}
 		vol, err := strconv.ParseFloat(step.Args[0], 64)
-		if err != nil {
-			return fmt.Errorf("invalid volume %q: %w", step.Args[0], err)
+		if err != nil || math.IsNaN(vol) || math.IsInf(vol, 0) {
+			return fmt.Errorf("invalid volume %q", step.Args[0])
 		}
 		if vol < 0 {
 			vol = 0
@@ -447,7 +460,7 @@ func (e *Engine) execMacroAudioStep(ctx context.Context, step domain.MacroStep) 
 		return e.bundle.Audio.SetMasterVolume(ctx, vol)
 	default:
 		if len(step.Args) > 0 {
-			if vol, err := strconv.ParseFloat(step.Args[0], 64); err == nil {
+			if vol, err := strconv.ParseFloat(step.Args[0], 64); err == nil && !math.IsNaN(vol) && !math.IsInf(vol, 0) {
 				if vol < 0 {
 					vol = 0
 				} else if vol > 1 {
@@ -540,6 +553,9 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			return nil, http.StatusServiceUnavailable, errors.New("audio provider unavailable")
 		}
 		if vol, ok := req.Params["volume"].(float64); ok {
+			if math.IsNaN(vol) || math.IsInf(vol, 0) || vol < 0 || vol > 1.5 {
+				return nil, http.StatusBadRequest, fmt.Errorf("audio volume %v out of range [0.0..1.5]", vol)
+			}
 			if req.Target == "" || req.Target == "master" {
 				if err := e.bundle.Audio.SetMasterVolume(ctx, vol); err != nil {
 					return nil, http.StatusBadRequest, err
@@ -561,11 +577,13 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 				}
 			}
 		}
-		st, _ := e.bundle.Audio.State(ctx)
-		e.mu.Lock()
-		e.tallyMuted = st.MasterMuted
-		e.mu.Unlock()
-		e.RecomputeTally()
+		st, stErr := e.bundle.Audio.State(ctx)
+		if stErr == nil {
+			e.mu.Lock()
+			e.tallyMuted = st.MasterMuted
+			e.mu.Unlock()
+			e.RecomputeTally()
+		}
 		return st, http.StatusOK, nil
 
 	case "audio.state":
@@ -686,7 +704,10 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		if e.bundle.Media == nil {
 			return nil, http.StatusServiceUnavailable, errors.New("media provider unavailable")
 		}
-		val, _ := req.Params["value"].(float64)
+		val, ok := req.Params["value"].(float64)
+		if ok && (math.IsNaN(val) || math.IsInf(val, 0)) {
+			return nil, http.StatusBadRequest, fmt.Errorf("media value %v must be finite", val)
+		}
 		if err := e.bundle.Media.Command(ctx, req.Target, val); err != nil {
 			return nil, http.StatusBadRequest, err
 		}
@@ -890,7 +911,10 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		return entry, http.StatusOK, nil
 
 	case "state.sync":
-		return e.StateSyncPayload(dev.Device.ID), http.StatusOK, nil
+		if !dev.HasScope(domain.ScopeHUDView) {
+			return nil, http.StatusForbidden, errors.New("missing scope hud:view")
+		}
+		return e.StateSyncPayloadForScopes(dev.Device.ID, dev.Scopes), http.StatusOK, nil
 
 	case "snippet.exec":
 		return e.execSnippetCommand(ctx, dev, req)
@@ -964,6 +988,9 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		}
 		st, err := e.ReadGitStatus(ctx, widgetID)
 		if err != nil {
+			if errors.Is(err, ErrGitWidgetNotFound) {
+				return nil, http.StatusNotFound, err
+			}
 			return nil, http.StatusBadRequest, err
 		}
 		return st, http.StatusOK, nil
@@ -1013,6 +1040,7 @@ func (e *Engine) ApplyAudioProfile(ctx context.Context, deviceID, profileID stri
 
 	warnings := []string{}
 	st, stErr := e.bundle.Audio.State(ctx)
+	haveLiveState := stErr == nil
 	if len(profile.Apps) > 0 {
 		if stErr != nil {
 			warnings = append(warnings, fmt.Sprintf("unable to query audio apps: %v", stErr))
@@ -1046,6 +1074,7 @@ func (e *Engine) ApplyAudioProfile(ctx context.Context, deviceID, profileID stri
 			MasterMuted:  profile.MasterMuted,
 			OutputDevice: profile.OutputDevice,
 		}
+		haveLiveState = true
 	}
 
 	key := strings.TrimSpace(deviceID)
@@ -1054,7 +1083,9 @@ func (e *Engine) ApplyAudioProfile(ctx context.Context, deviceID, profileID stri
 	}
 	e.mu.Lock()
 	e.activeAudioProfiles[key] = profile.ID
-	e.tallyMuted = st.MasterMuted
+	if haveLiveState {
+		e.tallyMuted = st.MasterMuted
+	}
 	e.mu.Unlock()
 	e.RecomputeTally()
 

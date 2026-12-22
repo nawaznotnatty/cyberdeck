@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
@@ -361,6 +362,9 @@ func einkLayoutRegions(w, h int, layout string) []einkRegion {
 		}
 	case "agent":
 		footY := h - 62
+		if footY < 86 {
+			footY = 86
+		}
 		regions := []einkRegion{
 			{name: "header", rect: image.Rect(14, 14, w-14, 64)},
 			{name: "agent-0", rect: image.Rect(14, 86, w-14, 186)},
@@ -390,6 +394,9 @@ func einkLayoutRegions(w, h int, layout string) []einkRegion {
 		}
 	default:
 		footY := h - 108
+		if footY < 84 {
+			footY = 84
+		}
 		divX := w/2 - 28
 		if w < 600 {
 			return []einkRegion{
@@ -530,16 +537,23 @@ func fmtRateCompact(bps float64) string {
 
 func truncateASCII(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if len(s) > n {
-		return s[:n]
+	if n <= 0 {
+		return ""
 	}
-	return s
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	runes := []rune(s)
+	return string(runes[:n])
 }
 
 func renderEInkHUD(img *image.Paletted, w, h int, now time.Time, opts EInkOptions, agentTile domain.AgentTileStatus, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx uint8) {
 	// Subtle vertical dashed divider between clock and telemetry columns.
 	divX := w/2 - 28
 	footY := h - 108
+	if footY < 84 {
+		footY = 84
+	}
 	if w >= 600 {
 		drawDashedVLine(img, divX, 82, footY-96, 6, 6, trackIdx)
 	}
@@ -741,6 +755,9 @@ func renderEInkAgent(img *image.Paletted, w, h int, opts EInkOptions, fallback d
 	}
 
 	footY := h - 62
+	if footY < 86 {
+		footY = 86
+	}
 	renderEInkAgentExtras(img, w, h, y, opts, fgIdx, borderIdx, trackIdx, accentIdx)
 	drawDashedHLine(img, 28, footY, w-56, 6, 5, borderIdx)
 	apCol := mutedIdx

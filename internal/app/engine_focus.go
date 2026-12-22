@@ -41,6 +41,11 @@ func (e *Engine) SetFocusAction(ctx context.Context, action string, params map[s
 	_ = ctx
 	now := time.Now().UTC()
 	act := strings.ToLower(strings.TrimSpace(action))
+	switch act {
+	case "", "status", "start", "pause", "reset", "toggle_batch", "call_mode", "end_meeting":
+	default:
+		return domain.FocusState{}, fmt.Errorf("unknown focus action %q", action)
+	}
 
 	e.mu.Lock()
 	flushed, _ := e.advanceFocusLocked(now)
@@ -125,11 +130,19 @@ func (e *Engine) SetFocusAction(ctx context.Context, action string, params map[s
 		}
 		e.focus.InMeeting = nextMeet
 		e.manualInMeet = &nextMeet
+		if !nextMeet && e.nextMeeting != nil {
+			e.lastEndedMeet = e.nextMeeting.UID + "|" + e.nextMeeting.Start.UTC().Format(time.RFC3339)
+		} else if nextMeet {
+			e.lastEndedMeet = ""
+		}
 
 	case "end_meeting":
 		e.focus.InMeeting = false
 		v := false
 		e.manualInMeet = &v
+		if e.nextMeeting != nil {
+			e.lastEndedMeet = e.nextMeeting.UID + "|" + e.nextMeeting.Start.UTC().Format(time.RFC3339)
+		}
 
 	default:
 		e.mu.Unlock()
@@ -425,11 +438,19 @@ func (e *Engine) RefreshCalendar(ctx context.Context, now time.Time) error {
 		e.focus.NextMeeting = nil
 	}
 	if activeEv != nil {
+		activeKey := activeEv.UID + "|" + activeEv.Start.UTC().Format(time.RFC3339)
+		if e.manualInMeet != nil && !*e.manualInMeet && e.lastEndedMeet != "" && e.lastEndedMeet != activeKey {
+			e.manualInMeet = nil
+			e.lastEndedMeet = ""
+		}
 		if e.manualInMeet == nil || *e.manualInMeet {
 			e.focus.InMeeting = true
 		}
-	} else if e.manualInMeet == nil {
-		e.focus.InMeeting = false
+	} else {
+		e.lastEndedMeet = ""
+		if e.manualInMeet == nil {
+			e.focus.InMeeting = false
+		}
 	}
 	if activeEv == nil && upcomingEv != nil {
 		until := upcomingEv.Start.Sub(now)

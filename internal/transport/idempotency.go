@@ -156,16 +156,26 @@ func (s *idempotencyStore) run(w http.ResponseWriter, r *http.Request, keyPrefix
 			return
 		}
 	}
+	completed := false
+	if scopedKey != "" {
+		defer func() {
+			if !completed {
+				s.release(scopedKey)
+			}
+		}()
+	}
 	resp, ok := fn()
 	if !ok {
-		if scopedKey != "" {
-			s.release(scopedKey)
-		}
 		return
 	}
 	if scopedKey != "" {
-		raw, _ := json.Marshal(resp)
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			WriteError(w, http.StatusInternalServerError, "failed to encode response")
+			return
+		}
 		s.complete(scopedKey, http.StatusOK, raw)
+		completed = true
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }

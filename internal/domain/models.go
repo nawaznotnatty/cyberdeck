@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -76,7 +78,7 @@ func RequiresArmInterlock(s Scope) bool {
 	return s == ScopeTerminalPTY || s == ScopeOpsAdmin
 }
 
-// NormalizeScopes deduplicates, validates, and sorts scopes in canonical order.
+// NormalizeScopes deduplicates and validates scopes, preserving input order.
 func NormalizeScopes(in []Scope) ([]Scope, error) {
 	seen := make(map[Scope]bool, len(in))
 	out := make([]Scope, 0, len(in))
@@ -96,7 +98,7 @@ func NormalizeScopes(in []Scope) ([]Scope, error) {
 type Deck struct {
 	Version        int                   `json:"version"`
 	Name           string                `json:"name"`
-	Theme          string                `json:"theme"`     // dark | light | eink
+	Theme          string                `json:"theme"`     // dark | light | braun | field | eink
 	ClockMode      string                `json:"clockMode"` // dotmatrix | mono | off
 	Columns        int                   `json:"columns"`
 	Rows           int                   `json:"rows"`
@@ -456,13 +458,14 @@ func (d *Deck) Validate() error {
 	}
 	pageIDs := make(map[string]bool, len(d.Pages))
 	widgetIDs := make(map[string]bool)
-	for _, w := range d.StickyWidgets {
-		if err := validateWidget(w, d.Columns, d.Rows, widgetIDs); err != nil {
-			return fmt.Errorf("sticky widget %q: %w", w.ID, err)
+	for i := range d.StickyWidgets {
+		if err := validateWidget(&d.StickyWidgets[i], d.Columns, d.Rows, widgetIDs); err != nil {
+			return fmt.Errorf("sticky widget %q: %w", d.StickyWidgets[i].ID, err)
 		}
 	}
 	activeFound := false
-	for _, p := range d.Pages {
+	for pi := range d.Pages {
+		p := &d.Pages[pi]
 		if strings.TrimSpace(p.ID) == "" {
 			return errors.New("page id is required")
 		}
@@ -488,9 +491,9 @@ func (d *Deck) Validate() error {
 		if cols < 1 || cols > 24 || rows < 1 || rows > 24 {
 			return fmt.Errorf("page %q grid %dx%d out of range", p.ID, cols, rows)
 		}
-		for _, w := range p.Widgets {
-			if err := validateWidget(w, cols, rows, widgetIDs); err != nil {
-				return fmt.Errorf("page %q widget %q: %w", p.ID, w.ID, err)
+		for wi := range p.Widgets {
+			if err := validateWidget(&p.Widgets[wi], cols, rows, widgetIDs); err != nil {
+				return fmt.Errorf("page %q widget %q: %w", p.ID, p.Widgets[wi].ID, err)
 			}
 		}
 	}
@@ -573,6 +576,9 @@ func (d *Deck) Validate() error {
 			}
 		}
 		if m.ID != "" {
+			if _, dup := macroMap[m.ID]; dup {
+				return fmt.Errorf("duplicate macro id: %q", m.ID)
+			}
 			macroMap[m.ID] = m
 		}
 	}
@@ -647,12 +653,30 @@ func isValidAudioVolume(v float64) bool {
 }
 
 func isValidProbeTarget(target string) bool {
-	for _, prefix := range []string{"http://", "https://", "tcp://"} {
-		if strings.HasPrefix(target, prefix) && len(strings.TrimSpace(strings.TrimPrefix(target, prefix))) > 0 {
-			return true
-		}
+	trimmed := strings.TrimSpace(target)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n\x00") {
+		return false
 	}
-	return false
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" && scheme != "tcp" {
+		return false
+	}
+	if strings.TrimSpace(u.Hostname()) == "" {
+		return false
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+	} else if scheme == "tcp" {
+		return false
+	}
+	return true
 }
 
 // MacroIndex returns a map of non-empty macro IDs to their MacroDef.
@@ -730,7 +754,7 @@ func IsValidWidgetType(t string) bool {
 	return knownWidgetTypes[t]
 }
 
-func validateWidget(w MultiSpanWidget, cols, rows int, seen map[string]bool) error {
+func validateWidget(w *MultiSpanWidget, cols, rows int, seen map[string]bool) error {
 	if strings.TrimSpace(w.ID) == "" {
 		return errors.New("widget id is required")
 	}
@@ -818,14 +842,21 @@ func (d Deck) ProjectProfile(profile string) Deck {
 		}
 		return res
 	}
-	out.StickyWidgets = apply(out.StickyWidgets, 6, 6)
+	baseCols, baseRows := out.Columns, out.Rows
+	if baseCols < 1 {
+		baseCols = 6
+	}
+	if baseRows < 1 {
+		baseRows = 6
+	}
+	out.StickyWidgets = apply(out.StickyWidgets, baseCols, baseRows)
 	for i := range out.Pages {
 		cols, rows := out.Pages[i].Columns, out.Pages[i].Rows
 		if cols < 1 {
-			cols = 6
+			cols = baseCols
 		}
 		if rows < 1 {
-			rows = 6
+			rows = baseRows
 		}
 		out.Pages[i].Widgets = apply(out.Pages[i].Widgets, cols, rows)
 	}

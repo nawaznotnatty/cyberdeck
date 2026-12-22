@@ -55,7 +55,9 @@ type SnippetDef struct {
 
 // IsShell reports whether the snippet is marked as shell-executable (requiring ops:admin + ARMED).
 func (s SnippetDef) IsShell() bool {
-	return s.Shell || slices.Contains(s.Tags, "shell")
+	return s.Shell || slices.ContainsFunc(s.Tags, func(tag string) bool {
+		return strings.EqualFold(strings.TrimSpace(tag), "shell")
+	})
 }
 
 // CalendarConfig configures read-only local .ics files and optional CalDAV polling.
@@ -378,18 +380,33 @@ func isNonCanonicalNumericIP(host string) bool {
 	return true
 }
 
-// ValidateOBSURL validates an OBS WebSocket v5 URL (ws:// or wss:// with non-empty host).
+// ValidateOBSURL validates an OBS WebSocket v5 URL (ws:// or wss:// with non-empty host,
+// no userinfo, and no unspecified, multicast, link-local metadata, or non-canonical numeric IP).
 func ValidateOBSURL(raw string) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil {
 		return fmt.Errorf("invalid obs url: %w", err)
 	}
+	if u.User != nil {
+		return errors.New("obs url must not embed userinfo credentials")
+	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "ws" && scheme != "wss" {
 		return fmt.Errorf("obs url scheme %q must be ws or wss", u.Scheme)
 	}
-	if strings.TrimSpace(u.Hostname()) == "" {
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
 		return errors.New("obs url host is required")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+			return fmt.Errorf("obs url ip %s is disallowed", addr.String())
+		}
+		return nil
+	}
+	if isNonCanonicalNumericIP(host) {
+		return fmt.Errorf("obs url host %q uses disallowed non-canonical IP form", host)
 	}
 	return nil
 }
@@ -518,6 +535,9 @@ func validateIntegrations(cfg *IntegrationConfig) error {
 				return err
 			}
 		}
+		if len(cfg.MQTT.TopicPrefix) > 65535 || strings.ContainsAny(cfg.MQTT.TopicPrefix, "\x00+#") {
+			return errors.New("mqtt topicPrefix must not contain NUL or wildcards (+, #) and must be <= 65535 bytes")
+		}
 		if len(cfg.MQTT.Scenes) > MaxMQTTScenes {
 			return fmt.Errorf("mqtt scenes count %d exceeds max %d", len(cfg.MQTT.Scenes), MaxMQTTScenes)
 		}
@@ -532,6 +552,9 @@ func validateIntegrations(cfg *IntegrationConfig) error {
 			seenScenes[sc.ID] = true
 			if strings.TrimSpace(sc.Topic) == "" {
 				return fmt.Errorf("mqtt scene %q topic is required", sc.ID)
+			}
+			if len(sc.Topic) > 65535 || strings.ContainsAny(sc.Topic, "\x00+#") {
+				return fmt.Errorf("mqtt scene %q topic must not contain NUL or wildcards (+, #) and must be <= 65535 bytes", sc.ID)
 			}
 			if sc.QoS != 0 && sc.QoS != 1 {
 				return fmt.Errorf("mqtt scene %q qos %d must be 0 or 1", sc.ID, sc.QoS)

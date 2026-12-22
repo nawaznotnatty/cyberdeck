@@ -31,10 +31,11 @@ const (
 	pktPingresp   byte = 13
 	pktDisconnect byte = 14
 
-	defaultKeepAliveSec  = 30
-	defaultOpTimeout     = 3 * time.Second
-	maxMQTTRemainingSize = 1 << 20 // 1 MiB
-	maxMQTTStringLen     = 65535
+	defaultKeepAliveSec      = 30
+	defaultOpTimeout         = 3 * time.Second
+	maxMQTTRemainingSize     = 1 << 20 // 1 MiB inbound cap
+	maxMQTTProtocolRemaining = 268435455
+	maxMQTTStringLen         = 65535
 )
 
 // StateSnapshot reports the current MQTT client status and connection metadata.
@@ -64,6 +65,7 @@ type Client struct {
 	opTimeout time.Duration
 	lookupFn  func(string) ([]net.IP, error)
 
+	connectMu  sync.Mutex
 	mu         sync.Mutex
 	conn       net.Conn
 	connCtx    context.Context
@@ -180,6 +182,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+
 	connectPkt, err := encodeConnectPacket(c.cfg.ClientID, c.cfg.Username, c.cfg.Password, c.cfg.KeepAliveSec)
 	if err != nil {
 		c.setError(err.Error())
@@ -203,7 +208,15 @@ func (c *Client) Connect(ctx context.Context) error {
 		return fmt.Errorf("mqtt dial %s: %w", dialAddr, err)
 	}
 
-	_ = conn.SetDeadline(time.Now().Add(c.opTimeout))
+	deadline := time.Now().Add(c.opTimeout)
+	if d, ok := dialCtx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		_ = conn.Close()
+		c.setError(err.Error())
+		return fmt.Errorf("mqtt set handshake deadline: %w", err)
+	}
 	if _, err := conn.Write(connectPkt); err != nil {
 		_ = conn.Close()
 		c.setError(err.Error())
@@ -229,7 +242,11 @@ func (c *Client) Connect(ctx context.Context) error {
 		c.setError(err.Error())
 		return err
 	}
-	_ = conn.SetDeadline(time.Time{})
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = conn.Close()
+		c.setError(err.Error())
+		return fmt.Errorf("mqtt clear handshake deadline: %w", err)
+	}
 
 	connCtx, connCancel := context.WithCancel(context.Background())
 
@@ -419,9 +436,13 @@ func (c *Client) writePacket(ctx context.Context, conn net.Conn, data []byte) er
 			deadline = d
 		}
 	}
-	_ = conn.SetWriteDeadline(deadline)
+	if err := conn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
 	_, err := conn.Write(data)
-	_ = conn.SetWriteDeadline(time.Time{})
+	if clrErr := conn.SetWriteDeadline(time.Time{}); err == nil && clrErr != nil {
+		return clrErr
+	}
 	return err
 }
 
@@ -450,7 +471,10 @@ func (c *Client) readLoop(conn net.Conn, br *bufio.Reader, connCtx context.Conte
 				continue
 			}
 			if qos == 1 && pktID != 0 {
-				_ = c.writePacket(connCtx, conn, encodePubackPacket(pktID))
+				if err := c.writePacket(connCtx, conn, encodePubackPacket(pktID)); err != nil {
+					c.handleDisconnect(conn, err)
+					return
+				}
 			}
 			c.mu.Lock()
 			cb := c.cfg.OnMessage
@@ -603,7 +627,7 @@ func encodeConnectPacket(clientID, username, password string, keepAliveSec uint1
 		}
 	}
 
-	return wrapMQTTPacket(pktConnect<<4, vh.Bytes(), payload.Bytes()), nil
+	return wrapMQTTPacket(pktConnect<<4, vh.Bytes(), payload.Bytes())
 }
 
 func encodePublishPacketChecked(topic string, body []byte, qos byte, retain bool, pktID uint16) ([]byte, error) {
@@ -619,7 +643,7 @@ func encodePublishPacketChecked(topic string, body []byte, qos byte, retain bool
 	if qos > 0 {
 		_ = binary.Write(&vh, binary.BigEndian, pktID)
 	}
-	return wrapMQTTPacket(header, vh.Bytes(), body), nil
+	return wrapMQTTPacket(header, vh.Bytes(), body)
 }
 
 func encodePublishPacket(topic string, body []byte, qos byte, retain bool, pktID uint16) []byte {
@@ -639,18 +663,21 @@ func encodeSubscribePacket(pktID uint16, topic string, qos byte) ([]byte, error)
 		return nil, fmt.Errorf("mqtt subscribe topic: %w", err)
 	}
 	payload.WriteByte(qos & 0x03)
-	return wrapMQTTPacket((pktSubscribe<<4)|0x02, vh[:], payload.Bytes()), nil
+	return wrapMQTTPacket((pktSubscribe<<4)|0x02, vh[:], payload.Bytes())
 }
 
-func wrapMQTTPacket(fixedHeader byte, varHeader, payload []byte) []byte {
+func wrapMQTTPacket(fixedHeader byte, varHeader, payload []byte) ([]byte, error) {
 	remLen := len(varHeader) + len(payload)
+	if remLen < 0 || remLen > maxMQTTProtocolRemaining {
+		return nil, fmt.Errorf("mqtt remaining length %d exceeds protocol max %d", remLen, maxMQTTProtocolRemaining)
+	}
 	var out bytes.Buffer
 	out.Grow(1 + 4 + remLen)
 	out.WriteByte(fixedHeader)
 	writeRemainingLength(&out, remLen)
 	out.Write(varHeader)
 	out.Write(payload)
-	return out.Bytes()
+	return out.Bytes(), nil
 }
 
 func writeMQTTString(buf *bytes.Buffer, s string) error {

@@ -58,20 +58,27 @@ func (s *Server) registerPublicExtRoutes() {
 
 	m.Handle("GET /api/v1/git/status", s.requireScope(domain.ScopeTelemetryRead, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		widgetID := strings.TrimSpace(r.URL.Query().Get("widgetId"))
+		if widgetID == "" {
+			WriteError(w, http.StatusNotFound, "allowlisted git_status widgetId is required")
+			return
+		}
 		if s.OnGitStatus != nil {
 			st, err := s.OnGitStatus(r.Context(), widgetID)
 			if err != nil {
+				if strings.Contains(strings.ToLower(err.Error()), "not found") {
+					WriteError(w, http.StatusNotFound, err.Error())
+					return
+				}
 				WriteError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 			WriteJSON(w, http.StatusOK, st)
 			return
 		}
-		repoDir := "."
-		if widgetID != "" {
-			if p, ok := resolveAllowlistedGitWidgetPath(s.store.GetDeck(), widgetID); ok {
-				repoDir = p
-			}
+		repoDir, ok := resolveAllowlistedGitWidgetPath(s.store.GetDeck(), widgetID)
+		if !ok {
+			WriteError(w, http.StatusNotFound, "allowlisted git_status widget not found")
+			return
 		}
 		WriteJSON(w, http.StatusOK, feeds.ReadGitStatus(r.Context(), repoDir))
 	})))
@@ -261,7 +268,7 @@ func resolveAllowlistedGitWidgetPath(deck domain.Deck, widgetID string) (string,
 				return strings.TrimSpace(raw), true
 			}
 		}
-		return ".", true
+		return "", false
 	}
 	for _, w := range deck.StickyWidgets {
 		if p, ok := check(w); ok {

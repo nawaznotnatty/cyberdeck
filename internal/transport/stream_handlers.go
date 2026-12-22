@@ -12,11 +12,34 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 )
 
+const maxWSCommandWorkers = 4
+
+func (s *Server) liveDeviceContext(deviceID string, fallback DeviceContext) (DeviceContext, bool) {
+	if s.store == nil {
+		return fallback, true
+	}
+	dev, ok := s.store.GetDevice(deviceID)
+	if !ok || dev.Revoked {
+		return DeviceContext{}, false
+	}
+	return DeviceContext{
+		Device: dev,
+		Scopes: append([]domain.Scope(nil), dev.Scopes...),
+	}, true
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	dc, _ := DeviceFromRequest(r)
+	sessID, err := security.RandomHex(8)
+	if err != nil {
+		s.logger.Error("generate ws session id failed", "error", err)
+		WriteError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -27,12 +50,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	sessID, _ := security.RandomHex(8)
 	idleTimeout := IdleReadDeadline(s.cfg.PingInterval, s.cfg.PongTimeout)
 	var lastActivity atomic.Int64
 	lastActivity.Store(time.Now().UnixNano())
 
 	sess := s.hub.Register(sessID, dc.Device.ID, "ws", dc.Scopes, cancel)
+	if sess == nil {
+		_ = conn.Close(websocket.StatusInternalError, "session id collision")
+		return
+	}
 	defer s.hub.Unregister(sessID)
 
 	// Send initial welcome + deck snapshot.
@@ -47,7 +73,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			"idleDeadline": int(idleTimeout / time.Millisecond),
 		},
 	}
-	_ = writeWSJSON(ctx, conn, hello)
+	if err := writeWSJSON(ctx, conn, hello); err != nil {
+		return
+	}
 
 	// LIFO defer order guarantees cancel() -> wg.Wait() -> conn.Close().
 	var wg sync.WaitGroup
@@ -104,6 +132,8 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	cmdSem := make(chan struct{}, maxWSCommandWorkers)
+
 	// Reader loop with strict idle deadline = ping_interval + pong_timeout.
 	for {
 		readCtx, readCancel := context.WithTimeout(ctx, idleTimeout)
@@ -115,20 +145,58 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		lastActivity.Store(time.Now().UnixNano())
 		var req CommandRequest
 		if err := json.Unmarshal(data, &req); err != nil {
-			_ = writeWSJSON(ctx, conn, Envelope{Type: "error", TS: time.Now().UnixMilli(), Payload: map[string]string{"error": "invalid command JSON"}})
+			if wErr := writeWSJSON(ctx, conn, Envelope{Type: "error", TS: time.Now().UnixMilli(), Payload: map[string]string{"error": "invalid command JSON"}}); wErr != nil {
+				cancel()
+				return
+			}
 			continue
 		}
 		if req.Action == "ping" {
-			_ = writeWSJSON(ctx, conn, Envelope{Type: "pong", ID: req.ID, TS: time.Now().UnixMilli()})
+			if _, ok := s.liveDeviceContext(dc.Device.ID, dc); !ok {
+				_ = conn.Close(websocket.StatusPolicyViolation, "device revoked")
+				cancel()
+				return
+			}
+			if wErr := writeWSJSON(ctx, conn, Envelope{Type: "pong", ID: req.ID, TS: time.Now().UnixMilli()}); wErr != nil {
+				cancel()
+				return
+			}
 			continue
 		}
-		if s.OnCommand != nil {
-			res, code, cmdErr := s.OnCommand(ctx, dc, req)
-			if cmdErr != nil {
-				_ = writeWSJSON(ctx, conn, Envelope{Type: "error", ID: req.ID, TS: time.Now().UnixMilli(), Payload: map[string]any{"code": code, "error": cmdErr.Error()}})
-				continue
+		if s.OnCommand == nil {
+			continue
+		}
+		select {
+		case cmdSem <- struct{}{}:
+			wg.Add(1)
+			go func(cmdReq CommandRequest) {
+				defer wg.Done()
+				defer func() { <-cmdSem }()
+				liveDC, ok := s.liveDeviceContext(dc.Device.ID, dc)
+				if !ok {
+					_ = conn.Close(websocket.StatusPolicyViolation, "device revoked")
+					cancel()
+					return
+				}
+				res, code, cmdErr := s.OnCommand(ctx, liveDC, cmdReq)
+				if ctx.Err() != nil {
+					return
+				}
+				var env Envelope
+				if cmdErr != nil {
+					env = Envelope{Type: "error", ID: cmdReq.ID, TS: time.Now().UnixMilli(), Payload: map[string]any{"code": code, "error": cmdErr.Error()}}
+				} else {
+					env = Envelope{Type: "cmd.ack", ID: cmdReq.ID, TS: time.Now().UnixMilli(), Payload: res}
+				}
+				if wErr := writeWSJSON(ctx, conn, env); wErr != nil {
+					cancel()
+				}
+			}(req)
+		default:
+			if wErr := writeWSJSON(ctx, conn, Envelope{Type: "error", ID: req.ID, TS: time.Now().UnixMilli(), Payload: map[string]any{"code": http.StatusTooManyRequests, "error": "too many concurrent commands"}}); wErr != nil {
+				cancel()
+				return
 			}
-			_ = writeWSJSON(ctx, conn, Envelope{Type: "cmd.ack", ID: req.ID, TS: time.Now().UnixMilli(), Payload: res})
 		}
 	}
 }
@@ -146,19 +214,31 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	sessID, err := security.RandomHex(8)
+	if err != nil {
+		s.logger.Error("generate sse session id failed", "error", err)
+		WriteError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	sess := s.hub.Register(sessID, dc.Device.ID, "sse", dc.Scopes, cancel)
+	if sess == nil {
+		WriteError(w, http.StatusInternalServerError, "session id collision")
+		return
+	}
+	defer s.hub.Unregister(sessID)
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	sessID, _ := security.RandomHex(8)
-	sess := s.hub.Register(sessID, dc.Device.ID, "sse", dc.Scopes, cancel)
-	defer s.hub.Unregister(sessID)
-
 	hello := Envelope{Type: "hello", TS: time.Now().UnixMilli(), Payload: map[string]any{"deviceId": dc.Device.ID, "scopes": dc.Scopes}}
-	fmt.Fprintf(w, "event: cyberdeck\ndata: %s\n\n", MarshalEnvelope(hello))
+	if _, err := fmt.Fprintf(w, "event: cyberdeck\ndata: %s\n\n", MarshalEnvelope(hello)); err != nil {
+		return
+	}
 	flusher.Flush()
 
 	keepalive := time.NewTicker(15 * time.Second)
@@ -168,13 +248,17 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-keepalive.C:
-			fmt.Fprintf(w, ": keepalive\n\n")
+			if _, err := fmt.Fprintf(w, ": keepalive\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case env, ok := <-sess.send:
 			if !ok {
 				return
 			}
-			fmt.Fprintf(w, "event: cyberdeck\ndata: %s\n\n", MarshalEnvelope(env))
+			if _, err := fmt.Fprintf(w, "event: cyberdeck\ndata: %s\n\n", MarshalEnvelope(env)); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

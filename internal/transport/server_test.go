@@ -1204,7 +1204,7 @@ func TestTemplatesAudioProfilesStreamDeckAndIcons(t *testing.T) {
 	rIcon.Body.Close()
 	if rIcon.StatusCode != http.StatusOK || rIcon.Header.Get("Content-Type") != "image/png" ||
 		rIcon.Header.Get("X-Content-Type-Options") != "nosniff" ||
-		rIcon.Header.Get("Content-Security-Policy") != "sandbox" || len(iconBody) == 0 {
+		rIcon.Header.Get("Content-Security-Policy") != "default-src 'none'; sandbox" || len(iconBody) == 0 {
 		t.Fatalf("unexpected icon response: status=%d headers=%v len=%d", rIcon.StatusCode, rIcon.Header, len(iconBody))
 	}
 

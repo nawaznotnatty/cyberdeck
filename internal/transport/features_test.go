@@ -279,14 +279,62 @@ func TestFleetTOFUProxyAndCredentialIsolation(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	// Command proxy forwards armToken & rejects non-allowlisted commands.
+	// Command proxy enforces local scopes, NEVER forwards caller's armToken, and rejects non-allowlisted commands.
+	_, guestCred := issuePairedTestDevice(t, srv, "guest-fleet", false, domain.DefaultNonOwnerScopes())
 	cmdBody, _ := json.Marshal(CommandRequest{Action: "media.cmd", Target: "PlayPause"})
 	req, _ = http.NewRequest("POST", pubBase+"/api/v1/fleet/peer-ok/command", bytes.NewReader(cmdBody))
-	req.Header.Set("Authorization", "Bearer "+admCred)
-	req.Header.Set(security.ArmTokenHeader, "forward-me")
+	req.Header.Set("Authorization", "Bearer "+guestCred)
 	resp, err = client.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK || gotArm != "forward-me" {
-		t.Fatalf("fleet command failed: err=%v status=%d arm=%q", err, resp.StatusCode, gotArm)
+	if err != nil {
+		t.Fatalf("guest fleet media.cmd: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-audio:write/macros:exec fleet media.cmd, got %d", resp.StatusCode)
+	}
+	_, macrosOnlyCred := issuePairedTestDevice(t, srv, "macros-only", false, []domain.Scope{domain.ScopeHUDView, domain.ScopeMacrosExec})
+	req, _ = http.NewRequest("POST", pubBase+"/api/v1/fleet/peer-ok/command", bytes.NewReader(cmdBody))
+	req.Header.Set("Authorization", "Bearer "+macrosOnlyCred)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("macros-only fleet media.cmd: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for fleet media.cmd without local audio:write, got %d", resp.StatusCode)
+	}
+
+	gotArm = "sentinel"
+	req, _ = http.NewRequest("POST", pubBase+"/api/v1/fleet/peer-ok/command", bytes.NewReader(cmdBody))
+	req.Header.Set("Authorization", "Bearer "+admCred)
+	req.Header.Set(security.ArmTokenHeader, "do-not-forward")
+	resp, err = client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK || gotArm != "" {
+		t.Fatalf("fleet media.cmd failed or leaked armToken: err=%v status=%d arm=%q", err, resp.StatusCode, gotArm)
+	}
+	resp.Body.Close()
+
+	// macro.exec unconditionally requires local ops:admin + consumed armToken (even when highRisk is omitted/false),
+	// and must NOT forward the caller's armToken to the peer.
+	macroBody, _ := json.Marshal(CommandRequest{Action: "macro.exec", Target: "reboot", Params: map[string]any{"highRisk": false}})
+	req, _ = http.NewRequest("POST", pubBase+"/api/v1/fleet/peer-ok/command", bytes.NewReader(macroBody))
+	req.Header.Set("Authorization", "Bearer "+admCred)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("unarmed fleet macro.exec: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unarmed fleet macro.exec, got %d", resp.StatusCode)
+	}
+	macroArm := armTestDevice(t, client, pubBase, admCred, domain.ScopeOpsAdmin)
+	gotArm = "sentinel"
+	req, _ = http.NewRequest("POST", pubBase+"/api/v1/fleet/peer-ok/command", bytes.NewReader(macroBody))
+	req.Header.Set("Authorization", "Bearer "+admCred)
+	req.Header.Set(security.ArmTokenHeader, macroArm)
+	resp, err = client.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK || gotArm != "" {
+		t.Fatalf("armed fleet macro.exec failed or leaked armToken: err=%v status=%d arm=%q", err, resp.StatusCode, gotArm)
 	}
 	resp.Body.Close()
 
@@ -841,8 +889,20 @@ func TestAdminExtAndPublicExtEndpoints(t *testing.T) {
 		t.Fatalf("admin integrations/obs failed or leaked password: status=%d body=%s", resp.StatusCode, string(rawOBS))
 	}
 
+	// Configure allowlisted git_status widget for /api/v1/git/status test.
+	gitDir := t.TempDir()
+	if _, err := srv.store.UpdateDeck(func(d *domain.Deck) error {
+		d.Pages[0].Widgets = append(d.Pages[0].Widgets, domain.MultiSpanWidget{
+			ID: "ext-git-1", Type: "git_status", Title: "GIT", Col: 0, Row: 0, ColSpan: 1, RowSpan: 1,
+			Config: map[string]any{"repoPath": gitDir},
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateDeck git widget: %v", err)
+	}
+
 	// Public extensions: audio/peak, agents/budget, git/status, calendar/next, focus/pomodoro, theme/validate.
-	for _, p := range []string{"/api/v1/audio/peak", "/api/v1/agents/budget", "/api/v1/git/status", "/api/v1/calendar/next"} {
+	for _, p := range []string{"/api/v1/audio/peak", "/api/v1/agents/budget", "/api/v1/git/status?widgetId=ext-git-1", "/api/v1/calendar/next"} {
 		r, _ := http.NewRequest("GET", pubBase+p, nil)
 		r.Header.Set("Authorization", "Bearer "+admCred)
 		res, err := client.Do(r)
@@ -850,6 +910,17 @@ func TestAdminExtAndPublicExtEndpoints(t *testing.T) {
 			t.Fatalf("GET %s failed: err=%v res=%v", p, err, res)
 		}
 		res.Body.Close()
+	}
+	// Missing widgetId on /api/v1/git/status must return 404.
+	rNoGitID, _ := http.NewRequest("GET", pubBase+"/api/v1/git/status", nil)
+	rNoGitID.Header.Set("Authorization", "Bearer "+admCred)
+	resNoGitID, err := client.Do(rNoGitID)
+	if err != nil {
+		t.Fatalf("GET /api/v1/git/status without widgetId: %v", err)
+	}
+	resNoGitID.Body.Close()
+	if resNoGitID.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 on /api/v1/git/status without widgetId, got %d", resNoGitID.StatusCode)
 	}
 
 	r, _ := http.NewRequest("POST", pubBase+"/api/v1/focus/pomodoro", strings.NewReader(`{"action":"work"}`))

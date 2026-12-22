@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
 const maxTrackedEInkFrames = 8
@@ -88,12 +90,16 @@ func ParseEInkQuery(r *http.Request) (width, height int, theme, layout string) {
 	}
 	q := r.URL.Query()
 	width, _ = strconv.Atoi(q.Get("w"))
-	if width <= 0 {
+	if width < 240 {
 		width = 800
+	} else if width > 1600 {
+		width = 1600
 	}
 	height, _ = strconv.Atoi(q.Get("h"))
-	if height <= 0 {
+	if height < 160 {
 		height = 480
+	} else if height > 1200 {
+		height = 1200
 	}
 	theme = NormalizeEInkTheme(q.Get("theme"))
 	layout = NormalizeEInkLayout(q.Get("layout"))
@@ -132,6 +138,33 @@ func einkCacheKey(opts EInkOptions) string {
 	normTheme := NormalizeEInkTheme(opts.Theme)
 	normLayout := NormalizeEInkLayout(opts.Layout)
 	resolvedLayout, playlistSlot := resolveEffectiveEInkLayout(opts)
+	tel := opts.Telemetry
+	tel.Timestamp = time.Time{}
+	agentTile := opts.AgentTile
+	agentTile.UpdatedAt = time.Time{}
+	var tiles map[string]domain.AgentTileStatus
+	if len(opts.Tiles) > 0 {
+		tiles = make(map[string]domain.AgentTileStatus, len(opts.Tiles))
+		for k, v := range opts.Tiles {
+			v.UpdatedAt = time.Time{}
+			tiles[k] = v
+		}
+	}
+	tally := opts.Tally
+	tally.UpdatedAt = time.Time{}
+	var activeGlyph *domain.GlyphAnimation
+	if opts.ActiveGlyph != nil {
+		cp := *opts.ActiveGlyph
+		cp.UpdatedAt = time.Time{}
+		activeGlyph = &cp
+	}
+	var activeBeacon *domain.BeaconStatus
+	if opts.ActiveBeacon != nil {
+		cp := *opts.ActiveBeacon
+		cp.StartedAt = time.Time{}
+		cp.UpdatedAt = time.Time{}
+		activeBeacon = &cp
+	}
 	keyObj := struct {
 		Width          int
 		Height         int
@@ -141,19 +174,19 @@ func einkCacheKey(opts EInkOptions) string {
 		PlaylistSlot   string
 		HostState      string
 		Minute         string
-		Telemetry      any
-		AgentTile      any
-		Tiles          any
-		Approvals      any
-		Services       any
+		Telemetry      domain.TelemetrySnapshot
+		AgentTile      domain.AgentTileStatus
+		Tiles          map[string]domain.AgentTileStatus
+		Approvals      []domain.ApprovalPrompt
+		Services       []EInkServiceStatus
 		MediaTitle     string
 		InMeeting      bool
 		NextMeeting    string
-		Tally          any
-		ActiveGlyph    any
-		ActiveBeacon   any
+		Tally          domain.TallyState
+		ActiveGlyph    *domain.GlyphAnimation
+		ActiveBeacon   *domain.BeaconStatus
 		SplitFlapRows  []string
-		DailyBudget    any
+		DailyBudget    *domain.DailyAgentBudget
 	}{
 		Width:          opts.Width,
 		Height:         opts.Height,
@@ -163,21 +196,24 @@ func einkCacheKey(opts EInkOptions) string {
 		PlaylistSlot:   playlistSlot,
 		HostState:      opts.HostState,
 		Minute:         opts.Now.Format("2006-01-02T15:04"),
-		Telemetry:      opts.Telemetry,
-		AgentTile:      opts.AgentTile,
-		Tiles:          opts.Tiles,
+		Telemetry:      tel,
+		AgentTile:      agentTile,
+		Tiles:          tiles,
 		Approvals:      opts.Approvals,
 		Services:       opts.Services,
 		MediaTitle:     opts.MediaTitle,
 		InMeeting:      opts.InMeeting,
 		NextMeeting:    opts.NextMeeting,
-		Tally:          opts.Tally,
-		ActiveGlyph:    opts.ActiveGlyph,
-		ActiveBeacon:   opts.ActiveBeacon,
+		Tally:          tally,
+		ActiveGlyph:    activeGlyph,
+		ActiveBeacon:   activeBeacon,
 		SplitFlapRows:  opts.SplitFlapRows,
 		DailyBudget:    opts.DailyBudget,
 	}
-	raw, _ := json.Marshal(keyObj)
+	raw, err := json.Marshal(keyObj)
+	if err != nil {
+		return ""
+	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -230,10 +266,12 @@ func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, s
 		resolvedKey = einkCacheKey(resolvedOpts)
 	}
 	e.mu.Lock()
-	if entry, ok := e.renderCache[key]; ok && len(entry.pngBytes) > 0 {
-		e.renderCacheOrder = promoteKey(e.renderCacheOrder, key)
-		e.mu.Unlock()
-		return entry.pngBytes, entry.img, entry.etag, entry.hash, nil
+	if key != "" {
+		if entry, ok := e.renderCache[key]; ok && len(entry.pngBytes) > 0 {
+			e.renderCacheOrder = promoteKey(e.renderCacheOrder, key)
+			e.mu.Unlock()
+			return entry.pngBytes, entry.img, entry.etag, entry.hash, nil
+		}
 	}
 	if resolvedKey != "" {
 		if entry, ok := e.renderCache[resolvedKey]; ok && len(entry.pngBytes) > 0 {
@@ -274,7 +312,9 @@ func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, s
 		hash:     shortHash,
 	}
 	e.mu.Lock()
-	e.putRenderCacheLocked(key, entry)
+	if key != "" {
+		e.putRenderCacheLocked(key, entry)
+	}
 	if resolvedKey != "" {
 		e.putRenderCacheLocked(resolvedKey, entry)
 	}

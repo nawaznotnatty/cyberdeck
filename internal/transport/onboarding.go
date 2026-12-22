@@ -5,8 +5,8 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
 	"os"
@@ -311,23 +311,30 @@ func (s *Server) handleOnboardTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.deckMu.Lock()
-	defer s.deckMu.Unlock()
-	if mode == "replace" {
-		if _, err := s.store.CreateBackup(); err != nil {
-			WriteError(w, http.StatusInternalServerError, "failed to create backup")
+	errBackupFailed := errors.New("failed to create backup")
+	saved, err := s.store.UpdateDeckWithPrecheck(
+		func(_ domain.Deck) error {
+			if mode == "replace" {
+				if _, bErr := s.store.CreateBackup(); bErr != nil {
+					return errBackupFailed
+				}
+			}
+			return nil
+		},
+		func(cur *domain.Deck) error {
+			if mode == "replace" {
+				*cur = tpl.Deck
+			} else {
+				*cur = domain.MergeDeckWithTemplate(*cur, tpl.Deck)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		if errors.Is(err, errBackupFailed) {
+			WriteError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-	}
-	saved, err := s.store.UpdateDeck(func(cur *domain.Deck) error {
-		if mode == "replace" {
-			*cur = tpl.Deck
-		} else {
-			*cur = domain.MergeDeckWithTemplate(*cur, tpl.Deck)
-		}
-		return nil
-	})
-	if err != nil {
 		WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -346,6 +353,10 @@ func (s *Server) handleOnboardTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOnboardPairOpen(w http.ResponseWriter, _ *http.Request) {
+	if len(s.advertisedHosts()) == 0 {
+		WriteError(w, http.StatusServiceUnavailable, "no reachable LAN or Tailscale IP detected for pairing QR")
+		return
+	}
 	win, qrPayload, err := s.OpenPairingWindow(2 * time.Minute)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "failed to open pairing window")
@@ -399,7 +410,11 @@ func (s *Server) handleOnboardInstallHooks(w http.ResponseWriter, r *http.Reques
 }
 
 func renderOnboardingHTML(sessionToken string) string {
-	tokEsc := html.EscapeString(sessionToken)
+	tokJSON, err := json.Marshal(sessionToken)
+	if err != nil {
+		tokJSON = []byte(`""`)
+	}
+	tokLit := string(tokJSON)
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -463,7 +478,7 @@ func renderOnboardingHTML(sessionToken string) string {
 </div>
 <script>
 (function(){
-  var TOK = "` + tokEsc + `";
+  var TOK = ` + tokLit + `;
   function api(method, path, body, cb){
     var xhr = new XMLHttpRequest();
     xhr.open(method, path, true);
@@ -521,7 +536,14 @@ func renderOnboardingHTML(sessionToken string) string {
       img.src = res.qrPngDataUri;
       img.alt = "Pairing QR";
       var info = document.createElement("div");
-      info.innerHTML = "<div class='pin'>PIN: " + res.pin + "</div><div class='status'>Expires: " + res.expiresAt + "</div>";
+      var pinEl = document.createElement("div");
+      pinEl.className = "pin";
+      pinEl.textContent = "PIN: " + res.pin;
+      var expEl = document.createElement("div");
+      expEl.className = "status";
+      expEl.textContent = "Expires: " + res.expiresAt;
+      info.appendChild(pinEl);
+      info.appendChild(expEl);
       host.appendChild(img);
       host.appendChild(info);
     });

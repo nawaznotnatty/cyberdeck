@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,11 @@ type historyEntry struct {
 	requiredScope domain.Scope
 }
 
+type ptySessionEntry struct {
+	deviceID string
+	cancel   context.CancelFunc
+}
+
 // Hub multiplexes events to WebSocket, SSE, and XHR polling clients with bounded history.
 type Hub struct {
 	mu           sync.RWMutex
@@ -49,6 +55,7 @@ type Hub struct {
 	history      []historyEntry
 	historyCap   int
 	clients      map[string]*ClientSession
+	ptySessions  map[string]*ptySessionEntry
 	notifyCh     chan struct{}
 	sessionCount atomic.Int64
 	onConnect    func(deviceID string)
@@ -61,10 +68,11 @@ func NewHub(historyCap int) *Hub {
 		historyCap = 256
 	}
 	return &Hub{
-		historyCap: historyCap,
-		history:    make([]historyEntry, 0, historyCap),
-		clients:    make(map[string]*ClientSession),
-		notifyCh:   make(chan struct{}),
+		historyCap:  historyCap,
+		history:     make([]historyEntry, 0, historyCap),
+		clients:     make(map[string]*ClientSession),
+		ptySessions: make(map[string]*ptySessionEntry),
+		notifyCh:    make(chan struct{}),
 	}
 }
 
@@ -77,6 +85,7 @@ func (h *Hub) SetLifecycleHooks(onConnect, onDisconnect func(deviceID string)) {
 }
 
 // Register adds a client session and returns it with a buffered outbound channel.
+// Returns nil if id collides with an already registered session.
 func (h *Hub) Register(id, deviceID, transport string, scopes []domain.Scope, cancel context.CancelFunc) *ClientSession {
 	sess := &ClientSession{
 		ID:        id,
@@ -87,6 +96,10 @@ func (h *Hub) Register(id, deviceID, transport string, scopes []domain.Scope, ca
 		cancel:    cancel,
 	}
 	h.mu.Lock()
+	if _, exists := h.clients[id]; exists {
+		h.mu.Unlock()
+		return nil
+	}
 	h.clients[id] = sess
 	h.sessionCount.Add(1)
 	cb := h.onConnect
@@ -95,6 +108,49 @@ func (h *Hub) Register(id, deviceID, transport string, scopes []domain.Scope, ca
 		cb(deviceID)
 	}
 	return sess
+}
+
+// RegisterPTY tracks an active PTY session so device revocation or terminal:pty removal cancels it immediately.
+func (h *Hub) RegisterPTY(id, deviceID string, cancel context.CancelFunc) bool {
+	if id == "" || deviceID == "" {
+		return false
+	}
+	h.mu.Lock()
+	if h.ptySessions == nil {
+		h.ptySessions = make(map[string]*ptySessionEntry)
+	}
+	if _, exists := h.ptySessions[id]; exists {
+		h.mu.Unlock()
+		return false
+	}
+	h.ptySessions[id] = &ptySessionEntry{deviceID: deviceID, cancel: cancel}
+	h.mu.Unlock()
+	return true
+}
+
+// UnregisterPTY removes a tracked PTY session.
+func (h *Hub) UnregisterPTY(id string) {
+	h.mu.Lock()
+	delete(h.ptySessions, id)
+	h.mu.Unlock()
+}
+
+// ConnectedDeviceIDs returns unique device IDs across active WS, SSE, and PTY sessions.
+func (h *Hub) ConnectedDeviceIDs() []string {
+	h.mu.RLock()
+	seen := make(map[string]struct{}, len(h.clients)+len(h.ptySessions))
+	for _, s := range h.clients {
+		seen[s.DeviceID] = struct{}{}
+	}
+	for _, p := range h.ptySessions {
+		seen[p.deviceID] = struct{}{}
+	}
+	h.mu.RUnlock()
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	return out
 }
 
 // Unregister removes a client session and closes its outbound channel.
@@ -113,7 +169,7 @@ func (h *Hub) Unregister(id string) {
 	}
 }
 
-// DisconnectDevice forcefully terminates all active sessions belonging to deviceID (e.g., on revoke).
+// DisconnectDevice forcefully terminates all active streaming and PTY sessions belonging to deviceID (e.g., on revoke).
 func (h *Hub) DisconnectDevice(deviceID string) {
 	h.mu.RLock()
 	var cancels []context.CancelFunc
@@ -122,21 +178,39 @@ func (h *Hub) DisconnectDevice(deviceID string) {
 			cancels = append(cancels, s.cancel)
 		}
 	}
+	for _, p := range h.ptySessions {
+		if p.deviceID == deviceID && p.cancel != nil {
+			cancels = append(cancels, p.cancel)
+		}
+	}
 	h.mu.RUnlock()
 	for _, c := range cancels {
 		c()
 	}
 }
 
-// UpdateDeviceScopes updates cached scopes for active sessions belonging to deviceID.
+// UpdateDeviceScopes updates cached scopes for active sessions belonging to deviceID
+// and terminates active PTY sessions immediately if terminal:pty is removed.
 func (h *Hub) UpdateDeviceScopes(deviceID string, scopes []domain.Scope) {
+	var ptyCancels []context.CancelFunc
+	hasPTY := slices.Contains(scopes, domain.ScopeTerminalPTY)
 	h.mu.Lock()
 	for _, s := range h.clients {
 		if s.DeviceID == deviceID {
 			s.Scopes = append([]domain.Scope(nil), scopes...)
 		}
 	}
+	if !hasPTY {
+		for _, p := range h.ptySessions {
+			if p.deviceID == deviceID && p.cancel != nil {
+				ptyCancels = append(ptyCancels, p.cancel)
+			}
+		}
+	}
 	h.mu.Unlock()
+	for _, c := range ptyCancels {
+		c()
+	}
 }
 
 // ActiveSessions returns snapshot metadata about connected sessions.
@@ -149,7 +223,7 @@ func (h *Hub) ActiveSessions() []map[string]any {
 			"id":        s.ID,
 			"deviceId":  s.DeviceID,
 			"transport": s.Transport,
-			"scopes":    s.Scopes,
+			"scopes":    append([]domain.Scope(nil), s.Scopes...),
 		})
 	}
 	return out
@@ -231,8 +305,12 @@ func (h *Hub) PollSince(ctx context.Context, since uint64, scopes []domain.Scope
 	}
 }
 
-// MarshalEnvelope serializes env to JSON.
+// MarshalEnvelope serializes env to JSON, falling back to an error envelope on marshal failure.
 func MarshalEnvelope(env Envelope) []byte {
-	b, _ := json.Marshal(env)
+	b, err := json.Marshal(env)
+	if err != nil {
+		slog.Default().Error("marshal envelope failed", "type", env.Type, "error", err)
+		return []byte(`{"type":"error","ts":0,"payload":{"error":"marshal failed"}}`)
+	}
 	return b
 }

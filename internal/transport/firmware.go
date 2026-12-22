@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -128,7 +129,7 @@ func (s *FirmwareStore) Load() error {
 	}
 
 	if rel.Filename != "" || rel.UpdateFirmware {
-		if err := s.verifyReleaseBinaryLocked(rel); err != nil {
+		if err := s.verifyReleaseBinary(rel); err != nil {
 			s.logger.Warn("discarding invalid firmware release on load", "filename", rel.Filename, "error", err)
 			s.discardBrokenLocked()
 			return nil
@@ -146,7 +147,7 @@ func (s *FirmwareStore) discardBrokenLocked() {
 	}
 }
 
-func (s *FirmwareStore) verifyReleaseBinaryLocked(rel FirmwareRelease) error {
+func (s *FirmwareStore) verifyReleaseBinary(rel FirmwareRelease) error {
 	if strings.TrimSpace(rel.Version) == "" {
 		return ErrFirmwareInvalidVersion
 	}
@@ -222,7 +223,20 @@ func (s *FirmwareStore) SaveUpload(
 		prevFilename = s.release.Filename
 	}
 
-	savedName, info, err := s.sandbox.WriteAtomic(cleanName, data, 0o600)
+	// Stage under a unique filename when colliding with prevFilename so an active download
+	// of prevFilename is never overwritten in place before manifest.json commits atomically.
+	targetName := cleanName
+	if prevFilename != "" && targetName == prevFilename {
+		ext := filepath.Ext(cleanName)
+		stem := strings.TrimSuffix(cleanName, ext)
+		var rnd [4]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return FirmwareRelease{}, fmt.Errorf("generate firmware filename suffix: %w", err)
+		}
+		targetName = fmt.Sprintf("%s-%s%s", stem, hex.EncodeToString(rnd[:]), ext)
+	}
+
+	savedName, info, err := s.sandbox.WriteAtomic(targetName, data, 0o600)
 	if err != nil {
 		return FirmwareRelease{}, fmt.Errorf("write firmware binary: %w", err)
 	}
@@ -283,7 +297,7 @@ func (s *FirmwareStore) SetState(updateFirmware, resetFirmware bool, version str
 	}
 
 	if updateFirmware {
-		if err := s.verifyReleaseBinaryLocked(next); err != nil {
+		if err := s.verifyReleaseBinary(next); err != nil {
 			return FirmwareRelease{}, err
 		}
 	}
@@ -350,20 +364,22 @@ func (s *FirmwareStore) Status() (bool, *FirmwareRelease) {
 	return true, &cp
 }
 
-// ResolveBinary validates name against the sandbox and active release, verifies on-disk integrity,
-// and optionally checks expectedSHA256 in constant time.
+// ResolveBinary validates name against the sandbox and active release, verifies on-disk integrity
+// without holding the read lock during hashing, and optionally checks expectedSHA256 in constant time.
 func (s *FirmwareStore) ResolveBinary(name, expectedSHA256 string) (string, FirmwareRelease, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	if s.release == nil || s.release.Filename == "" {
+		s.mu.RUnlock()
 		return "", FirmwareRelease{}, ErrFirmwareNotFound
 	}
+	rel := *s.release
+	s.mu.RUnlock()
+
 	clean, err := fsutil.SanitizeName(strings.TrimSpace(name), 180)
-	if err != nil || clean != s.release.Filename {
+	if err != nil || clean != rel.Filename {
 		return "", FirmwareRelease{}, ErrFirmwareNotFound
 	}
-	if err := s.verifyReleaseBinaryLocked(*s.release); err != nil {
+	if err := s.verifyReleaseBinary(rel); err != nil {
 		return "", FirmwareRelease{}, err
 	}
 	binPath, err := s.sandbox.ResolveRead(clean)
@@ -371,11 +387,11 @@ func (s *FirmwareStore) ResolveBinary(name, expectedSHA256 string) (string, Firm
 		return "", FirmwareRelease{}, ErrFirmwareNotFound
 	}
 	if exp := strings.ToLower(strings.TrimSpace(expectedSHA256)); exp != "" {
-		if len(exp) != len(s.release.SHA256) || subtle.ConstantTimeCompare([]byte(s.release.SHA256), []byte(exp)) != 1 {
-			return "", *s.release, ErrFirmwareChecksumMismatch
+		if len(exp) != len(rel.SHA256) || subtle.ConstantTimeCompare([]byte(rel.SHA256), []byte(exp)) != 1 {
+			return "", rel, ErrFirmwareChecksumMismatch
 		}
 	}
-	return binPath, *s.release, nil
+	return binPath, rel, nil
 }
 
 // DisplayMetadata computes TRMNL /api/v1/display OTA fields for the given client firmware version.

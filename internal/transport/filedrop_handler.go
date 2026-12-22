@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -43,10 +44,20 @@ func (h *FileDropHandler) ServeList(w http.ResponseWriter, _ *http.Request) {
 // ServeUpload handles POST /api/v1/files/upload with strict body size caps.
 func (h *FileDropHandler) ServeUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, h.maxBytes+(1<<20))
-	if err := r.ParseMultipartForm(8 << 20); err != nil {
-		WriteError(w, http.StatusRequestEntityTooLarge, "invalid or oversized multipart payload")
+	if err := r.ParseMultipartForm(2 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "multipart payload too large")
+			return
+		}
+		WriteError(w, http.StatusBadRequest, "invalid multipart payload")
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "missing file field")
@@ -54,7 +65,16 @@ func (h *FileDropHandler) ServeUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, h.maxBytes+1))
-	if err != nil || int64(len(data)) > h.maxBytes {
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "file too large")
+			return
+		}
+		WriteError(w, http.StatusBadRequest, "failed to read file")
+		return
+	}
+	if int64(len(data)) > h.maxBytes {
 		WriteError(w, http.StatusRequestEntityTooLarge, "file too large")
 		return
 	}

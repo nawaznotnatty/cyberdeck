@@ -493,15 +493,19 @@ func (e *Engine) FleetHostsWithCredentialStatus() []FleetHostView {
 	return out
 }
 
-// ReadGitStatus reads strictly read-only git status for an allowlisted git_status widget repoPath or ".".
+// ErrGitWidgetNotFound indicates widgetId was missing or did not match an allowlisted git_status widget.
+var ErrGitWidgetNotFound = errors.New("allowlisted git_status widget not found")
+
+// ReadGitStatus reads strictly read-only git status for an allowlisted git_status widget repoPath.
 func (e *Engine) ReadGitStatus(ctx context.Context, widgetID string) (feeds.GitStatus, error) {
-	repoDir := "."
 	widgetID = strings.TrimSpace(widgetID)
-	if widgetID != "" && e.store != nil {
-		deck := e.store.GetDeck()
-		if p, ok := resolveAllowlistedGitRepo(deck, widgetID); ok {
-			repoDir = p
-		}
+	if widgetID == "" || e.store == nil {
+		return feeds.GitStatus{}, ErrGitWidgetNotFound
+	}
+	deck := e.store.GetDeck()
+	repoDir, ok := resolveAllowlistedGitRepo(deck, widgetID)
+	if !ok {
+		return feeds.GitStatus{}, ErrGitWidgetNotFound
 	}
 	st := feeds.ReadGitStatus(ctx, repoDir)
 	e.mu.Lock()
@@ -535,7 +539,7 @@ func resolveAllowlistedGitRepo(deck domain.Deck, widgetID string) (string, bool)
 				return strings.TrimSpace(raw), true
 			}
 		}
-		return ".", true
+		return "", false
 	}
 	for _, w := range deck.StickyWidgets {
 		if p, ok := check(w); ok {

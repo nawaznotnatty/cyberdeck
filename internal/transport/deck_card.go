@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
@@ -69,8 +70,12 @@ func sanitizeCardText(raw string, maxLen int) string {
 	s = cardPrefixedTokenRe.ReplaceAllString(s, "")
 	s = cardTokenRe.ReplaceAllString(s, "")
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > maxLen {
-		s = strings.TrimSpace(s[:maxLen])
+	if maxLen > 0 && len(s) > maxLen {
+		cut := maxLen
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = strings.TrimSpace(s[:cut])
 	}
 	return s
 }

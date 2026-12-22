@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -126,12 +127,13 @@ type Client struct {
 	pongTimeout    time.Duration
 	requestTimeout time.Duration
 
-	mu      sync.Mutex
-	conn    *websocket.Conn
-	connCtx context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	writeMu sync.Mutex
+	connectMu sync.Mutex
+	mu        sync.Mutex
+	conn      *websocket.Conn
+	connCtx   context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	writeMu   sync.Mutex
 
 	pending map[string]chan reqResult
 	state   StateSnapshot
@@ -170,6 +172,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	c.connectMu.Lock()
+	defer c.connectMu.Unlock()
+
 	if err := domain.ValidateOBSURL(c.cfg.URL); err != nil {
 		c.setError(err.Error())
 		return err
@@ -247,7 +252,7 @@ func (c *Client) handshake(ctx context.Context, conn *websocket.Conn) error {
 	return nil
 }
 
-// ComputeOBSAuth computes the OBS WebSocket v5 SHA-256 challenge-response authentication string:
+// computeOBSAuth computes the OBS WebSocket v5 SHA-256 challenge-response authentication string:
 // base64(sha256(base64(sha256(password + salt)) + challenge)).
 func computeOBSAuth(password, salt, challenge string) string {
 	secretHash := sha256.Sum256([]byte(password + salt))
@@ -448,7 +453,12 @@ func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, lastAct
 		switch env.Op {
 		case opRequestResponse:
 			var resp requestResponsePayload
-			if json.Unmarshal(env.D, &resp) == nil && resp.RequestID != "" {
+			if err := json.Unmarshal(env.D, &resp); err != nil {
+				slog.Default().Warn("obs malformed requestResponse payload", "error", err)
+				c.setError("malformed requestResponse payload")
+				continue
+			}
+			if resp.RequestID != "" {
 				c.mu.Lock()
 				ch, ok := c.pending[resp.RequestID]
 				if ok {
@@ -461,9 +471,12 @@ func (c *Client) readLoop(conn *websocket.Conn, connCtx context.Context, lastAct
 			}
 		case opEvent:
 			var ev eventPayload
-			if json.Unmarshal(env.D, &ev) == nil {
-				c.handleEvent(ev)
+			if err := json.Unmarshal(env.D, &ev); err != nil {
+				slog.Default().Warn("obs malformed event payload", "error", err)
+				c.setError("malformed event payload")
+				continue
 			}
+			c.handleEvent(ev)
 		}
 	}
 }

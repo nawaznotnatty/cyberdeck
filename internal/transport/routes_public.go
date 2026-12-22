@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/mirror"
@@ -195,7 +197,30 @@ func (s *Server) registerPublicRoutes() {
 			return
 		}
 		dc, _ := DeviceFromRequest(r)
-		s.OnPTY(w, r, dc)
+		ptyID, err := security.RandomHex(8)
+		if err != nil {
+			s.logger.Error("generate pty session id failed", "error", err)
+			WriteError(w, http.StatusInternalServerError, "failed to create pty session")
+			return
+		}
+		ptyCtx, ptyCancel := context.WithCancel(r.Context())
+		defer ptyCancel()
+		if s.hub != nil {
+			if !s.hub.RegisterPTY(ptyID, dc.Device.ID, ptyCancel) {
+				WriteError(w, http.StatusInternalServerError, "pty session id collision")
+				return
+			}
+			defer s.hub.UnregisterPTY(ptyID)
+		}
+		devID := dc.Device.ID
+		ptyCtx = withPTYAuthCheck(ptyCtx, func() bool {
+			if s.store == nil {
+				return true
+			}
+			dev, ok := s.store.GetDevice(devID)
+			return ok && dev.HasScope(domain.ScopeTerminalPTY)
+		})
+		s.OnPTY(w, r.WithContext(ptyCtx), dc)
 	})))
 	m.Handle("GET /api/v1/files", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnFilesList == nil {
@@ -322,25 +347,43 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var errPreconditionFailed = errors.New("deck modified concurrently; reload and retry")
+
 func (s *Server) handleSaveDeck(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
 	var deck domain.Deck
-	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&deck); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&deck); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "deck payload exceeds 2 MiB limit")
+			return
+		}
 		WriteError(w, http.StatusBadRequest, "invalid deck JSON")
 		return
 	}
-	s.deckMu.Lock()
-	defer s.deckMu.Unlock()
-	if ifMatch := strings.TrimSpace(r.Header.Get("If-Match")); ifMatch != "" {
-		if cur := DeckETag(s.store.GetDeck()); cur != "" && !ETagMatches(ifMatch, cur) {
-			WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", "deck modified concurrently; reload and retry")
+	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
+	saved, err := s.store.UpdateDeckWithPrecheck(
+		func(cur domain.Deck) error {
+			if ifMatch != "" {
+				if etag := DeckETag(cur); etag != "" && !ETagMatches(ifMatch, etag) {
+					return errPreconditionFailed
+				}
+			}
+			return nil
+		},
+		func(cur *domain.Deck) error {
+			*cur = deck
+			return nil
+		},
+	)
+	if err != nil {
+		if errors.Is(err, errPreconditionFailed) {
+			WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", err.Error())
 			return
 		}
-	}
-	if err := s.store.SaveDeck(deck); err != nil {
 		WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	saved := s.store.GetDeck()
 	if s.OnDeckUpdated != nil {
 		s.OnDeckUpdated(saved)
 	}
@@ -377,7 +420,8 @@ func (s *Server) handleMirrorWebRTCOffer(w http.ResponseWriter, r *http.Request)
 		case errors.Is(err, mirror.ErrWebRTCMirrorUnavailable) || errors.Is(err, mirror.ErrWebRTCClosed):
 			WriteError(w, http.StatusServiceUnavailable, err.Error())
 		default:
-			WriteError(w, http.StatusInternalServerError, err.Error())
+			s.logger.Error("webrtc offer failed", "error", err)
+			WriteError(w, http.StatusInternalServerError, "failed to process WebRTC offer")
 		}
 		return
 	}
@@ -438,13 +482,19 @@ func (s *Server) handleTemplatesList(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleTemplatesApply(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var body struct {
 		TemplateID       string `json:"templateId"`
 		Mode             string `json:"mode"`
 		ConfirmOverwrite bool   `json:"confirmOverwrite"`
 		BackupFirst      bool   `json:"backupFirst"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			WriteError(w, http.StatusRequestEntityTooLarge, "template payload exceeds 64 KiB limit")
+			return
+		}
 		WriteError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
@@ -496,36 +546,43 @@ func (s *Server) handleTemplatesApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.deckMu.Lock()
-	defer s.deckMu.Unlock()
-
-	if ifMatch != "" {
-		if cur := DeckETag(s.store.GetDeck()); cur != "" && !ETagMatches(ifMatch, cur) {
-			WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", "deck modified concurrently; reload and retry")
-			return
-		}
-	}
-
+	errBackupFailed := errors.New("failed to create backup")
 	var backupPtr *store.BackupInfo
-	if mode == "replace" || body.BackupFirst {
-		bkp, err := s.store.CreateBackup()
-		if err != nil {
-			s.logger.Error("template backup failed", "error", err)
-			WriteError(w, http.StatusInternalServerError, "failed to create backup")
+	saved, err := s.store.UpdateDeckWithPrecheck(
+		func(cur domain.Deck) error {
+			if ifMatch != "" {
+				if etag := DeckETag(cur); etag != "" && !ETagMatches(ifMatch, etag) {
+					return errPreconditionFailed
+				}
+			}
+			if mode == "replace" || body.BackupFirst {
+				bkp, bErr := s.store.CreateBackup()
+				if bErr != nil {
+					s.logger.Error("template backup failed", "error", bErr)
+					return errBackupFailed
+				}
+				backupPtr = &bkp
+			}
+			return nil
+		},
+		func(cur *domain.Deck) error {
+			if mode == "replace" {
+				*cur = tpl.Deck
+			} else {
+				*cur = domain.MergeDeckWithTemplate(*cur, tpl.Deck)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		if errors.Is(err, errPreconditionFailed) {
+			WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", err.Error())
 			return
 		}
-		backupPtr = &bkp
-	}
-
-	saved, err := s.store.UpdateDeck(func(cur *domain.Deck) error {
-		if mode == "replace" {
-			*cur = tpl.Deck
-		} else {
-			*cur = domain.MergeDeckWithTemplate(*cur, tpl.Deck)
+		if errors.Is(err, errBackupFailed) {
+			WriteError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
-		return nil
-	})
-	if err != nil {
 		WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -596,6 +653,12 @@ func (s *Server) handleAudioProfilePut(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(prof.Name) == "" {
 		WriteError(w, http.StatusBadRequest, "audio profile name is required")
 		return
+	}
+	for i, app := range prof.Apps {
+		if strings.TrimSpace(app.Name) == "" && strings.TrimSpace(app.AppID) == "" {
+			WriteError(w, http.StatusBadRequest, fmt.Sprintf("audio profile app[%d] requires name or appId", i))
+			return
+		}
 	}
 	prof.UpdatedAt = time.Now().UTC()
 	var saved domain.AudioRoutingProfile
@@ -882,11 +945,10 @@ func (s *Server) handleStreamDeckImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	iconsBase := s.iconsBaseDir()
 	stateDir := s.store.Dir()
-	if s.OnIconsDir != nil {
-		if custom := strings.TrimSpace(s.OnIconsDir()); custom != "" {
-			stateDir = filepath.Dir(custom)
-		}
+	if filepath.Base(iconsBase) == "icons" {
+		stateDir = filepath.Dir(iconsBase)
 	}
 	pack, report, err := streamdeck.ParseMarketplaceArchive(archiveBytes, streamdeck.ImportOptions{
 		Mode:             streamdeck.ImportMode(mode),
@@ -902,40 +964,54 @@ func (s *Server) handleStreamDeckImport(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	s.deckMu.Lock()
-	defer s.deckMu.Unlock()
-
-	if ifMatch != "" {
-		if cur := DeckETag(s.store.GetDeck()); cur != "" && !ETagMatches(ifMatch, cur) {
-			WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", "deck modified concurrently; reload and retry")
-			return
-		}
-	}
-
-	if mode == "replace" {
-		if _, err := s.store.CreateBackup(); err != nil {
-			s.logger.Error("streamdeck replace backup failed", "error", err)
-			WriteError(w, http.StatusInternalServerError, "failed to create backup")
-			return
-		}
-	}
-
-	saved, err := s.store.UpdateDeck(func(cur *domain.Deck) error {
-		applied, applyErr := pack.Apply(*cur, streamdeck.ImportMode(mode))
-		if applyErr != nil {
-			return applyErr
-		}
-		*cur = applied
-		return nil
-	})
+	errBackupFailed := errors.New("failed to create backup")
+	errWriteIcons := errors.New("failed to write pack icons")
+	var rollbackIcons func()
+	saved, err := s.store.UpdateDeckWithPrecheck(
+		func(cur domain.Deck) error {
+			if ifMatch != "" {
+				if etag := DeckETag(cur); etag != "" && !ETagMatches(ifMatch, etag) {
+					return errPreconditionFailed
+				}
+			}
+			if mode == "replace" {
+				if _, bErr := s.store.CreateBackup(); bErr != nil {
+					s.logger.Error("streamdeck replace backup failed", "error", bErr)
+					return errBackupFailed
+				}
+			}
+			return nil
+		},
+		func(cur *domain.Deck) error {
+			applied, applyErr := pack.Apply(*cur, streamdeck.ImportMode(mode))
+			if applyErr != nil {
+				return applyErr
+			}
+			if err := applied.Validate(); err != nil {
+				return err
+			}
+			rb, wErr := writePackIconsToBaseDir(pack, iconsBase, report.PackSlug)
+			if wErr != nil {
+				s.logger.Error("streamdeck write icons failed", "error", wErr)
+				return errWriteIcons
+			}
+			rollbackIcons = rb
+			*cur = applied
+			return nil
+		},
+	)
 	if err != nil {
-		WriteError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	if err := pack.WriteIcons(stateDir); err != nil {
-		s.logger.Error("streamdeck write icons failed", "error", err)
-		WriteError(w, http.StatusInternalServerError, "failed to write pack icons")
+		if rollbackIcons != nil {
+			rollbackIcons()
+		}
+		switch {
+		case errors.Is(err, errPreconditionFailed):
+			WriteErrorCode(w, http.StatusPreconditionFailed, "PRECONDITION_FAILED", err.Error())
+		case errors.Is(err, errBackupFailed), errors.Is(err, errWriteIcons):
+			WriteError(w, http.StatusInternalServerError, err.Error())
+		default:
+			WriteError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 
@@ -992,9 +1068,72 @@ func (s *Server) handleIconGet(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, cleanName, fi.ModTime(), f)
+}
+
+func writePackIconsToBaseDir(pack *streamdeck.ParsedMarketplacePack, iconsBase, packSlug string) (func(), error) {
+	if pack == nil || strings.TrimSpace(iconsBase) == "" || strings.TrimSpace(packSlug) == "" {
+		return nil, nil
+	}
+	if err := os.MkdirAll(iconsBase, 0o700); err != nil {
+		return nil, err
+	}
+	targetPackDir := filepath.Join(iconsBase, packSlug)
+	_, statErr := os.Stat(targetPackDir)
+	existedBefore := statErr == nil
+
+	tmpStage, err := os.MkdirTemp(iconsBase, ".sd-stage-*")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmpStage) }()
+
+	if err := pack.WriteIcons(tmpStage); err != nil {
+		return nil, err
+	}
+	stagedPackDir := filepath.Join(tmpStage, "icons", packSlug)
+	entries, err := os.ReadDir(stagedPackDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if err := os.MkdirAll(targetPackDir, 0o700); err != nil {
+		return nil, err
+	}
+	var writtenFiles []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		dst := filepath.Join(targetPackDir, entry.Name())
+		src := filepath.Join(stagedPackDir, entry.Name())
+		if _, err := os.Stat(dst); errors.Is(err, os.ErrNotExist) {
+			writtenFiles = append(writtenFiles, dst)
+		}
+		if err := os.Rename(src, dst); err != nil {
+			if !existedBefore {
+				_ = os.RemoveAll(targetPackDir)
+			} else {
+				for _, wf := range writtenFiles {
+					_ = os.Remove(wf)
+				}
+			}
+			return nil, err
+		}
+	}
+	return func() {
+		if !existedBefore {
+			_ = os.RemoveAll(targetPackDir)
+			return
+		}
+		for _, wf := range writtenFiles {
+			_ = os.Remove(wf)
+		}
+	}, nil
 }
 
 func parseBoolFlag(raw string) bool {

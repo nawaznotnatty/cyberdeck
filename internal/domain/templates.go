@@ -178,9 +178,65 @@ func MergeDeckWithTemplate(base Deck, tpl Deck) Deck {
 
 	out.Pages = append(out.Pages, src.Pages...)
 	out.Macros = append(out.Macros, src.Macros...)
-	out.ServiceProbes = append(out.ServiceProbes, src.ServiceProbes...)
-	out.Expressions = append(out.Expressions, src.Expressions...)
-	out.Collections = append(out.Collections, src.Collections...)
+
+	seenProbeIDs := make(map[string]bool, len(out.ServiceProbes))
+	seenProbeTargets := make(map[string]bool, len(out.ServiceProbes))
+	for _, sp := range out.ServiceProbes {
+		if id := strings.ToLower(strings.TrimSpace(sp.ID)); id != "" {
+			seenProbeIDs[id] = true
+		}
+		if tgt := strings.ToLower(strings.TrimSpace(sp.Target)); tgt != "" {
+			seenProbeTargets[tgt] = true
+		}
+	}
+	for _, sp := range src.ServiceProbes {
+		id := strings.ToLower(strings.TrimSpace(sp.ID))
+		tgt := strings.ToLower(strings.TrimSpace(sp.Target))
+		if (id != "" && seenProbeIDs[id]) || (tgt != "" && seenProbeTargets[tgt]) {
+			continue
+		}
+		if id != "" {
+			seenProbeIDs[id] = true
+		}
+		if tgt != "" {
+			seenProbeTargets[tgt] = true
+		}
+		out.ServiceProbes = append(out.ServiceProbes, sp)
+	}
+
+	seenExprs := make(map[string]bool, len(out.Expressions))
+	for _, ev := range out.Expressions {
+		if name := strings.ToLower(strings.TrimSpace(ev.Name)); name != "" {
+			seenExprs[name] = true
+		}
+	}
+	for _, ev := range src.Expressions {
+		name := strings.ToLower(strings.TrimSpace(ev.Name))
+		if name != "" && seenExprs[name] {
+			continue
+		}
+		if name != "" {
+			seenExprs[name] = true
+		}
+		out.Expressions = append(out.Expressions, ev)
+	}
+
+	seenCols := make(map[string]bool, len(out.Collections))
+	for _, col := range out.Collections {
+		if id := strings.ToLower(strings.TrimSpace(col.ID)); id != "" {
+			seenCols[id] = true
+		}
+	}
+	for _, col := range src.Collections {
+		id := strings.ToLower(strings.TrimSpace(col.ID))
+		if id != "" && seenCols[id] {
+			continue
+		}
+		if id != "" {
+			seenCols[id] = true
+		}
+		out.Collections = append(out.Collections, col)
+	}
 
 	for _, ap := range src.AudioProfiles {
 		normID := strings.ToLower(strings.TrimSpace(ap.ID))

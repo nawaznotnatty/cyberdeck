@@ -319,14 +319,19 @@ func (e *Engine) RequestApprovalWithTool(ctx context.Context, title, detail, sou
 		e.RecomputeTally()
 		return res, nil
 	case <-ctx.Done():
+		transitioned := false
 		e.mu.Lock()
 		if w.prompt.Status == "pending" {
 			w.prompt.Status = "denied"
 			w.prompt.Reason = "context cancelled"
 			close(w.done)
+			transitioned = true
 		}
 		res := w.prompt
 		e.mu.Unlock()
+		if transitioned && e.hub != nil {
+			e.hub.Publish(transport.Envelope{Type: "approval.resolved", Payload: res}, domain.ScopeHUDView)
+		}
 		e.RecomputeTally()
 		return res, ctx.Err()
 	}

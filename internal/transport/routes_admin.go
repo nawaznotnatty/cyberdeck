@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -43,7 +44,10 @@ func (s *Server) registerAdminRoutes() {
 		var body struct {
 			TTLSeconds int `json:"ttlSeconds"`
 		}
-		_ = json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			WriteError(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
 		ttl := time.Duration(body.TTLSeconds) * time.Second
 		if ttl <= 0 {
 			ttl = 2 * time.Minute
@@ -111,9 +115,16 @@ func (s *Server) registerAdminRoutes() {
 			WriteError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		req, ok := s.pairing.GetPending(body.RequestID)
-		if !ok {
-			WriteError(w, http.StatusNotFound, "pairing request not found")
+		s.pairMu.Lock()
+		defer s.pairMu.Unlock()
+
+		req, err := s.pairing.ClaimPending(body.RequestID)
+		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "not found") || strings.Contains(strings.ToLower(err.Error()), "expired") {
+				WriteError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			WriteError(w, http.StatusConflict, err.Error())
 			return
 		}
 		isOwner := s.store.DeviceCount() == 0
@@ -130,10 +141,15 @@ func (s *Server) registerAdminRoutes() {
 		}
 		res, err := s.issueDevice(req.DeviceName, req.DeviceType, isOwner, effectiveScopes, req.ClientPubKey, req.Fingerprint)
 		if err != nil {
+			s.pairing.UnclaimPending(body.RequestID)
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		if _, err := s.pairing.Resolve(body.RequestID, true, res); err != nil {
+			s.pairing.UnclaimPending(body.RequestID)
+			if revErr := s.store.RevokeDevice(res.DeviceID); revErr != nil {
+				s.logger.Error("failed to roll back orphaned paired device", "device_id", res.DeviceID, "error", revErr)
+			}
 			WriteError(w, http.StatusConflict, err.Error())
 			return
 		}
@@ -223,6 +239,7 @@ func (s *Server) registerAdminRoutes() {
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.reconcileAfterStateReplace(r.Context())
 		WriteJSON(w, http.StatusOK, map[string]any{"restored": body.Name})
 	})
 
@@ -240,8 +257,14 @@ func (s *Server) registerAdminRoutes() {
 	})
 
 	m.HandleFunc("POST /admin/v1/import", func(w http.ResponseWriter, r *http.Request) {
-		data, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		data, err := io.ReadAll(r.Body)
 		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				WriteError(w, http.StatusRequestEntityTooLarge, "import payload exceeds 4 MiB limit")
+				return
+			}
 			WriteError(w, http.StatusBadRequest, "read failed")
 			return
 		}
@@ -249,6 +272,7 @@ func (s *Server) registerAdminRoutes() {
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.reconcileAfterStateReplace(r.Context())
 		WriteJSON(w, http.StatusOK, map[string]any{"status": "imported"})
 	})
 
@@ -332,7 +356,11 @@ func (s *Server) registerAdminRoutes() {
 	})
 
 	m.HandleFunc("DELETE /admin/v1/display-token", func(w http.ResponseWriter, r *http.Request) {
-		_ = os.Remove(filepath.Join(s.store.Dir(), "display.hash"))
+		if err := os.Remove(filepath.Join(s.store.Dir(), "display.hash")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.logger.Error("remove display token hash failed", "error", err)
+			WriteError(w, http.StatusInternalServerError, "failed to revoke display token")
+			return
+		}
 		s.mu.Lock()
 		s.displayTokenHash = ""
 		s.mu.Unlock()
@@ -544,6 +572,38 @@ func (s *Server) handleAdminFirmwareUpload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	WriteJSON(w, http.StatusOK, rel)
+}
+
+func (s *Server) reconcileAfterStateReplace(ctx context.Context) {
+	if s.arm != nil {
+		s.arm.DisarmAll()
+	}
+	if s.hub != nil && s.store != nil {
+		for _, devID := range s.hub.ConnectedDeviceIDs() {
+			dev, ok := s.store.GetDevice(devID)
+			if !ok || dev.Revoked {
+				s.hub.DisconnectDevice(devID)
+			} else {
+				s.hub.UpdateDeviceScopes(devID, dev.Scopes)
+			}
+		}
+	}
+	if s.store != nil {
+		deck := s.store.GetDeck()
+		if s.OnDeckUpdated != nil {
+			s.OnDeckUpdated(deck)
+		} else if s.hub != nil {
+			s.hub.Publish(Envelope{Type: "deck.updated", Payload: deck}, domain.ScopeHUDView)
+		}
+	}
+	if s.OnSyncIntegrations != nil {
+		s.OnSyncIntegrations(ctx)
+	}
+	if s.OnRefreshCalendar != nil {
+		if err := s.OnRefreshCalendar(ctx); err != nil {
+			s.logger.Warn("refresh calendar after state replace failed", "error", err)
+		}
+	}
 }
 
 func firstNonEmpty(vals ...string) string {

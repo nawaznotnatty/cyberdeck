@@ -149,11 +149,15 @@ func (e *Engine) SyncIntegrations(ctx context.Context) {
 }
 
 func (e *Engine) syncOBS(ctx context.Context, cfg *domain.OBSConfig, esc interface{ GetSecret(string) (string, bool) }) {
+	e.obsSyncMu.Lock()
+	defer e.obsSyncMu.Unlock()
+
 	if cfg == nil || !cfg.Enabled || strings.TrimSpace(cfg.URL) == "" {
 		e.mu.Lock()
 		old := e.obsClient
 		e.obsClient = nil
 		e.obsConnKey = ""
+		e.obsGen++
 		e.obsState = OBSStateSnapshot{MutedInputs: make(map[string]bool)}
 		snap := cloneOBSSnapshot(e.obsState)
 		e.mu.Unlock()
@@ -185,12 +189,22 @@ func (e *Engine) syncOBS(ctx context.Context, cfg *domain.OBSConfig, esc interfa
 		return
 	}
 
-	client := obs.NewClient(obs.ClientConfig{
+	e.mu.Lock()
+	e.obsGen++
+	gen := e.obsGen
+	e.mu.Unlock()
+
+	var client *obs.Client
+	client = obs.NewClient(obs.ClientConfig{
 		URL:      strings.TrimSpace(cfg.URL),
 		Password: pw,
 		OnEvent: func(_ obs.Event, s obs.StateSnapshot) {
 			snap := obsSnapshotFromClient(s)
 			e.mu.Lock()
+			if e.obsGen != gen || e.obsClient != client {
+				e.mu.Unlock()
+				return
+			}
 			e.obsState = cloneOBSSnapshot(snap)
 			e.mu.Unlock()
 			if e.hub != nil {
@@ -210,6 +224,13 @@ func (e *Engine) syncOBS(ctx context.Context, cfg *domain.OBSConfig, esc interfa
 
 	e.mu.Lock()
 	old := e.obsClient
+	if e.obsGen != gen {
+		e.mu.Unlock()
+		if client != nil {
+			_ = client.Close()
+		}
+		return
+	}
 	e.obsClient = client
 	e.obsConnKey = key
 	e.obsState = cloneOBSSnapshot(snap)
@@ -225,11 +246,15 @@ func (e *Engine) syncOBS(ctx context.Context, cfg *domain.OBSConfig, esc interfa
 }
 
 func (e *Engine) syncMQTT(ctx context.Context, cfg *domain.MQTTConfig, esc interface{ GetSecret(string) (string, bool) }) {
+	e.mqttSyncMu.Lock()
+	defer e.mqttSyncMu.Unlock()
+
 	if cfg == nil || !cfg.Enabled || strings.TrimSpace(cfg.Broker) == "" {
 		e.mu.Lock()
 		old := e.mqttClient
 		e.mqttClient = nil
 		e.mqttConnKey = ""
+		e.mqttGen++
 		e.mqttState = MQTTStateSnapshot{}
 		snap := e.mqttState
 		e.mu.Unlock()
@@ -263,6 +288,11 @@ func (e *Engine) syncMQTT(ctx context.Context, cfg *domain.MQTTConfig, esc inter
 		return
 	}
 
+	e.mu.Lock()
+	e.mqttGen++
+	gen := e.mqttGen
+	e.mu.Unlock()
+
 	client := mqtt.NewClient(mqtt.ClientConfig{
 		Broker:   strings.TrimSpace(cfg.Broker),
 		ClientID: strings.TrimSpace(cfg.ClientID),
@@ -280,6 +310,13 @@ func (e *Engine) syncMQTT(ctx context.Context, cfg *domain.MQTTConfig, esc inter
 
 	e.mu.Lock()
 	old := e.mqttClient
+	if e.mqttGen != gen {
+		e.mu.Unlock()
+		if client != nil {
+			_ = client.Close()
+		}
+		return
+	}
 	e.mqttClient = client
 	e.mqttConnKey = key
 	e.mqttState = snap
@@ -295,21 +332,31 @@ func (e *Engine) syncMQTT(ctx context.Context, cfg *domain.MQTTConfig, esc inter
 
 // CloseIntegrations cleanly closes active OBS and MQTT clients.
 func (e *Engine) CloseIntegrations() {
+	e.obsSyncMu.Lock()
 	e.mu.Lock()
 	obsCli := e.obsClient
-	mqttCli := e.mqttClient
 	e.obsClient = nil
-	e.mqttClient = nil
+	e.obsConnKey = ""
+	e.obsGen++
 	e.obsState.Connected = false
-	e.mqttState.Connected = false
 	e.mu.Unlock()
-
 	if obsCli != nil {
 		_ = obsCli.Close()
 	}
+	e.obsSyncMu.Unlock()
+
+	e.mqttSyncMu.Lock()
+	e.mu.Lock()
+	mqttCli := e.mqttClient
+	e.mqttClient = nil
+	e.mqttConnKey = ""
+	e.mqttGen++
+	e.mqttState.Connected = false
+	e.mu.Unlock()
 	if mqttCli != nil {
 		_ = mqttCli.Close()
 	}
+	e.mqttSyncMu.Unlock()
 }
 
 // ExecOBSCommand dispatches an OBS WebSocket v5 command and returns the updated OBSStateSnapshot.
@@ -415,9 +462,10 @@ func (e *Engine) ExecMQTTScene(ctx context.Context, sceneID string) (MQTTStateSn
 	}
 
 	topic := scene.Topic
-	if prefix := strings.TrimSpace(deck.Integrations.MQTT.TopicPrefix); prefix != "" && !strings.HasPrefix(topic, prefix) && !strings.HasPrefix(topic, "/") {
-		// Preserve exact topic if already absolute/complete, otherwise allow direct topic as configured.
-		_ = prefix
+	if prefix := strings.TrimRight(strings.TrimSpace(deck.Integrations.MQTT.TopicPrefix), "/"); prefix != "" {
+		if !strings.HasPrefix(topic, "/") && topic != prefix && !strings.HasPrefix(topic, prefix+"/") {
+			topic = prefix + "/" + strings.TrimLeft(topic, "/")
+		}
 	}
 
 	if err := client.Publish(ctx, topic, []byte(scene.Payload), scene.QoS, false); err != nil {

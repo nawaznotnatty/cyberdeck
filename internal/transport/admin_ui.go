@@ -591,7 +591,7 @@ const adminConsoleHTML = `<!doctype html>
       box.textContent = "";
       var probes = (activeDeck && activeDeck.serviceProbes) ? activeDeck.serviceProbes : [];
       if (!probes.length) {
-        box.textContent = "No custom probes configured (default tcp://127.0.0.1:53 active).";
+        box.textContent = "No probes configured.";
         return;
       }
       probes.forEach(function (p, idx) {

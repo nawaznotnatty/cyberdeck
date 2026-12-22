@@ -143,7 +143,6 @@ type Server struct {
 	adminListenAddr  string
 	publicListenAddr string
 	mu               sync.RWMutex
-	deckMu           sync.Mutex
 	pairMu           sync.Mutex
 	idem             *idempotencyStore
 	onboarding       *OnboardingManager
@@ -503,12 +502,14 @@ func (s *Server) Start(ctx context.Context) error {
 
 	s.adminSrv = &http.Server{
 		Handler:           securityHeaders(adminCSP, s.onboarding.Middleware(s.secret.Middleware)(s.adminMux)),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
 	s.publicSrv = &http.Server{
 		Handler:           securityHeaders(publicCSP, s.publicMux),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,

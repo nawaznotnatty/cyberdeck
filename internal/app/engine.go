@@ -63,11 +63,17 @@ type Engine struct {
 	obsState        OBSStateSnapshot
 	obsClient       *obs.Client
 	obsConnKey      string
+	obsGen          uint64
+	obsSyncMu       sync.Mutex
 	mqttState       MQTTStateSnapshot
 	mqttClient      *mqtt.Client
 	mqttConnKey     string
+	mqttGen         uint64
+	mqttSyncMu      sync.Mutex
 	nextMeeting     *domain.CalendarEvent
 	gitStatus       *feeds.GitStatus
+	lastMetricErrAt time.Time
+	lastEndedMeet   string
 
 	bgMu     sync.Mutex
 	bgCancel context.CancelFunc
@@ -202,7 +208,9 @@ func (e *Engine) SetHostState(ctx context.Context, state string) {
 	e.hostState = state
 	e.mu.Unlock()
 	if prev != state {
-		e.hub.Publish(transport.Envelope{Type: "host.state", Payload: map[string]string{"state": state}}, domain.ScopeHUDView)
+		if e.hub != nil {
+			e.hub.Publish(transport.Envelope{Type: "host.state", Payload: map[string]string{"state": state}}, domain.ScopeHUDView)
+		}
 		if state == "locked" {
 			e.FireEvent(ctx, "on_host_lock", map[string]any{"state": state})
 		} else if state == "active" && prev == "locked" {
@@ -221,10 +229,23 @@ func (e *Engine) UpdateTelemetry(ctx context.Context, snap domain.TelemetrySnaps
 	e.mu.Unlock()
 
 	if e.metrics != nil {
-		_ = e.metrics.Record(ctx, snap)
+		if err := e.metrics.Record(ctx, snap); err != nil {
+			now := time.Now()
+			e.mu.Lock()
+			shouldLog := now.Sub(e.lastMetricErrAt) >= time.Minute
+			if shouldLog {
+				e.lastMetricErrAt = now
+			}
+			e.mu.Unlock()
+			if shouldLog && e.logger != nil {
+				e.logger.Warn("telemetry metric record failed", "error", err)
+			}
+		}
 	}
 	e.RecomputeCachedState()
-	e.hub.Publish(transport.Envelope{Type: "telemetry.snapshot", Payload: snap}, domain.ScopeTelemetryRead)
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{Type: "telemetry.snapshot", Payload: snap}, domain.ScopeTelemetryRead)
+	}
 	e.FireEvent(ctx, "on_metric_threshold", map[string]any{"cpu": snap.CPUPercent, "mem": snap.MemPercent, "gpu": snap.GPUPercent})
 }
 
@@ -244,22 +265,36 @@ func (e *Engine) SetActiveWindow(ctx context.Context, info providers.WindowInfo)
 	if prev.AppID == info.AppID && prev.Title == info.Title {
 		return
 	}
-	e.hub.Publish(transport.Envelope{Type: "window.active", Payload: info}, domain.ScopeHUDView)
+	if e.hub != nil {
+		e.hub.Publish(transport.Envelope{Type: "window.active", Payload: info}, domain.ScopeHUDView)
+	}
 	if e.store != nil {
 		windowInfo := strings.ToLower(info.AppID + " " + info.Class + " " + info.Title)
-		errNoChange := errors.New("no deck change")
-		_, _ = e.store.UpdateDeck(func(d *domain.Deck) error {
-			for _, p := range d.Pages {
-				if p.ActiveAppRule != "" && strings.Contains(windowInfo, strings.ToLower(p.ActiveAppRule)) {
-					if d.ActivePageID != p.ID {
-						d.ActivePageID = p.ID
-						return nil
-					}
-					break
+		deck := e.store.GetDeck()
+		targetPageID := ""
+		for _, p := range deck.Pages {
+			if p.ActiveAppRule != "" && strings.Contains(windowInfo, strings.ToLower(p.ActiveAppRule)) {
+				if deck.ActivePageID != p.ID {
+					targetPageID = p.ID
 				}
+				break
 			}
-			return errNoChange
-		})
+		}
+		if targetPageID != "" {
+			errNoChange := errors.New("no deck change")
+			_, _ = e.store.UpdateDeck(func(d *domain.Deck) error {
+				for _, p := range d.Pages {
+					if p.ActiveAppRule != "" && strings.Contains(windowInfo, strings.ToLower(p.ActiveAppRule)) {
+						if d.ActivePageID != p.ID {
+							d.ActivePageID = p.ID
+							return nil
+						}
+						break
+					}
+				}
+				return errNoChange
+			})
+		}
 	}
 	e.FireEvent(ctx, "on_active_window", map[string]any{"appId": info.AppID, "title": info.Title, "class": info.Class})
 }
@@ -273,6 +308,9 @@ func (e *Engine) ActiveWindow() providers.WindowInfo {
 
 // RecomputeCachedState evaluates global expressions and widget feedbacks strictly from cached state.
 func (e *Engine) RecomputeCachedState() {
+	if e.store == nil {
+		return
+	}
 	deck := e.store.GetDeck()
 	e.mu.Lock()
 	deckChanged := deck.Version != e.lastDeckVersion || !deck.UpdatedAt.Equal(e.lastDeckUpdated)
@@ -458,15 +496,30 @@ func (e *Engine) ListAudioProfiles(deviceID string) ([]domain.AudioRoutingProfil
 	return profiles, active
 }
 
-// StateSyncPayload builds the authoritative state.sync payload for a client device.
+// StateSyncPayload builds the authoritative state.sync payload for a client device (including telemetry fields).
 func (e *Engine) StateSyncPayload(deviceID string) map[string]any {
+	return e.stateSyncPayload(deviceID, true)
+}
+
+// StateSyncPayloadForScopes builds the state.sync payload filtered by device scopes.
+func (e *Engine) StateSyncPayloadForScopes(deviceID string, scopes []domain.Scope) map[string]any {
+	includeTelemetry := false
+	for _, s := range scopes {
+		if s == domain.ScopeTelemetryRead {
+			includeTelemetry = true
+			break
+		}
+	}
+	return e.stateSyncPayload(deviceID, includeTelemetry)
+}
+
+func (e *Engine) stateSyncPayload(deviceID string, includeTelemetry bool) map[string]any {
 	profiles, activeProfile := e.ListAudioProfiles(deviceID)
 	notes := []domain.NoteEntry{}
 	if e.store != nil {
 		notes = e.store.ListNotes()
 	}
-	budget, _ := e.DailyAgentBudget(context.Background())
-	return map[string]any{
+	payload := map[string]any{
 		"agentTiles":         e.AgentTiles(),
 		"approvals":          e.ListApprovals(),
 		"hostState":          e.HostState(),
@@ -480,12 +533,16 @@ func (e *Engine) StateSyncPayload(deviceID string) map[string]any {
 		"beacons":            e.Beacons(),
 		"tally":              e.Tally(),
 		"focus":              e.Focus(),
-		"audioPeak":          e.AudioPeak(),
-		"agentBudget":        budget,
 		"obs":                e.OBSState(),
 		"mqtt":               e.MQTTState(),
 		"fleetHosts":         e.FleetHostsWithCredentialStatus(),
 	}
+	if includeTelemetry {
+		budget, _ := e.DailyAgentBudget(context.Background())
+		payload["audioPeak"] = e.AudioPeak()
+		payload["agentBudget"] = budget
+	}
+	return payload
 }
 
 func cloneAudioProfile(ap domain.AudioRoutingProfile) domain.AudioRoutingProfile {
