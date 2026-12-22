@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -99,20 +100,21 @@ func main() {
 
 func runDaemonMain() int {
 	var (
-		safeMode        = flag.Bool("safe", false, "Bypass all plugins and run core host only")
-		headless        = flag.Bool("headless", false, "Disable system tray GUI and log to stdout")
-		doctor          = flag.Bool("doctor", false, "Run host capability and security diagnostics")
-		listPlugins     = flag.Bool("list-plugins", false, "List installed plugins and exit")
-		showVersion     = flag.Bool("version", false, "Print version and exit")
-		configDir       = flag.String("config", defaultStateDir(), "State and configuration directory")
-		adminAddr       = flag.String("bind-admin", "127.0.0.1:9444", "Loopback admin bind address")
-		publicAddr      = flag.String("bind-public", "0.0.0.0:9443", "Public LAN/Tailscale/ADB listener address")
-		allowLegacyHTTP = flag.Bool("allow-legacy-http", false, "Opt-in HTTP fallback for legacy Android 4.4 / iOS 9 WebViews (still requires HMAC token)")
-		allowRoot       = flag.Bool("allow-root", false, "Explicitly permit running as UID 0 on Unix")
-		sensorBridgeURL = flag.String("sensor-bridge-url", "", "Optional read-only HTTP JSON bridge for user-installed PawnIO LibreHardwareMonitor/HWiNFO")
-		emitMCPConfig   = flag.Bool("emit-mcp-config", false, "Print a zero-secret MCP client configuration snippet and exit")
-		demoMode        = flag.Bool("demo", false, "Run host daemon with synthetic demo telemetry, agents, and starter widgets")
-		openOnboarding  = flag.Bool("open-onboarding", false, "Generate and open single-use loopback onboarding wizard URL on startup")
+		safeMode             = flag.Bool("safe", false, "Bypass all plugins and run core host only")
+		headless             = flag.Bool("headless", false, "Disable system tray GUI and log to stdout")
+		doctor               = flag.Bool("doctor", false, "Run host capability and security diagnostics")
+		listPlugins          = flag.Bool("list-plugins", false, "List installed plugins and exit")
+		showVersion          = flag.Bool("version", false, "Print version and exit")
+		configDir            = flag.String("config", defaultStateDir(), "State and configuration directory")
+		adminAddr            = flag.String("bind-admin", "127.0.0.1:9444", "Loopback admin bind address")
+		publicAddr           = flag.String("bind-public", "0.0.0.0:9443", "Public LAN/Tailscale/ADB listener address")
+		allowLegacyHTTP      = flag.Bool("allow-legacy-http", false, "Opt-in HTTP fallback for legacy Android 4.4 / iOS 9 WebViews (still requires HMAC token)")
+		allowRoot            = flag.Bool("allow-root", false, "Explicitly permit running as UID 0 on Unix")
+		allowUnsignedPlugins = flag.Bool("allow-unsigned-plugins", false, "Allow unsigned /plugin/v1 plugins to execute macros:exec (local dev only)")
+		sensorBridgeURL      = flag.String("sensor-bridge-url", "", "Optional read-only HTTP JSON bridge for user-installed PawnIO LibreHardwareMonitor/HWiNFO")
+		emitMCPConfig        = flag.Bool("emit-mcp-config", false, "Print a zero-secret MCP client configuration snippet and exit")
+		demoMode             = flag.Bool("demo", false, "Run host daemon with synthetic demo telemetry, agents, and starter widgets")
+		openOnboarding       = flag.Bool("open-onboarding", false, "Generate and open single-use loopback onboarding wizard URL on startup")
 	)
 	flag.Parse()
 
@@ -171,8 +173,19 @@ func runDaemonMain() int {
 			fmt.Println("safe mode enabled: plugin loading bypassed (0 plugins loaded)")
 			return 0
 		}
-		ph := plugins.NewHost(false)
-		fmt.Printf("installed plugins: %d\n", len(ph.List()))
+		list, safe, err := fetchAdminPlugins(context.Background(), effectiveConfigDir, *adminAddr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "cyberdeck daemon offline or unreachable at %s: %v\n", *adminAddr, err)
+			return 1
+		}
+		if safe {
+			fmt.Println("safe mode enabled on running daemon: plugin loading bypassed (0 plugins loaded)")
+			return 0
+		}
+		fmt.Printf("installed plugins: %d\n", len(list))
+		for _, p := range list {
+			fmt.Printf("  - %s v%s (enabled=%v, verification=%s)\n", p.ID, p.Version, p.Enabled, p.VerificationStatus)
+		}
 		return 0
 	}
 
@@ -196,13 +209,13 @@ func runDaemonMain() int {
 	}
 	defer ms.Close()
 
-	esc, recoveryKey, generated, err := store.OpenSecretEscrow(effectiveConfigDir)
+	esc, _, generated, err := store.OpenSecretEscrow(effectiveConfigDir)
 	if err != nil {
 		logger.Error("failed to open secret escrow", "error", err)
 		return 1
 	}
 	if generated {
-		logger.Info("recovery key initialized (saved 0600)", "path", filepath.Join(effectiveConfigDir, "recovery.key"), "recovery_key", recoveryKey)
+		logger.Info("recovery key initialized; inspect the 0600 key file to export it", "path", filepath.Join(effectiveConfigDir, "recovery.key"), "mode", "0600")
 	}
 
 	netInfo := discovery.DetectNetworks()
@@ -232,6 +245,7 @@ func runDaemonMain() int {
 		return 1
 	}
 	pluginHost.SetTrustedKeys(trustedKeys)
+	pluginHost.SetRequireSignedMacrosExec(!*allowUnsignedPlugins)
 
 	fwStore, err := transport.NewFirmwareStore(effectiveConfigDir, logger)
 	if err != nil {
@@ -270,13 +284,15 @@ func runDaemonMain() int {
 	pluginHost.SetEventHook(func(pluginID string, payload map[string]any) {
 		hub.Publish(transport.Envelope{Type: "plugin.event", Payload: map[string]any{"pluginId": pluginID, "payload": payload}}, domain.ScopeHUDView)
 	})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+
 	hub.SetLifecycleHooks(
 		func(deviceID string) {
-			engine.FireEvent(context.Background(), "on_client_connect", map[string]any{"deviceId": deviceID})
+			engine.FireEvent(ctx, "on_client_connect", map[string]any{"deviceId": deviceID})
 		},
 		func(deviceID string) {
 			engine.Tracker().Unsubscribe(deviceID)
-			engine.FireEvent(context.Background(), "on_client_disconnect", map[string]any{"deviceId": deviceID})
+			engine.FireEvent(ctx, "on_client_disconnect", map[string]any{"deviceId": deviceID})
 		},
 	)
 
@@ -516,23 +532,11 @@ func runDaemonMain() int {
 	mcpSrv.SetVersion(version)
 	srv.MountPluginAndMCP(mcpSrv.Handler(), pluginHost.Handler())
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	if c, ok := bundle.Audio.(io.Closer); ok && c != nil {
 		defer func() { _ = c.Close() }()
 	}
 	engine.StartBackground(ctx)
 	defer func() { _ = engine.Close() }()
-
-	syncCtx, syncCancel := context.WithTimeout(ctx, 3*time.Second)
-	engine.SyncIntegrations(syncCtx)
-	syncCancel()
-
-	if *demoMode {
-		waitDemo := startDemoLoop(ctx, engine, logger)
-		defer waitDemo()
-	}
 
 	if err := sdMgr.Start(ctx, func(keyIdx int) {
 		handleStreamDeckKeyPress(ctx, sdMgr, st, engine, keyIdx, logger)
@@ -540,6 +544,28 @@ func runDaemonMain() int {
 		logger.Warn("streamdeck start failed", "error", err)
 	}
 	defer sdMgr.Stop()
+
+	var (
+		bgWG     sync.WaitGroup
+		waitDemo func()
+	)
+	// Cancel ctx first, then wait for demo + background goroutines before deferred Stop/Close/RemoveAll run.
+	defer func() {
+		stop()
+		if waitDemo != nil {
+			waitDemo()
+		}
+		bgWG.Wait()
+	}()
+
+	syncCtx, syncCancel := context.WithTimeout(ctx, 3*time.Second)
+	engine.SyncIntegrations(syncCtx)
+	syncCancel()
+
+	if *demoMode {
+		waitDemo = startDemoLoop(ctx, engine, logger)
+	}
+
 	syncActivePageToStreamDeck(sdMgr, st.GetDeck())
 
 	// Collect initial telemetry immediately so /api/v1/telemetry & e-ink PNG are warm from second 0.
@@ -588,7 +614,9 @@ func runDaemonMain() int {
 	}
 	collectOnce()
 
+	bgWG.Add(1)
 	go func() {
+		defer bgWG.Done()
 		timer := time.NewTimer(2 * time.Second)
 		defer timer.Stop()
 		for {
@@ -609,9 +637,13 @@ func runDaemonMain() int {
 	}()
 
 	// Event-driven active-window and host lock/unlock watcher (zero busy polling).
+	bgWG.Add(1)
 	go func() {
+		defer bgWG.Done()
 		evCh := make(chan providers.WindowEvent, 16)
+		bgWG.Add(1)
 		go func() {
+			defer bgWG.Done()
 			_ = bundle.Window.Watch(ctx, evCh)
 		}()
 		for {
@@ -632,9 +664,10 @@ func runDaemonMain() int {
 	}()
 
 	hostname, _ := os.Hostname()
-	_, pubPortStr, _ := net.SplitHostPort(*publicAddr)
 	pubPort := 9443
-	if parsed, err := strconv.Atoi(pubPortStr); err == nil && parsed > 0 {
+	if _, pubPortStr, err := net.SplitHostPort(*publicAddr); err != nil {
+		logger.Warn("failed to parse public bind address for discovery port; defaulting to 9443", "addr", *publicAddr, "error", err)
+	} else if parsed, err := strconv.Atoi(pubPortStr); err == nil && parsed > 0 {
 		pubPort = parsed
 	}
 	adv := discovery.NewAdvertiser(discovery.Announcement{
@@ -645,10 +678,16 @@ func runDaemonMain() int {
 		TLS:      !*allowLegacyHTTP,
 		CertFP:   id.CertFP,
 	}, discovery.BeaconPort)
-	go func() { _ = adv.Run(ctx) }()
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		_ = adv.Run(ctx)
+	}()
 
 	// Tray runner with automatic headless fallback.
+	bgWG.Add(1)
 	go func() {
+		defer bgWG.Done()
 		_ = bundle.Tray.Run(ctx, providers.TrayCallbacks{
 			OnOpenAdmin: func() {
 				logger.Info("tray requested admin/pair", "admin_addr", srv.AdminAddr())
@@ -673,7 +712,9 @@ func runDaemonMain() int {
 	}()
 
 	// Scheduled rolling backup every 6 hours.
+	bgWG.Add(1)
 	go func() {
+		defer bgWG.Done()
 		t := time.NewTicker(6 * time.Hour)
 		defer t.Stop()
 		for {
@@ -689,7 +730,9 @@ func runDaemonMain() int {
 	}()
 
 	if *openOnboarding {
+		bgWG.Add(1)
 		go func() {
+			defer bgWG.Done()
 			deadline := time.Now().Add(3 * time.Second)
 			for time.Now().Before(deadline) {
 				if ctx.Err() != nil {
@@ -781,6 +824,45 @@ func readLaunchSecret(configDir string) (string, error) {
 		return "", errors.New("launch.secret is empty")
 	}
 	return sec, nil
+}
+
+func fetchAdminPlugins(ctx context.Context, configDir, adminAddr string) ([]plugins.Manifest, bool, error) {
+	baseURL, err := adminBaseURL(adminAddr)
+	if err != nil {
+		return nil, false, err
+	}
+	secret, err := readLaunchSecret(configDir)
+	if err != nil {
+		return nil, false, fmt.Errorf("launch secret unavailable: %w", err)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, baseURL+"/admin/v1/plugins", nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set(security.LaunchSecretHeader, secret)
+	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, false, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("admin plugins HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var payload struct {
+		Plugins  []plugins.Manifest `json:"plugins"`
+		SafeMode bool               `json:"safeMode"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, false, fmt.Errorf("decode plugins response: %w", err)
+	}
+	return payload.Plugins, payload.SafeMode, nil
 }
 
 func printMCPConfig(adminAddr string) {

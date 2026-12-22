@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
@@ -19,7 +20,9 @@ const (
 	maxFailuresPerIP     = 5
 	maxFailuresGlobal    = 15
 	maxTrackedIPFails    = 1024
+	maxPendingPairs      = 64
 	pairingLockoutPeriod = 30 * time.Second
+	resolvedRetention    = 5 * time.Minute
 )
 
 // PairingWindow represents an active short-lived PIN + QR token pairing session.
@@ -28,6 +31,11 @@ type PairingWindow struct {
 	Token     string    `json:"token"`
 	TokenUsed bool      `json:"-"`
 	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+type pairOutcome struct {
+	approved bool
+	result   *PairResult
 }
 
 // PendingPairRequest awaits explicit Loopback Admin approval.
@@ -40,8 +48,10 @@ type PendingPairRequest struct {
 	Fingerprint     string         `json:"fingerprint,omitempty"`
 	CreatedAt       time.Time      `json:"createdAt"`
 	ExpiresAt       time.Time      `json:"expiresAt"`
-	Status          string         `json:"status"` // pending | approved | denied
+	Status          string         `json:"status"` // pending | claiming | approved | denied
 	Result          *PairResult    `json:"-"`
+	resolvedAt      time.Time
+	outcome         *atomic.Pointer[pairOutcome]
 	done            chan struct{}
 }
 
@@ -59,6 +69,7 @@ type PairResult struct {
 type ipFailState struct {
 	count       int
 	lockedUntil time.Time
+	lastFail    time.Time
 }
 
 // PairManager coordinates short-lived pairing windows, rate limits, and pending approval requests.
@@ -159,7 +170,7 @@ func (pm *PairManager) recordFailureLocked(remoteIP string, now time.Time) {
 		if !exists {
 			if len(pm.ipFails) >= maxTrackedIPFails {
 				for ip, entry := range pm.ipFails {
-					if !now.Before(entry.lockedUntil) && entry.count == 0 {
+					if !now.Before(entry.lockedUntil) && (entry.lastFail.IsZero() || now.Sub(entry.lastFail) > pairingLockoutPeriod) {
 						delete(pm.ipFails, ip)
 					}
 				}
@@ -170,6 +181,7 @@ func (pm *PairManager) recordFailureLocked(remoteIP string, now time.Time) {
 			st = &ipFailState{}
 			pm.ipFails[remoteIP] = st
 		}
+		st.lastFail = now
 		st.count++
 		if st.count >= maxFailuresPerIP {
 			st.lockedUntil = now.Add(pairingLockoutPeriod)
@@ -202,10 +214,24 @@ func (pm *PairManager) AddPending(name, devType string, reqScopes []domain.Scope
 		CreatedAt:       now,
 		ExpiresAt:       now.Add(2 * time.Minute),
 		Status:          "pending",
+		outcome:         &atomic.Pointer[pairOutcome]{},
 		done:            make(chan struct{}),
 	}
 	pm.mu.Lock()
 	pm.gcLocked(now)
+	active := 0
+	for _, r := range pm.pending {
+		if r.Status == "pending" || r.Status == "claiming" {
+			active++
+		}
+	}
+	if active >= maxPendingPairs {
+		pm.mu.Unlock()
+		return nil, errors.New("too many pending pairing requests")
+	}
+	if len(pm.pending) >= maxPendingPairs*2 {
+		pm.evictOldestResolvedLocked()
+	}
 	pm.pending[id] = req
 	pm.mu.Unlock()
 	return req, nil
@@ -219,23 +245,81 @@ func (pm *PairManager) ListPending() []*PendingPairRequest {
 	out := make([]*PendingPairRequest, 0, len(pm.pending))
 	for _, r := range pm.pending {
 		if r.Status == "pending" {
-			cp := *r
-			out = append(out, &cp)
+			out = append(out, clonePendingRequest(r))
 		}
 	}
 	return out
 }
 
-// Resolve approves or denies a pending pairing request.
-func (pm *PairManager) Resolve(id string, approve bool, result *PairResult) (*PendingPairRequest, error) {
+// ClaimPending atomically transitions an active pending request to "claiming" and returns a copy.
+func (pm *PairManager) ClaimPending(id string) (*PendingPairRequest, error) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	now := time.Now()
+	pm.gcLocked(now)
 	req, ok := pm.pending[id]
 	if !ok {
 		return nil, errors.New("pairing request not found")
 	}
 	if req.Status != "pending" {
+		return nil, errors.New("pairing request already resolved or being processed")
+	}
+	if !now.Before(req.ExpiresAt) {
+		req.Status = "denied"
+		req.resolvedAt = now
+		req.outcome.Store(&pairOutcome{approved: false})
+		close(req.done)
+		delete(pm.pending, id)
+		return nil, errors.New("pairing request expired")
+	}
+	req.Status = "claiming"
+	return clonePendingRequest(req), nil
+}
+
+// UnclaimPending restores a "claiming" request back to "pending" if unexpired, otherwise denies and removes it.
+func (pm *PairManager) UnclaimPending(id string) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	now := time.Now()
+	req, ok := pm.pending[id]
+	if !ok || req.Status != "claiming" {
+		return
+	}
+	if now.Before(req.ExpiresAt) {
+		req.Status = "pending"
+		return
+	}
+	req.Status = "denied"
+	req.resolvedAt = now
+	if req.outcome != nil {
+		req.outcome.Store(&pairOutcome{approved: false})
+	}
+	close(req.done)
+	delete(pm.pending, id)
+}
+
+// Resolve approves or denies a pending or claiming pairing request.
+func (pm *PairManager) Resolve(id string, approve bool, result *PairResult) (*PendingPairRequest, error) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	now := time.Now()
+	pm.gcLocked(now)
+	req, ok := pm.pending[id]
+	if !ok {
+		return nil, errors.New("pairing request not found")
+	}
+	if req.Status != "pending" && req.Status != "claiming" {
 		return nil, errors.New("pairing request already resolved")
+	}
+	if !now.Before(req.ExpiresAt) {
+		req.Status = "denied"
+		req.resolvedAt = now
+		if req.outcome != nil {
+			req.outcome.Store(&pairOutcome{approved: false})
+		}
+		close(req.done)
+		delete(pm.pending, id)
+		return nil, errors.New("pairing request expired")
 	}
 	if approve {
 		req.Status = "approved"
@@ -243,16 +327,25 @@ func (pm *PairManager) Resolve(id string, approve bool, result *PairResult) (*Pe
 	} else {
 		req.Status = "denied"
 	}
+	req.resolvedAt = now
+	if req.outcome != nil {
+		req.outcome.Store(&pairOutcome{approved: approve, result: result})
+	}
 	close(req.done)
-	return req, nil
+	return clonePendingRequest(req), nil
 }
 
-// GetPending looks up a pending request by ID.
+// GetPending looks up an active unexpired pending or claiming request by ID.
 func (pm *PairManager) GetPending(id string) (*PendingPairRequest, bool) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
+	now := time.Now()
+	pm.gcLocked(now)
 	req, ok := pm.pending[id]
-	return req, ok
+	if !ok || (req.Status != "pending" && req.Status != "claiming") || !now.Before(req.ExpiresAt) {
+		return nil, false
+	}
+	return clonePendingRequest(req), true
 }
 
 // Wait blocks until the pending request resolves or expires.
@@ -261,6 +354,11 @@ func (r *PendingPairRequest) Wait(timeout time.Duration) (approved bool, result 
 	defer timer.Stop()
 	select {
 	case <-r.done:
+		if r.outcome != nil {
+			if out := r.outcome.Load(); out != nil {
+				return out.approved, out.result
+			}
+		}
 		return r.Status == "approved", r.Result
 	case <-timer.C:
 		return false, nil
@@ -269,10 +367,48 @@ func (r *PendingPairRequest) Wait(timeout time.Duration) (approved bool, result 
 
 func (pm *PairManager) gcLocked(now time.Time) {
 	for k, v := range pm.pending {
-		if !now.Before(v.ExpiresAt) && v.Status == "pending" {
-			v.Status = "denied"
-			close(v.done)
-			delete(pm.pending, k)
+		switch v.Status {
+		case "pending", "claiming":
+			if !now.Before(v.ExpiresAt) {
+				v.Status = "denied"
+				v.resolvedAt = now
+				if v.outcome != nil {
+					v.outcome.Store(&pairOutcome{approved: false})
+				}
+				close(v.done)
+				delete(pm.pending, k)
+			}
+		case "approved", "denied":
+			if !v.resolvedAt.IsZero() && now.Sub(v.resolvedAt) >= resolvedRetention {
+				v.Result = nil
+				delete(pm.pending, k)
+			}
 		}
 	}
+}
+
+func (pm *PairManager) evictOldestResolvedLocked() {
+	oldestID := ""
+	var oldestAt time.Time
+	for k, v := range pm.pending {
+		if v.Status != "approved" && v.Status != "denied" {
+			continue
+		}
+		if oldestID == "" || v.resolvedAt.Before(oldestAt) {
+			oldestID = k
+			oldestAt = v.resolvedAt
+		}
+	}
+	if oldestID != "" {
+		if v := pm.pending[oldestID]; v != nil {
+			v.Result = nil
+		}
+		delete(pm.pending, oldestID)
+	}
+}
+
+func clonePendingRequest(r *PendingPairRequest) *PendingPairRequest {
+	cp := *r
+	cp.RequestedScopes = append([]domain.Scope(nil), r.RequestedScopes...)
+	return &cp
 }

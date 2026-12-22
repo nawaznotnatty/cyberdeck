@@ -602,3 +602,55 @@ func TestDemoFlagDoesNotPolluteUserConfig(t *testing.T) {
 		t.Fatalf("expected ephemeral demo dir to be cleaned up, leftover entries: %+v", entries)
 	}
 }
+
+func TestTUISanitizationAndUTF8Truncation(t *testing.T) {
+	t.Parallel()
+	got := truncateString("⌘⌘⌘⌘⌘⌘", 5)
+	if got != "⌘⌘..." {
+		t.Fatalf("truncateString UTF-8 = %q, want %q", got, "⌘⌘...")
+	}
+	clean := sanitizeTerminalText("ok\x1b[31mRED\x1b[0m\x1b]0;title\x07\x00\n!")
+	if strings.Contains(clean, "\x1b") || strings.Contains(clean, "\x00") || strings.Contains(clean, "title") || !strings.Contains(clean, "okRED!") {
+		t.Fatalf("sanitizeTerminalText unexpected result: %q", clean)
+	}
+
+	lc := &lineCaptureWriter{}
+	if _, err := lc.Write([]byte(strings.Repeat("⌘", 200))); err != nil {
+		t.Fatalf("lineCaptureWriter.Write: %v", err)
+	}
+	last := lc.LastLine()
+	if len(last) > 512 || len(last)%3 != 0 {
+		t.Fatalf("lineCaptureWriter split multi-byte UTF-8 rune: len=%d", len(last))
+	}
+}
+
+func TestFetchAdminPluginsOnlineAndOffline(t *testing.T) {
+	t.Parallel()
+	const secret = "test-launch-secret-plugins-0123"
+	cfgDir := t.TempDir()
+	writeTestLaunchSecret(t, cfgDir, secret)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/admin/v1/plugins" || r.Header.Get(security.LaunchSecretHeader) != secret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"safeMode": false,
+			"plugins": []map[string]any{
+				{"id": "obs", "version": "1.0.0", "enabled": true, "verificationStatus": "verified"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	list, safe, err := fetchAdminPlugins(context.Background(), cfgDir, addr)
+	if err != nil || safe || len(list) != 1 || list[0].ID != "obs" {
+		t.Fatalf("fetchAdminPlugins unexpected result: list=%+v safe=%v err=%v", list, safe, err)
+	}
+	if _, _, err := fetchAdminPlugins(context.Background(), t.TempDir(), addr); err == nil {
+		t.Fatal("expected offline error without launch.secret")
+	}
+}

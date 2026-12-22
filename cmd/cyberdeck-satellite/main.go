@@ -7,7 +7,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"math/bits"
 	"net"
 	"os"
 	"os/signal"
@@ -108,13 +110,27 @@ func NewDNSSinkhole(listPath, upstream string) (*DNSSinkhole, error) {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		line := sc.Text()
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
 		fields := strings.Fields(line)
-		domain := strings.ToLower(strings.TrimSuffix(fields[len(fields)-1], "."))
-		s.blocklist[domain] = true
+		if len(fields) == 0 {
+			continue
+		}
+		if net.ParseIP(fields[0]) != nil {
+			fields = fields[1:]
+		}
+		for _, f := range fields {
+			domain := strings.ToLower(strings.TrimSuffix(f, "."))
+			if domain != "" {
+				s.blocklist[domain] = true
+			}
+		}
 	}
 	return s, sc.Err()
 }
@@ -137,9 +153,18 @@ func (s *DNSSinkhole) IsBlocked(name string) bool {
 	return false
 }
 
-// ParseDNSQuestionName extracts the QNAME from a DNS query packet.
+// ParseDNSQuestionName extracts the QNAME from a single-question DNS query packet.
 func ParseDNSQuestionName(pkt []byte) string {
 	if len(pkt) < 13 {
+		return ""
+	}
+	// Reject non-queries (QR != 0) and invalid QDCOUNT.
+	flags := binary.BigEndian.Uint16(pkt[2:4])
+	if flags&0x8000 != 0 {
+		return ""
+	}
+	qdCount := binary.BigEndian.Uint16(pkt[4:6])
+	if qdCount != 1 {
 		return ""
 	}
 	i := 12
@@ -149,12 +174,19 @@ func ParseDNSQuestionName(pkt []byte) string {
 		if l == 0 {
 			break
 		}
+		// Reject DNS compression pointers and invalid label lengths (>63).
+		if l&0xC0 != 0 {
+			return ""
+		}
 		i++
 		if i+l > len(pkt) {
 			return ""
 		}
 		labels = append(labels, string(pkt[i:i+l]))
 		i += l
+	}
+	if i >= len(pkt) {
+		return ""
 	}
 	return strings.ToLower(strings.Join(labels, "."))
 }
@@ -171,6 +203,10 @@ func BuildNXDomain(query []byte) []byte {
 	flags |= 0x8080
 	flags = (flags & 0xFFF0) | 0x0003
 	binary.BigEndian.PutUint16(resp[2:4], flags)
+	// Zero ANCOUNT, NSCOUNT, ARCOUNT so NXDOMAIN never echoes bogus/injected records.
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
+	binary.BigEndian.PutUint16(resp[10:12], 0)
 	return resp
 }
 
@@ -181,8 +217,15 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 	}
 	defer pc.Close()
 	rCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		_ = pc.Close()
+		wg.Wait()
+	}()
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		<-rCtx.Done()
 		_ = pc.Close()
 	}()
@@ -192,8 +235,15 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 	for {
 		n, remote, err := pc.ReadFrom(buf)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return nil
+			}
+			timer := time.NewTimer(50 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
 			}
 			continue
 		}
@@ -203,7 +253,9 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 		default:
 			continue // Drop excess DNS queries when worker pool is saturated.
 		}
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			defer func() { <-sem }()
 			qname := ParseDNSQuestionName(q)
 			if qname != "" && s.IsBlocked(qname) {
@@ -242,25 +294,33 @@ func watchHWKeys(ctx context.Context, devPath string, logger *slog.Logger) {
 	}
 	defer f.Close()
 	wCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var closeWG sync.WaitGroup
+	closeWG.Add(1)
 	go func() {
+		defer closeWG.Done()
 		<-wCtx.Done()
 		_ = f.Close()
 	}()
-	var ev [24]byte // Linux 64-bit input_event (on 32-bit ARM input_event is 16B; check header cleanly)
+	defer func() {
+		cancel()
+		closeWG.Wait()
+	}()
+	// Linux input_event is 16 bytes on 32-bit architectures and 24 bytes on 64-bit architectures.
+	evSize := 24
+	if bits.UintSize == 32 {
+		evSize = 16
+	}
+	ev := make([]byte, evSize)
 	for {
-		n, err := f.Read(ev[:])
-		if err != nil {
+		if _, err := io.ReadFull(f, ev); err != nil {
 			return
 		}
-		if n >= 16 {
-			offset := n - 8
-			evType := binary.LittleEndian.Uint16(ev[offset : offset+2])
-			evCode := binary.LittleEndian.Uint16(ev[offset+2 : offset+4])
-			evVal := int32(binary.LittleEndian.Uint32(ev[offset+4 : offset+8]))
-			if evType == 1 && evVal == 1 {
-				logger.Info("hwkey press detected", "code", evCode, "device", filepath.Base(devPath))
-			}
+		offset := evSize - 8
+		evType := binary.LittleEndian.Uint16(ev[offset : offset+2])
+		evCode := binary.LittleEndian.Uint16(ev[offset+2 : offset+4])
+		evVal := int32(binary.LittleEndian.Uint32(ev[offset+4 : offset+8]))
+		if evType == 1 && evVal == 1 {
+			logger.Info("hwkey press detected", "code", evCode, "device", filepath.Base(devPath))
 		}
 	}
 }
@@ -404,18 +464,28 @@ func run() error {
 
 	logger := slog.New(security.NewRedactingHandler(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	var bgWG sync.WaitGroup
+	defer func() {
+		stop()
+		bgWG.Wait()
+	}()
 
 	hw := satellite.ProbeHardware(*hardwareFlag)
 	logger.Info("cyberdeck-satellite started", "version", version, "arch", runtime.GOARCH, "hardware_enabled", hw.Enabled)
-	go watchHWKeys(ctx, *inputDev, logger)
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		watchHWKeys(ctx, *inputDev, logger)
+	}()
 
 	if *dnsListen != "" {
 		sh, err := NewDNSSinkhole(*dnsBlock, *dnsUp)
 		if err != nil {
 			logger.Warn("dns blocklist load failed", "error", err)
 		} else {
+			bgWG.Add(1)
 			go func() {
+				defer bgWG.Done()
 				if err := sh.Run(ctx, *dnsListen, logger); err != nil {
 					logger.Error("dns sinkhole stopped", "error", err)
 				}

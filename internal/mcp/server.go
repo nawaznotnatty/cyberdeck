@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/app"
@@ -86,6 +88,10 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	var req rpcRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeRPC(w, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
+		return
+	}
+	if req.JSONRPC != "2.0" {
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32600, Message: "invalid request: jsonrpc must be \"2.0\""}})
 		return
 	}
 	switch req.Method {
@@ -226,21 +232,34 @@ func (s *Server) buildTools() []toolSpec {
 				if err != nil {
 					return nil, err
 				}
-				var tokensUsed, tokenLimit int64
-				if a.TokensUsed >= 0 {
-					tokensUsed = int64(a.TokensUsed)
+				a.TileID = strings.TrimSpace(a.TileID)
+				if a.TileID == "" {
+					return nil, fmt.Errorf("tileId is required")
 				}
-				if a.TokenLimit >= 0 {
-					tokenLimit = int64(a.TokenLimit)
+				switch a.State {
+				case "idle", "running", "blocked", "done", "error":
+				default:
+					return nil, fmt.Errorf("invalid tile state %q", a.State)
 				}
-				var costUSD float64
-				if a.CostUSD >= 0 {
-					costUSD = a.CostUSD
+				progress, err := parseBoundedInt(a.Progress, "progress", 0, 100)
+				if err != nil {
+					return nil, err
+				}
+				tokensUsed, err := parseBoundedInt64(a.TokensUsed, "tokensUsed")
+				if err != nil {
+					return nil, err
+				}
+				tokenLimit, err := parseBoundedInt64(a.TokenLimit, "tokenLimit")
+				if err != nil {
+					return nil, err
+				}
+				if math.IsNaN(a.CostUSD) || math.IsInf(a.CostUSD, 0) || a.CostUSD < 0 {
+					return nil, fmt.Errorf("costUsd must be a non-negative finite number")
 				}
 				out := s.engine.SetTileStatusContext(ctx, domain.AgentTileStatus{
 					TileID:      a.TileID,
 					State:       a.State,
-					Progress:    int(a.Progress),
+					Progress:    progress,
 					Message:     a.Message,
 					Badge:       a.Badge,
 					AgentName:   a.AgentName,
@@ -250,7 +269,7 @@ func (s *Server) buildTools() []toolSpec {
 					CurrentTool: a.CurrentTool,
 					TokensUsed:  tokensUsed,
 					TokenLimit:  tokenLimit,
-					CostUSD:     costUSD,
+					CostUSD:     a.CostUSD,
 				})
 				s.engine.FireEvent(ctx, "on_mcp_event", map[string]any{"tool": "cyberdeck_set_tile_status", "tileId": a.TileID, "state": a.State})
 				return out, nil
@@ -278,6 +297,8 @@ func (s *Server) buildTools() []toolSpec {
 				if err != nil {
 					return nil, err
 				}
+				a.TileID = strings.TrimSpace(a.TileID)
+				a.Label = strings.TrimSpace(a.Label)
 				if a.TileID == "" || a.Label == "" {
 					return nil, fmt.Errorf("tileId and label are required")
 				}
@@ -338,6 +359,7 @@ func (s *Server) buildTools() []toolSpec {
 				if err != nil {
 					return nil, err
 				}
+				a.TileID = strings.TrimSpace(a.TileID)
 				if a.TileID == "" {
 					return nil, fmt.Errorf("tileId is required")
 				}
@@ -366,8 +388,16 @@ func (s *Server) buildTools() []toolSpec {
 				if err != nil {
 					return nil, err
 				}
-				if a.Message == "" {
+				if strings.TrimSpace(a.Message) == "" {
 					return nil, fmt.Errorf("message is required")
+				}
+				if a.Level == "" {
+					a.Level = "info"
+				}
+				switch a.Level {
+				case "info", "ok", "warn", "alert":
+				default:
+					return nil, fmt.Errorf("invalid notification level %q", a.Level)
 				}
 				s.engine.SendNotification(a.Title, a.Message, a.Level)
 				return map[string]any{"sent": true}, nil
@@ -389,19 +419,22 @@ func (s *Server) buildTools() []toolSpec {
 			},
 			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				type args struct {
-					Title      string  `json:"title"`
-					Detail     string  `json:"detail"`
-					ToolName   string  `json:"toolName"`
-					ToolArgs   any     `json:"toolArgs"`
-					TimeoutSec float64 `json:"timeoutSec"`
+					Title      string   `json:"title"`
+					Detail     string   `json:"detail"`
+					ToolName   string   `json:"toolName"`
+					ToolArgs   any      `json:"toolArgs"`
+					TimeoutSec *float64 `json:"timeoutSec"`
 				}
 				a, err := decodeArgs[args](raw)
 				if err != nil {
 					return nil, err
 				}
 				timeoutSec := 30.0
-				if a.TimeoutSec > 0 {
-					timeoutSec = a.TimeoutSec
+				if a.TimeoutSec != nil {
+					if math.IsNaN(*a.TimeoutSec) || math.IsInf(*a.TimeoutSec, 0) || *a.TimeoutSec < 1 {
+						return nil, fmt.Errorf("timeoutSec must be a finite number >= 1")
+					}
+					timeoutSec = *a.TimeoutSec
 				}
 				if timeoutSec > 120 {
 					timeoutSec = 120
@@ -581,23 +614,40 @@ func (s *Server) buildTools() []toolSpec {
 			},
 			call: func(_ context.Context, raw json.RawMessage) (any, error) {
 				type args struct {
-					TileID     string `json:"tileId"`
-					State      string `json:"state"`
-					Command    string `json:"command"`
-					ExitCode   int    `json:"exitCode"`
-					DurationMs int64  `json:"durationMs"`
-					LastLine   string `json:"lastLine"`
+					TileID     string  `json:"tileId"`
+					State      string  `json:"state"`
+					Command    string  `json:"command"`
+					ExitCode   float64 `json:"exitCode"`
+					DurationMs float64 `json:"durationMs"`
+					LastLine   string  `json:"lastLine"`
 				}
 				a, err := decodeArgs[args](raw)
 				if err != nil {
 					return nil, err
 				}
+				switch a.State {
+				case "idle", "running", "pass", "fail":
+				default:
+					return nil, fmt.Errorf("invalid beacon state %q", a.State)
+				}
+				a.Command = strings.TrimSpace(a.Command)
+				if a.Command == "" {
+					return nil, fmt.Errorf("command is required")
+				}
+				exitCode, err := parseBoundedInt(a.ExitCode, "exitCode", math.MinInt32, math.MaxInt32)
+				if err != nil {
+					return nil, err
+				}
+				durationMs, err := parseBoundedInt64(a.DurationMs, "durationMs")
+				if err != nil {
+					return nil, err
+				}
 				return s.engine.SetBeacon(domain.BeaconStatus{
-					TileID:     a.TileID,
+					TileID:     strings.TrimSpace(a.TileID),
 					State:      a.State,
 					Command:    a.Command,
-					ExitCode:   a.ExitCode,
-					DurationMs: a.DurationMs,
+					ExitCode:   exitCode,
+					DurationMs: durationMs,
 					LastLine:   a.LastLine,
 				})
 			},
@@ -624,20 +674,33 @@ func (s *Server) buildTools() []toolSpec {
 			},
 			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
 				type args struct {
-					Action   string  `json:"action"`
-					WorkMin  float64 `json:"workMin"`
-					BreakMin float64 `json:"breakMin"`
+					Action   string   `json:"action"`
+					WorkMin  *float64 `json:"workMin"`
+					BreakMin *float64 `json:"breakMin"`
 				}
 				a, err := decodeArgs[args](raw)
 				if err != nil {
 					return nil, err
 				}
-				params := map[string]any{}
-				if a.WorkMin > 0 {
-					params["workMin"] = int(a.WorkMin)
+				switch a.Action {
+				case "start", "pause", "reset", "call_mode", "end_meeting":
+				default:
+					return nil, fmt.Errorf("invalid focus action %q", a.Action)
 				}
-				if a.BreakMin > 0 {
-					params["breakMin"] = int(a.BreakMin)
+				params := map[string]any{}
+				if a.WorkMin != nil {
+					workMin, err := parseBoundedInt(*a.WorkMin, "workMin", 1, 120)
+					if err != nil {
+						return nil, err
+					}
+					params["workMin"] = workMin
+				}
+				if a.BreakMin != nil {
+					breakMin, err := parseBoundedInt(*a.BreakMin, "breakMin", 1, 60)
+					if err != nil {
+						return nil, err
+					}
+					params["breakMin"] = breakMin
 				}
 				return s.engine.SetFocusAction(ctx, a.Action, params)
 			},
@@ -648,4 +711,26 @@ func (s *Server) buildTools() []toolSpec {
 func writeRPC(w http.ResponseWriter, resp rpcResponse) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+const maxInt64ExclusiveFloat = 9223372036854775808.0 // 2^63, exact in IEEE-754 float64
+
+func parseBoundedInt(v float64, field string, minVal, maxVal int) (int, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+		return 0, fmt.Errorf("%s must be a finite integer", field)
+	}
+	if v < float64(minVal) || v > float64(maxVal) {
+		return 0, fmt.Errorf("%s must be between %d and %d", field, minVal, maxVal)
+	}
+	return int(v), nil
+}
+
+func parseBoundedInt64(v float64, field string) (int64, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+		return 0, fmt.Errorf("%s must be a finite integer", field)
+	}
+	if v < 0 || v >= maxInt64ExclusiveFloat {
+		return 0, fmt.Errorf("%s must be a non-negative int64", field)
+	}
+	return int64(v), nil
 }

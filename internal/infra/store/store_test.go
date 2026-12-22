@@ -814,3 +814,173 @@ func TestSecretEscrowCRUDAndConcurrency(t *testing.T) {
 		t.Fatalf("GetSecret(obs_password) after Rotate = (%q, %v)", v, ok)
 	}
 }
+
+func TestSecretEscrowFailClosedAndRotateRollback(t *testing.T) {
+	t.Parallel()
+
+	// 1. Corrupt recovery.key must fail closed without overwriting the file.
+	corruptDir := t.TempDir()
+	keyPath := filepath.Join(corruptDir, "recovery.key")
+	const corruptContent = "not-valid-hex-key\n"
+	if err := os.WriteFile(keyPath, []byte(corruptContent), 0o600); err != nil {
+		t.Fatalf("write corrupt key: %v", err)
+	}
+	if _, _, _, err := OpenSecretEscrow(corruptDir); err == nil {
+		t.Fatal("expected OpenSecretEscrow to fail closed on corrupt recovery.key")
+	}
+	after, _ := os.ReadFile(keyPath)
+	if string(after) != corruptContent {
+		t.Fatalf("corrupt recovery.key was overwritten: got %q", string(after))
+	}
+
+	// Short hex key (16 bytes) must also fail closed.
+	shortDir := t.TempDir()
+	shortKeyPath := filepath.Join(shortDir, "recovery.key")
+	shortHex := strings.Repeat("ab", 16) + "\n"
+	if err := os.WriteFile(shortKeyPath, []byte(shortHex), 0o600); err != nil {
+		t.Fatalf("write short key: %v", err)
+	}
+	if _, _, _, err := OpenSecretEscrow(shortDir); err == nil {
+		t.Fatal("expected OpenSecretEscrow to fail closed on wrong-length recovery.key")
+	}
+
+	// 2. loadLocked rejects unsupported envelope version and bad nonce size.
+	verDir := t.TempDir()
+	escVer, _, _, err := OpenSecretEscrow(verDir)
+	if err != nil {
+		t.Fatalf("OpenSecretEscrow verDir: %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(verDir, "secrets.enc.json"), []byte(`{"v":99,"salt":"AAAA","nonce":"AAAAAAAAAAAAAAAA","ct":"AAAA"}`), 0o600)
+	if _, err := escVer.Load(); err == nil || !strings.Contains(err.Error(), "version") {
+		t.Fatalf("expected version error, got %v", err)
+	}
+	_ = os.WriteFile(filepath.Join(verDir, "secrets.enc.json"), []byte(`{"v":1,"salt":"AAAA","nonce":"AAAA","ct":"AAAA"}`), 0o600)
+	if _, err := escVer.Load(); err == nil || !strings.Contains(err.Error(), "nonce") {
+		t.Fatalf("expected nonce length error, got %v", err)
+	}
+
+	// 3. Rotate failure writing keyPath rolls back encPath and leaves in-memory key valid.
+	rotDir := t.TempDir()
+	escRot, _, _, err := OpenSecretEscrow(rotDir)
+	if err != nil {
+		t.Fatalf("OpenSecretEscrow rotDir: %v", err)
+	}
+	if err := escRot.Save(map[string]string{"token": "keep-me"}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	origEnc, err := os.ReadFile(escRot.encPath)
+	if err != nil {
+		t.Fatalf("read orig enc: %v", err)
+	}
+	// Replace keyPath with a directory so atomic rename onto keyPath fails after encPath is written.
+	if err := os.Remove(escRot.keyPath); err != nil {
+		t.Fatalf("remove keyPath: %v", err)
+	}
+	if err := os.Mkdir(escRot.keyPath, 0o700); err != nil {
+		t.Fatalf("mkdir keyPath: %v", err)
+	}
+	if _, err := escRot.Rotate(); err == nil {
+		t.Fatal("expected Rotate to fail when keyPath cannot be replaced")
+	}
+	rolledBackEnc, err := os.ReadFile(escRot.encPath)
+	if err != nil {
+		t.Fatalf("read rolled back enc: %v", err)
+	}
+	if string(rolledBackEnc) != string(origEnc) {
+		t.Fatal("expected encPath rolled back to original bytes after Rotate keyPath write failure")
+	}
+	loaded, err := escRot.Load()
+	if err != nil || loaded["token"] != "keep-me" {
+		t.Fatalf("expected old key + rolled-back secrets readable after failed Rotate, got %v err=%v", loaded, err)
+	}
+}
+
+func TestStoreImportUTF8RevokedScopesAndPrecheck(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := New(dir, 2)
+	if err != nil {
+		t.Fatalf("New store: %v", err)
+	}
+
+	// AddNote UTF-8 rune-safe truncation (4096 bytes of 3-byte runes = 1365 runes = 4095 bytes).
+	longText := strings.Repeat("⌘", 2000)
+	note, err := st.AddNote(longText)
+	if err != nil {
+		t.Fatalf("AddNote: %v", err)
+	}
+	if len(note.Text) > 4096 || len(note.Text)%3 != 0 {
+		t.Fatalf("AddNote split multi-byte UTF-8 rune: len=%d", len(note.Text))
+	}
+
+	// Import UTF-8 truncation + concurrent reads under -race.
+	bundle := ExportBundle{
+		Version: 1,
+		Deck:    st.GetDeck(),
+		Notes:   []domain.NoteEntry{{ID: "n1", Text: longText, CreatedAt: time.Now().UTC()}},
+	}
+	bundle.Deck.Name = "Imported Deck"
+	rawBundle, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatalf("marshal bundle: %v", err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				_ = st.GetDeck()
+				_ = st.ListNotes()
+			}
+		}()
+	}
+	for i := 0; i < 5; i++ {
+		if err := st.Import(rawBundle); err != nil {
+			t.Fatalf("Import #%d: %v", i, err)
+		}
+	}
+	wg.Wait()
+	notes := st.ListNotes()
+	if len(notes) != 1 || len(notes[0].Text) > 4096 || len(notes[0].Text)%3 != 0 {
+		t.Fatalf("Import split multi-byte UTF-8 rune: %+v", notes)
+	}
+
+	// UpdateDeviceScopes must reject revoked devices.
+	dev := domain.PairedDevice{ID: "dev-rev", Name: "Old", Type: "tablet", Scopes: domain.DefaultNonOwnerScopes(), Revoked: true}
+	if err := st.UpsertDevice(dev); err != nil {
+		t.Fatalf("UpsertDevice: %v", err)
+	}
+	if _, err := st.UpdateDeviceScopes("dev-rev", domain.AllScopes()); err == nil || !strings.Contains(err.Error(), "revoked") {
+		t.Fatalf("expected revoked device scope update error, got %v", err)
+	}
+
+	// UpdateDeckWithPrecheck aborts without running fn or hook when precheck fails.
+	hookCalls := 0
+	st.SetDeckUpdateHook(func(domain.Deck) { hookCalls++ })
+	fnCalled := false
+	if _, err := st.UpdateDeckWithPrecheck(func(d domain.Deck) error {
+		d.Name = "PrecheckMutated"
+		return fmt.Errorf("blocked by precheck")
+	}, func(d *domain.Deck) error {
+		fnCalled = true
+		return nil
+	}); err == nil {
+		t.Fatal("expected precheck failure")
+	}
+	if fnCalled || hookCalls != 0 || st.GetDeck().Name != "Imported Deck" {
+		t.Fatalf("precheck failure had side effects: fnCalled=%v hookCalls=%d name=%q", fnCalled, hookCalls, st.GetDeck().Name)
+	}
+	saved, err := st.UpdateDeckWithPrecheck(func(d domain.Deck) error {
+		if d.Name != "Imported Deck" {
+			return fmt.Errorf("unexpected name %q", d.Name)
+		}
+		return nil
+	}, func(d *domain.Deck) error {
+		d.Name = "Precheck Passed"
+		return nil
+	})
+	if err != nil || saved.Name != "Precheck Passed" || hookCalls != 1 {
+		t.Fatalf("UpdateDeckWithPrecheck success path failed: saved=%q hookCalls=%d err=%v", saved.Name, hookCalls, err)
+	}
+}

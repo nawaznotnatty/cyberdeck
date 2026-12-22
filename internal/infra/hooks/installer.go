@@ -434,6 +434,17 @@ func installCodexTOML(existing []byte, existed bool, exePath string, args []stri
 	}
 
 	text := strings.ReplaceAll(string(existing), "\r\n", "\n")
+	startCount := strings.Count(text, tomlFenceStart)
+	endCount := strings.Count(text, tomlFenceEnd)
+	if startCount != endCount || startCount > 1 {
+		return nil, errors.New("codex config.toml contains unmatched or duplicate cyberdeck-hooks fence markers; repair it before installing")
+	}
+	if startCount == 1 {
+		startIdx := strings.Index(text, tomlFenceStart)
+		if strings.Index(text[startIdx:], tomlFenceEnd) < 0 {
+			return nil, errors.New("codex config.toml contains unmatched cyberdeck-hooks fence markers; repair it before installing")
+		}
+	}
 	if hasUnfencedTopLevelNotify(text) {
 		return nil, errors.New("codex config.toml already defines a top-level notify key outside the cyberdeck-hooks block; remove or merge it before installing cyberdeck hooks")
 	}
@@ -441,12 +452,14 @@ func installCodexTOML(existing []byte, existed bool, exePath string, args []stri
 		return []byte(replaced), nil
 	}
 
-	// Insert before the first [table] section so `notify` remains a valid TOML top-level key.
+	// Insert before the first [table] section outside multiline strings so `notify` remains top-level.
 	lines := strings.Split(text, "\n")
 	insertIdx := len(lines)
+	mlDelim := ""
 	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") {
+		var isTable bool
+		isTable, mlDelim = tomlScanLine(line, mlDelim)
+		if isTable {
 			insertIdx = i
 			break
 		}
@@ -519,19 +532,94 @@ func hasUnfencedTopLevelNotify(text string) bool {
 			stripped = stripped[:startIdx] + stripped[endIdx:]
 		}
 	}
+	mlDelim := ""
 	for _, line := range strings.Split(stripped, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+		if mlDelim == "" {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "[") {
+				break
+			}
+			if codexTopLevelNotifyPattern.MatchString(line) {
+				return true
+			}
 		}
-		if strings.HasPrefix(trimmed, "[") {
-			break
-		}
-		if codexTopLevelNotifyPattern.MatchString(line) {
-			return true
-		}
+		_, mlDelim = tomlScanLine(line, mlDelim)
 	}
 	return false
+}
+
+// tomlScanLine tracks multiline basic (""") and literal (”') TOML strings across lines.
+// It returns startsWithTable=true only when line starts a [table] header outside a multiline string.
+func tomlScanLine(line, mlDelim string) (startsWithTable bool, nextML string) {
+	nextML = mlDelim
+	if nextML == "" {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			return false, ""
+		}
+		if strings.HasPrefix(trimmed, "[") {
+			return true, ""
+		}
+	}
+	for i := 0; i < len(line); {
+		if nextML != "" {
+			if nextML == `"""` && line[i] == '\\' {
+				i += 2
+				continue
+			}
+			if strings.HasPrefix(line[i:], nextML) {
+				i += len(nextML)
+				nextML = ""
+				continue
+			}
+			i++
+			continue
+		}
+		ch := line[i]
+		if ch == '#' {
+			break
+		}
+		if strings.HasPrefix(line[i:], `"""`) {
+			nextML = `"""`
+			i += 3
+			continue
+		}
+		if strings.HasPrefix(line[i:], `'''`) {
+			nextML = `'''`
+			i += 3
+			continue
+		}
+		if ch == '"' {
+			i++
+			for i < len(line) {
+				if line[i] == '\\' {
+					i += 2
+					continue
+				}
+				if line[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if ch == '\'' {
+			i++
+			for i < len(line) && line[i] != '\'' {
+				i++
+			}
+			if i < len(line) {
+				i++
+			}
+			continue
+		}
+		i++
+	}
+	return false, nextML
 }
 
 func replaceTOMLFencedBlock(text, block string) (string, bool) {

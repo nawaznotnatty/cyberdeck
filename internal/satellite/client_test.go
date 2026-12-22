@@ -380,3 +380,30 @@ func TestSatelliteValidateHostURLHardwareAndPrivilege(t *testing.T) {
 		t.Fatalf("expected VerifyPrivilegePolicy(1000, false) to succeed: %v", err)
 	}
 }
+
+type stubRoundTripper struct{}
+
+func (stubRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return nil, errors.New("should not be called")
+}
+
+func TestSatelliteClientRejectsNonHTTPTransportWithTLSPin(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	id, err := satellite.LoadOrCreateIdentity(dir)
+	if err != nil {
+		t.Fatalf("LoadOrCreateIdentity: %v", err)
+	}
+	c := satellite.NewClient(satellite.ClientConfig{
+		HostURL:      "https://127.0.0.1:9443",
+		Identity:     id,
+		PinnedCertFP: strings.Repeat("a", 64),
+		HTTPClient:   &http.Client{Transport: stubRoundTripper{}},
+	})
+	if _, err := c.Pair(context.Background(), satellite.PairOptions{PairToken: "tok"}); err == nil || !strings.Contains(err.Error(), "non-*http.Transport") {
+		t.Fatalf("expected non-*http.Transport pin failure, got %v", err)
+	}
+	if err := c.Stream(context.Background(), "tok", nil); err == nil || !strings.Contains(err.Error(), "non-*http.Transport") {
+		t.Fatalf("expected Stream non-*http.Transport pin failure, got %v", err)
+	}
+}

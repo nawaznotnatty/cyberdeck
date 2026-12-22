@@ -268,6 +268,21 @@ func TestInstallCodexDuplicateNotifyGuard(t *testing.T) {
 			initial: "# notify = [\"commented\"]\nnotify_enabled = true\n\n[mcp_servers.demo]\nnotify = \"table-scoped\"\n",
 			wantErr: false,
 		},
+		{
+			name:    "unmatched_fence_start_rejected",
+			initial: tomlFenceStart + "\nnotify = [\"old\"]\n",
+			wantErr: true,
+		},
+		{
+			name:    "unmatched_fence_end_rejected",
+			initial: "model = \"o3\"\n" + tomlFenceEnd + "\n",
+			wantErr: true,
+		},
+		{
+			name:    "multiline_string_table_and_notify_ignored",
+			initial: "prompt = \"\"\"\n[not_a_table]\nnotify = [\"fake\"]\n\"\"\"\n[real]\nk = \"v\"\n",
+			wantErr: false,
+		},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {

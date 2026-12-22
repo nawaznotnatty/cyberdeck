@@ -34,7 +34,7 @@ func TestTailscaleCGNATExclusions(t *testing.T) {
 
 func TestVirtualInterfaceFilter(t *testing.T) {
 	t.Parallel()
-	for _, excluded := range []string{"lo", "docker0", "br-1234", "veth98ab", "virbr0", "wsl0", "vEthernet (WSL)"} {
+	for _, excluded := range []string{"lo", "docker0", "br-1234", "veth98ab", "virbr0", "wsl0", "vEthernet (WSL)", "utun3"} {
 		if !IsExcludedInterface(excluded) {
 			t.Errorf("expected %q to be excluded", excluded)
 		}
@@ -191,5 +191,24 @@ func TestQRTerminalQuietZone(t *testing.T) {
 		if runes[0] != '█' || runes[1] != '█' || runes[len(runes)-2] != '█' || runes[len(runes)-1] != '█' {
 			t.Fatalf("line %d missing 2-module light quiet-zone border: %q", i, line)
 		}
+	}
+}
+
+func TestTruncStrUTF8AndBeaconOmitsTailscale(t *testing.T) {
+	t.Parallel()
+	cut := truncStr(strings.Repeat("⌘", 10), 8)
+	if len(cut) != 6 || cut != "⌘⌘" {
+		t.Fatalf("truncStr split UTF-8 rune: got %q (len=%d)", cut, len(cut))
+	}
+	adv := NewAdvertiser(Announcement{HostID: "h1", Port: 9443}, BeaconPort)
+	raw, err := adv.buildBeaconPayload(NetworkInfo{
+		LANIPs:       []net.IP{net.ParseIP("192.168.1.50")},
+		TailscaleIPs: []net.IP{net.ParseIP("100.80.1.2")},
+	})
+	if err != nil {
+		t.Fatalf("buildBeaconPayload: %v", err)
+	}
+	if !strings.Contains(string(raw), "192.168.1.50:9443") || strings.Contains(string(raw), "100.80.1.2") {
+		t.Fatalf("unexpected beacon payload hosts: %s", string(raw))
 	}
 }

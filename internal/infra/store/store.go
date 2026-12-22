@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/fsutil"
@@ -107,11 +108,25 @@ func (s *Store) UpdateDeck(fn func(*domain.Deck) error) (domain.Deck, error) {
 	if fn == nil {
 		return domain.Deck{}, errors.New("deck update callback is nil")
 	}
+	return s.UpdateDeckWithPrecheck(nil, fn)
+}
+
+// UpdateDeckWithPrecheck holds deckMu across reading the current deck, running precheck,
+// applying fn, and atomically saving the deck, then invokes the update hook after unlocking.
+func (s *Store) UpdateDeckWithPrecheck(precheck func(domain.Deck) error, fn func(*domain.Deck) error) (domain.Deck, error) {
 	s.deckMu.Lock()
 	cur := s.GetDeck()
-	if err := fn(&cur); err != nil {
-		s.deckMu.Unlock()
-		return domain.Deck{}, err
+	if precheck != nil {
+		if err := precheck(cloneDeck(cur)); err != nil {
+			s.deckMu.Unlock()
+			return domain.Deck{}, err
+		}
+	}
+	if fn != nil {
+		if err := fn(&cur); err != nil {
+			s.deckMu.Unlock()
+			return domain.Deck{}, err
+		}
 	}
 	saved, hook, err := s.saveDeckLocked(cur)
 	s.deckMu.Unlock()
@@ -257,6 +272,9 @@ func (s *Store) UpdateDeviceScopes(id string, scopes []domain.Scope) (domain.Pub
 		if !ok {
 			return errors.New("device not found")
 		}
+		if dev.Revoked {
+			return errors.New("device is revoked")
+		}
 		dev.Scopes = norm
 		snapshot[id] = dev
 		updated = dev.Public()
@@ -301,7 +319,7 @@ func (s *Store) AddNote(text string) (domain.NoteEntry, error) {
 		return domain.NoteEntry{}, errors.New("note text is empty")
 	}
 	if len(text) > 4096 {
-		text = text[:4096]
+		text = truncateUTF8(text, 4096)
 	}
 	id, err := security.RandomHex(6)
 	if err != nil {
@@ -357,7 +375,7 @@ func (s *Store) Import(data []byte) error {
 	}
 	for i := range bundle.Notes {
 		if len(bundle.Notes[i].Text) > 4096 {
-			bundle.Notes[i].Text = bundle.Notes[i].Text[:4096]
+			bundle.Notes[i].Text = truncateUTF8(bundle.Notes[i].Text, 4096)
 		}
 	}
 	devMap := make(map[string]domain.PairedDevice, len(bundle.Devices))
@@ -388,20 +406,73 @@ func (s *Store) Import(data []byte) error {
 	if err != nil {
 		return err
 	}
+	deckPath := filepath.Join(s.dir, "deck.json")
+	devPath := filepath.Join(s.dir, "devices.json")
+	notesPath := filepath.Join(s.dir, "notes.json")
+
+	type fileSnapshot struct {
+		path    string
+		data    []byte
+		existed bool
+	}
+	readSnap := func(path string) (fileSnapshot, error) {
+		b, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return fileSnapshot{path: path, existed: false}, nil
+		}
+		if err != nil {
+			return fileSnapshot{}, err
+		}
+		return fileSnapshot{path: path, data: b, existed: true}, nil
+	}
+	rollback := func(snaps ...fileSnapshot) {
+		for _, sn := range snaps {
+			if sn.existed {
+				_ = fsutil.WriteFileAtomic(sn.path, sn.data, 0o600)
+			} else {
+				_ = os.Remove(sn.path)
+			}
+		}
+	}
+
 	s.deckMu.Lock()
-	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "deck.json"), rawDeck, 0o600); err != nil {
-		s.deckMu.Unlock()
-		return err
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "devices.json"), rawDevs, 0o600); err != nil {
-		s.deckMu.Unlock()
-		return err
-	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(s.dir, "notes.json"), rawNotes, 0o600); err != nil {
-		s.deckMu.Unlock()
-		return err
-	}
 	s.mu.Lock()
+	prevDeck, err := readSnap(deckPath)
+	if err != nil {
+		s.mu.Unlock()
+		s.deckMu.Unlock()
+		return err
+	}
+	prevDev, err := readSnap(devPath)
+	if err != nil {
+		s.mu.Unlock()
+		s.deckMu.Unlock()
+		return err
+	}
+	prevNotes, err := readSnap(notesPath)
+	if err != nil {
+		s.mu.Unlock()
+		s.deckMu.Unlock()
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(deckPath, rawDeck, 0o600); err != nil {
+		s.mu.Unlock()
+		s.deckMu.Unlock()
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(devPath, rawDevs, 0o600); err != nil {
+		rollback(prevDeck)
+		s.mu.Unlock()
+		s.deckMu.Unlock()
+		return err
+	}
+	if err := fsutil.WriteFileAtomic(notesPath, rawNotes, 0o600); err != nil {
+		rollback(prevDev, prevDeck)
+		s.mu.Unlock()
+		s.deckMu.Unlock()
+		return err
+	}
+	_ = prevNotes
 	s.deck = cloneDeck(bundle.Deck)
 	s.devices = devMap
 	s.notes = append([]domain.NoteEntry(nil), bundle.Notes...)
@@ -558,6 +629,24 @@ func (s *Store) loadNotes() error {
 // WriteFileAtomic persists data safely using temp file -> fsync -> atomic rename.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return fsutil.WriteFileAtomic(path, data, perm)
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for n < len(s) {
+		_, size := utf8.DecodeRuneInString(s[n:])
+		if n+size > maxBytes {
+			break
+		}
+		n += size
+	}
+	return s[:n]
 }
 
 func cloneDeck(d domain.Deck) domain.Deck {

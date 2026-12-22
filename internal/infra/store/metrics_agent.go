@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -10,13 +11,17 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
-const agentUsageRetention = 30 * 24 * time.Hour
+const (
+	agentUsageRetention  = 30 * 24 * time.Hour
+	maxTrackedAgentTiles = 1024
+)
 
-func loadLatestAgentTileTotals(db *sql.DB) (map[string]int64, map[string]float64, error) {
+func loadLatestAgentTileTotals(db *sql.DB) (map[string]int64, map[string]float64, map[string]time.Time, error) {
 	lastTokens := make(map[string]int64)
 	lastCost := make(map[string]float64)
+	lastSeen := make(map[string]time.Time)
 	rows, err := db.Query(`
-		SELECT a.tile_id, a.tokens_total, a.cost_total
+		SELECT a.tile_id, a.tokens_total, a.cost_total, a.ts
 		FROM agent_usage a
 		INNER JOIN (
 			SELECT tile_id, MAX(id) AS max_id
@@ -25,23 +30,25 @@ func loadLatestAgentTileTotals(db *sql.DB) (map[string]int64, map[string]float64
 		) latest ON a.id = latest.max_id
 	`)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var tileID string
 		var tokens int64
 		var cost float64
-		if err := rows.Scan(&tileID, &tokens, &cost); err != nil {
-			return nil, nil, err
+		var ts int64
+		if err := rows.Scan(&tileID, &tokens, &cost, &ts); err != nil {
+			return nil, nil, nil, err
 		}
 		lastTokens[tileID] = tokens
 		lastCost[tileID] = cost
+		lastSeen[tileID] = time.UnixMilli(ts).UTC()
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return lastTokens, lastCost, nil
+	return lastTokens, lastCost, lastSeen, nil
 }
 
 // RecordAgentUsage computes monotonic token/cost deltas per tile_id across restarts/resets
@@ -75,10 +82,33 @@ func (m *MetricStore) RecordAgentUsage(ctx context.Context, tile domain.AgentTil
 	if m.lastTileCost == nil {
 		m.lastTileCost = make(map[string]float64)
 	}
+	if m.lastTileSeen == nil {
+		m.lastTileSeen = make(map[string]time.Time)
+	}
+	setTileTotals := func(id string, tokens int64, cost float64, at time.Time) {
+		if _, exists := m.lastTileTokens[id]; !exists && len(m.lastTileTokens) >= maxTrackedAgentTiles {
+			oldestID := ""
+			var oldestAt time.Time
+			for k := range m.lastTileTokens {
+				seen := m.lastTileSeen[k]
+				if oldestID == "" || seen.Before(oldestAt) {
+					oldestID = k
+					oldestAt = seen
+				}
+			}
+			if oldestID != "" {
+				delete(m.lastTileTokens, oldestID)
+				delete(m.lastTileCost, oldestID)
+				delete(m.lastTileSeen, oldestID)
+			}
+		}
+		m.lastTileTokens[id] = tokens
+		m.lastTileCost[id] = cost
+		m.lastTileSeen[id] = at
+	}
 
 	if tokensTotal == 0 && costTotal == 0 {
-		m.lastTileTokens[tileID] = 0
-		m.lastTileCost[tileID] = 0
+		setTileTotals(tileID, 0, 0, tsTime)
 		return nil
 	}
 
@@ -103,8 +133,7 @@ func (m *MetricStore) RecordAgentUsage(ctx context.Context, tile domain.AgentTil
 	m.mu.RUnlock()
 
 	if db == nil {
-		m.lastTileTokens[tileID] = tokensTotal
-		m.lastTileCost[tileID] = costTotal
+		setTileTotals(tileID, tokensTotal, costTotal, tsTime)
 		return nil
 	}
 
@@ -126,11 +155,20 @@ func (m *MetricStore) RecordAgentUsage(ctx context.Context, tile domain.AgentTil
 		return err
 	}
 
-	m.lastTileTokens[tileID] = tokensTotal
-	m.lastTileCost[tileID] = costTotal
+	setTileTotals(tileID, tokensTotal, costTotal, tsTime)
 
-	cutoff := tsTime.Add(-agentUsageRetention).UnixMilli()
-	_, _ = db.ExecContext(ctx, `DELETE FROM agent_usage WHERE ts < ?`, cutoff)
+	m.agentInserts++
+	shouldPrune := m.lastAgentPrune.IsZero() ||
+		tsTime.Sub(m.lastAgentPrune) >= metricPruneInterval ||
+		tsTime.Before(m.lastAgentPrune) ||
+		m.agentInserts%metricPruneEveryCalls == 0
+	if shouldPrune {
+		m.lastAgentPrune = tsTime
+		cutoff := tsTime.Add(-agentUsageRetention).UnixMilli()
+		if _, err := db.ExecContext(ctx, `DELETE FROM agent_usage WHERE ts < ?`, cutoff); err != nil {
+			return fmt.Errorf("prune agent usage: %w", err)
+		}
+	}
 	return nil
 }
 

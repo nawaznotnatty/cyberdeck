@@ -677,3 +677,81 @@ func TestEmptyOrWhitespacePluginIDRejected(t *testing.T) {
 		t.Fatalf("Invoke trimmed ID failed: %v", err)
 	}
 }
+
+func TestPluginEmptyActionsEventsReregisterAndClose(t *testing.T) {
+	t.Parallel()
+	h := NewHost(false)
+	invCtx := InvokeContext{Device: "d1", Page: "p1", WidgetID: "w1"}
+
+	// Empty Actions manifest must deny all invocations.
+	if err := h.Register(context.Background(), Manifest{
+		ID:          "no-actions",
+		Name:        "No Actions",
+		Version:     "1.0.0",
+		MinProtocol: ProtocolVersion,
+	}); err != nil {
+		t.Fatalf("Register no-actions: %v", err)
+	}
+	if _, err := h.Invoke(context.Background(), "no-actions", "anything", invCtx, nil); err == nil {
+		t.Fatal("expected Invoke on plugin with empty Actions to be denied")
+	}
+
+	// /plugin/v1/events validates empty (400), unregistered (404), disabled (403), enabled (200).
+	eventsCalled := 0
+	h.SetEventHook(func(pluginID string, payload map[string]any) { eventsCalled++ })
+	postEv := func(body string) int {
+		rec := httptest.NewRecorder()
+		h.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/plugin/v1/events", strings.NewReader(body)))
+		return rec.Code
+	}
+	if code := postEv(`{"pluginId":"  ","payload":{}}`); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty pluginId event, got %d", code)
+	}
+	if code := postEv(`{"pluginId":"ghost","payload":{}}`); code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unregistered plugin event, got %d", code)
+	}
+	if err := h.SetEnabled("  no-actions  ", false); err != nil {
+		t.Fatalf("SetEnabled trimmed: %v", err)
+	}
+	if code := postEv(`{"pluginId":"no-actions","payload":{}}`); code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disabled plugin event, got %d", code)
+	}
+	// Re-registering must preserve Enabled=false.
+	if err := h.Register(context.Background(), Manifest{
+		ID:          "no-actions",
+		Name:        "No Actions",
+		Version:     "2.0.0",
+		MinProtocol: ProtocolVersion,
+		Actions:     []string{"ping"},
+	}); err != nil {
+		t.Fatalf("Re-register no-actions: %v", err)
+	}
+	if code := postEv(`{"pluginId":"no-actions","payload":{}}`); code != http.StatusForbidden {
+		t.Fatalf("expected disabled state preserved on re-register (403), got %d", code)
+	}
+	if err := h.SetEnabled("no-actions", true); err != nil {
+		t.Fatalf("SetEnabled(true): %v", err)
+	}
+	if code := postEv(`{"pluginId":"no-actions","payload":{"k":"v"}}`); code != http.StatusOK || eventsCalled != 1 {
+		t.Fatalf("expected 200 for enabled plugin event, got code=%d called=%d", code, eventsCalled)
+	}
+
+	// Unregistered placeholder cap.
+	for i := 0; i < MaxUnregisteredEntries; i++ {
+		if _, err := h.Invoke(context.Background(), "unreg-"+strings.Repeat("x", 1)+string(rune('a'+(i%26)))+string(rune('0'+(i/26))), "ping", invCtx, nil); err != nil {
+			t.Fatalf("Invoke unreg #%d failed: %v", i, err)
+		}
+	}
+	if _, err := h.Invoke(context.Background(), "unreg-overflow", "ping", invCtx, nil); err == nil {
+		t.Fatal("expected Invoke beyond MaxUnregisteredEntries to fail")
+	}
+
+	// Close waits for workers and blocks subsequent Register/Invoke.
+	h.Close()
+	if err := h.Register(context.Background(), Manifest{ID: "after-close", MinProtocol: ProtocolVersion, Actions: []string{"ping"}}); err == nil {
+		t.Fatal("expected Register after Close to fail")
+	}
+	if _, err := h.Invoke(context.Background(), "no-actions", "ping", invCtx, nil); err == nil {
+		t.Fatal("expected Invoke after Close to fail")
+	}
+}

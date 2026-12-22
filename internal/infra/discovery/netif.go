@@ -32,13 +32,21 @@ var virtualIfPrefixes = []string{
 	"podman",
 	"wg",
 	"tun",
+	"utun",
 	"tap",
+}
+
+// InterfaceIP pairs a physical multicast-capable LAN interface with its own IPv4 address.
+type InterfaceIP struct {
+	Iface net.Interface
+	IP    net.IP
 }
 
 // NetworkInfo summarizes detected physical LAN and passive Tailscale endpoints.
 type NetworkInfo struct {
 	LANIPs       []net.IP
 	LANIfaces    []net.Interface
+	LANEndpoints []InterfaceIP
 	TailscaleIPs []net.IP
 }
 
@@ -90,6 +98,7 @@ func DetectNetworks() NetworkInfo {
 		isTSName := strings.Contains(nameLow, "tailscale")
 		excluded := IsExcludedInterface(iface.Name)
 		hasLAN := false
+		var ifaceLANIPs []net.IP
 		for _, addr := range addrs {
 			ipNet, ok := addr.(*net.IPNet)
 			if !ok || ipNet.IP == nil || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
@@ -115,10 +124,22 @@ func DetectNetworks() NetworkInfo {
 				seenLAN[key] = struct{}{}
 				info.LANIPs = append(info.LANIPs, ip4)
 			}
+			ifaceLANIPs = append(ifaceLANIPs, ip4)
 			hasLAN = true
 		}
 		if hasLAN && iface.Flags&net.FlagMulticast != 0 {
 			info.LANIfaces = append(info.LANIfaces, iface)
+			sortIPv4s(ifaceLANIPs)
+			seenIfIP := make(map[[4]byte]struct{}, len(ifaceLANIPs))
+			for _, ip4 := range ifaceLANIPs {
+				var key [4]byte
+				copy(key[:], ip4)
+				if _, dup := seenIfIP[key]; dup {
+					continue
+				}
+				seenIfIP[key] = struct{}{}
+				info.LANEndpoints = append(info.LANEndpoints, InterfaceIP{Iface: iface, IP: ip4})
+			}
 		}
 	}
 	sortIPv4s(info.LANIPs)

@@ -13,17 +13,27 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const (
+	metricPruneInterval   = 15 * time.Minute
+	metricPruneEveryCalls = 60
+)
+
 // MetricStore combines a bounded in-memory ring buffer with pure-Go SQLite WAL persistence.
 type MetricStore struct {
-	mu             sync.RWMutex
-	agentMu        sync.Mutex
-	ring           []domain.TelemetrySnapshot
-	maxRing        int
-	head           int
-	count          int
-	lastTileTokens map[string]int64
-	lastTileCost   map[string]float64
-	db             *sql.DB
+	mu                 sync.RWMutex
+	agentMu            sync.Mutex
+	ring               []domain.TelemetrySnapshot
+	maxRing            int
+	head               int
+	count              int
+	telemetryInserts   uint64
+	lastTelemetryPrune time.Time
+	agentInserts       uint64
+	lastAgentPrune     time.Time
+	lastTileTokens     map[string]int64
+	lastTileCost       map[string]float64
+	lastTileSeen       map[string]time.Time
+	db                 *sql.DB
 }
 
 // OpenMetricStore initializes the ring buffer and SQLite WAL database under stateDir.
@@ -41,6 +51,7 @@ func OpenMetricStore(stateDir string, maxRing int) (*MetricStore, error) {
 	}
 	db.SetMaxOpenConns(1)
 	pragmas := []string{
+		"PRAGMA auto_vacuum=INCREMENTAL;",
 		"PRAGMA journal_mode=WAL;",
 		"PRAGMA synchronous=NORMAL;",
 		"PRAGMA busy_timeout=3000;",
@@ -81,7 +92,7 @@ func OpenMetricStore(stateDir string, maxRing int) (*MetricStore, error) {
 			return nil, fmt.Errorf("init metric schema (%s): %w", q, err)
 		}
 	}
-	lastTokens, lastCost, err := loadLatestAgentTileTotals(db)
+	lastTokens, lastCost, lastSeen, err := loadLatestAgentTileTotals(db)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("seed agent usage totals: %w", err)
@@ -91,6 +102,7 @@ func OpenMetricStore(stateDir string, maxRing int) (*MetricStore, error) {
 		maxRing:        maxRing,
 		lastTileTokens: lastTokens,
 		lastTileCost:   lastCost,
+		lastTileSeen:   lastSeen,
 		db:             db,
 	}, nil
 }
@@ -105,6 +117,14 @@ func (m *MetricStore) Record(ctx context.Context, snap domain.TelemetrySnapshot)
 	m.head = (m.head + 1) % m.maxRing
 	if m.count < m.maxRing {
 		m.count++
+	}
+	m.telemetryInserts++
+	shouldPrune := m.lastTelemetryPrune.IsZero() ||
+		snap.Timestamp.Sub(m.lastTelemetryPrune) >= metricPruneInterval ||
+		snap.Timestamp.Before(m.lastTelemetryPrune) ||
+		m.telemetryInserts%metricPruneEveryCalls == 0
+	if shouldPrune {
+		m.lastTelemetryPrune = snap.Timestamp
 	}
 	db := m.db
 	m.mu.Unlock()
@@ -122,9 +142,13 @@ func (m *MetricStore) Record(ctx context.Context, snap domain.TelemetrySnapshot)
 	if err != nil {
 		return err
 	}
-	// Retain last 24 hours.
-	cutoff := snap.Timestamp.Add(-24 * time.Hour).UnixMilli()
-	_, _ = db.ExecContext(ctx, `DELETE FROM telemetry WHERE ts < ?`, cutoff)
+	if shouldPrune {
+		// Retain last 24 hours.
+		cutoff := snap.Timestamp.Add(-24 * time.Hour).UnixMilli()
+		if _, err := db.ExecContext(ctx, `DELETE FROM telemetry WHERE ts < ?`, cutoff); err != nil {
+			return fmt.Errorf("prune telemetry: %w", err)
+		}
+	}
 	return nil
 }
 

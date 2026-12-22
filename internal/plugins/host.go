@@ -19,6 +19,8 @@ const (
 	ProtocolVersion = "plugin/v1"
 	// MaxQueueSize bounds PLUGIN_QUEUES startup message buffering per plugin.
 	MaxQueueSize = 64
+	// MaxUnregisteredEntries bounds placeholder queues created before plugins register.
+	MaxUnregisteredEntries = 64
 )
 
 // InvokeContext carries strict authorization context on every plugin invocation.
@@ -60,6 +62,7 @@ type pluginEntry struct {
 	queue        []QueuedMessage
 	inbox        chan QueuedMessage
 	cancel       context.CancelFunc
+	done         chan struct{}
 	handledCount int
 }
 
@@ -67,6 +70,8 @@ type pluginEntry struct {
 // and bounded PLUGIN_QUEUES startup message buffering.
 type Host struct {
 	mu                      sync.RWMutex
+	wg                      sync.WaitGroup
+	closed                  bool
 	safeMode                bool
 	plugins                 map[string]*pluginEntry
 	trustedKeys             *TrustedKeyStore
@@ -155,35 +160,58 @@ func (h *Host) registerManifest(ctx context.Context, m Manifest) (Manifest, erro
 	stored := cloneManifest(verifiedManifest)
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return Manifest{}, errors.New("plugin host is closed")
+	}
 	entry, exists := h.plugins[stored.ID]
 	if !exists {
 		entry = &pluginEntry{}
 		h.plugins[stored.ID] = entry
 	}
-	if entry.cancel != nil {
-		entry.cancel()
+	// Stop any prior worker and wait for exit outside h.mu to prevent goroutine leaks or deadlocks.
+	for entry.cancel != nil {
+		oldCancel := entry.cancel
+		oldDone := entry.done
+		entry.cancel = nil
+		entry.done = nil
+		oldCancel()
+		h.mu.Unlock()
+		if oldDone != nil {
+			<-oldDone
+		}
+		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			return Manifest{}, errors.New("plugin host is closed")
+		}
+	}
+	wasRegistered := entry.manifest.ID != ""
+	if wasRegistered {
+		stored.Enabled = entry.manifest.Enabled
 	}
 	entry.manifest = stored
 	inbox := make(chan QueuedMessage, MaxQueueSize)
 	entry.inbox = inbox
 	workerCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	entry.cancel = cancel
+	entry.done = done
 
-	// Drain buffered PLUGIN_QUEUES messages in FIFO order unless strict signed-only execution blocks unverified plugins.
-	var queued []QueuedMessage
-	if !h.requireSignedMacrosExec || stored.TrustedMacrosExec {
-		queued = append([]QueuedMessage(nil), entry.queue...)
+	// Drain buffered PLUGIN_QUEUES messages in FIFO order unless disabled or strict signed-only blocks unverified plugins.
+	if stored.Enabled && (!h.requireSignedMacrosExec || stored.TrustedMacrosExec) {
+		for _, msg := range entry.queue {
+			select {
+			case inbox <- msg:
+			default:
+			}
+		}
 		entry.queue = nil
 	}
+	h.wg.Add(1)
 	h.mu.Unlock()
 
-	go h.runWorker(workerCtx, stored.ID, entry, inbox)
-	for _, msg := range queued {
-		select {
-		case inbox <- msg:
-		default:
-		}
-	}
+	go h.runWorker(workerCtx, stored.ID, entry, inbox, done)
 	return cloneManifest(stored), nil
 }
 
@@ -273,7 +301,9 @@ func (h *Host) verifyManifest(m Manifest) (Manifest, error) {
 	return m, nil
 }
 
-func (h *Host) runWorker(ctx context.Context, pluginID string, entry *pluginEntry, inbox <-chan QueuedMessage) {
+func (h *Host) runWorker(ctx context.Context, pluginID string, entry *pluginEntry, inbox <-chan QueuedMessage, done chan struct{}) {
+	defer h.wg.Done()
+	defer close(done)
 	for {
 		select {
 		case <-ctx.Done():
@@ -310,8 +340,22 @@ func (h *Host) Invoke(ctx context.Context, pluginID, action string, invCtx Invok
 	}
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil, errors.New("plugin host is closed")
+	}
 	entry, ok := h.plugins[pluginID]
 	if !ok {
+		unregCount := 0
+		for _, e := range h.plugins {
+			if e.manifest.ID == "" {
+				unregCount++
+			}
+		}
+		if unregCount >= MaxUnregisteredEntries {
+			h.mu.Unlock()
+			return nil, errors.New("too many unregistered plugin queues")
+		}
 		entry = &pluginEntry{}
 		h.plugins[pluginID] = entry
 	}
@@ -334,12 +378,15 @@ func (h *Host) Invoke(ctx context.Context, pluginID, action string, invCtx Invok
 		h.mu.Unlock()
 		return nil, fmt.Errorf("plugin %q requires verified Ed25519 manifest for macros:exec", pluginID)
 	}
-	if len(entry.manifest.Actions) > 0 && !containsString(entry.manifest.Actions, action) {
+	if !containsString(entry.manifest.Actions, action) {
 		h.mu.Unlock()
 		return nil, fmt.Errorf("action %q not declared by plugin %q", action, pluginID)
 	}
 	inbox := entry.inbox
 	h.mu.Unlock()
+	if inbox == nil {
+		return nil, fmt.Errorf("plugin %q worker unavailable", pluginID)
+	}
 
 	select {
 	case inbox <- msg:
@@ -367,6 +414,7 @@ func (h *Host) List() []Manifest {
 
 // SetEnabled enables or disables a registered plugin.
 func (h *Host) SetEnabled(id string, enabled bool) error {
+	id = strings.TrimSpace(id)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	e, ok := h.plugins[id]
@@ -397,15 +445,19 @@ func (h *Host) HandledCount(id string) int {
 	return 0
 }
 
-// Close cancels all per-plugin worker goroutines cleanly.
+// Close cancels all per-plugin worker goroutines and waits for them to exit.
 func (h *Host) Close() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.closed = true
 	for _, e := range h.plugins {
 		if e.cancel != nil {
 			e.cancel()
+			e.cancel = nil
+			e.done = nil
 		}
 	}
+	h.mu.Unlock()
+	h.wg.Wait()
 }
 
 // Handler returns the HTTP mux mounted on the Loopback Admin Listener under /plugin/v1/.
@@ -445,11 +497,27 @@ func (h *Host) Handler() http.Handler {
 			writePluginJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid event"})
 			return
 		}
+		pluginID := strings.TrimSpace(body.PluginID)
+		if pluginID == "" {
+			writePluginJSON(w, http.StatusBadRequest, map[string]any{"error": "pluginId is required"})
+			return
+		}
 		h.mu.RLock()
+		entry, ok := h.plugins[pluginID]
+		if !ok || entry.manifest.ID == "" {
+			h.mu.RUnlock()
+			writePluginJSON(w, http.StatusNotFound, map[string]any{"error": "plugin not registered"})
+			return
+		}
+		if !entry.manifest.Enabled {
+			h.mu.RUnlock()
+			writePluginJSON(w, http.StatusForbidden, map[string]any{"error": "plugin is disabled"})
+			return
+		}
 		fn := h.onEvent
 		h.mu.RUnlock()
 		if fn != nil {
-			fn(body.PluginID, body.Payload)
+			fn(pluginID, body.Payload)
 		}
 		writePluginJSON(w, http.StatusOK, map[string]any{"accepted": true})
 	})

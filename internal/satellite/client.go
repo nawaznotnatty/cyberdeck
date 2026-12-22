@@ -214,6 +214,8 @@ func (c *Client) httpClient() (*http.Client, error) {
 			cloned.Transport = tr
 		} else if cloned.Transport == nil {
 			cloned.Transport = &http.Transport{TLSClientConfig: tlsCfg}
+		} else {
+			return nil, errors.New("satellite: cannot apply TLS certificate pin to custom non-*http.Transport")
 		}
 		return &cloned, nil
 	}
@@ -315,7 +317,10 @@ func (c *Client) Pair(ctx context.Context, opts PairOptions) (PairResponse, erro
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return PairResponse{}, fmt.Errorf("satellite: read pairing response: %w", err)
+	}
 	if resp.StatusCode == http.StatusAccepted {
 		var pending struct {
 			Status    string `json:"status"`
@@ -463,18 +468,18 @@ func (c *Client) streamPoll(ctx context.Context, hc *http.Client, token string, 
 				return wrapTLSHint(err, hasPin)
 			}
 		} else {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 			resp.Body.Close()
 
 			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				return fmt.Errorf("satellite: poll rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 			}
-			if resp.StatusCode == http.StatusOK {
+			if readErr == nil && resp.StatusCode == http.StatusOK {
 				var batch struct {
 					Seq    uint64        `json:"seq"`
 					Events []StreamEvent `json:"events"`
 				}
-				if json.Unmarshal(body, &batch) == nil {
+				if err := json.Unmarshal(body, &batch); err == nil {
 					if batch.Seq > lastSeq {
 						lastSeq = batch.Seq
 					}
@@ -484,8 +489,8 @@ func (c *Client) streamPoll(ctx context.Context, hc *http.Client, token string, 
 						}
 						onEvent(ev)
 					}
+					continue
 				}
-				continue
 			}
 		}
 

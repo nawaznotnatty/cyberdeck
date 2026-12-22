@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -127,7 +128,7 @@ func renderTUIFrame(s adminSummary, fetchErr error, adminAddr string, now time.T
 	}
 
 	rule := strings.Repeat("-", cols)
-	hostState := strings.ToUpper(strings.TrimSpace(s.HostState))
+	hostState := strings.ToUpper(strings.TrimSpace(sanitizeTerminalText(s.HostState)))
 	if hostState == "" {
 		if fetchErr != nil {
 			hostState = "OFFLINE"
@@ -140,11 +141,11 @@ func renderTUIFrame(s adminSummary, fetchErr error, adminAddr string, now time.T
 	b.WriteString(ansiBold + ansiPaper + "CYBERDECK // TUI MONITOR" + ansiReset)
 	b.WriteString("  " + ansiMuted + now.Format("15:04:05") + ansiReset)
 	b.WriteString("  [" + hostState + "]")
-	b.WriteString("  " + ansiMuted + adminAddr + ansiReset + "\n")
+	b.WriteString("  " + ansiMuted + sanitizeTerminalText(adminAddr) + ansiReset + "\n")
 	b.WriteString(ansiDim + rule + ansiReset + "\n")
 
 	if fetchErr != nil {
-		b.WriteString(ansiCrimson + "STATUS  OFFLINE" + ansiReset + " // " + fetchErr.Error() + "\n")
+		b.WriteString(ansiCrimson + "STATUS  OFFLINE" + ansiReset + " // " + sanitizeTerminalText(fetchErr.Error()) + "\n")
 		b.WriteString(ansiDim + rule + ansiReset + "\n")
 		b.WriteString(ansiMuted + "[R] REFRESH   [Q / CTRL+C] QUIT" + ansiReset + "\n")
 		return b.String()
@@ -183,7 +184,7 @@ func renderTUIFrame(s adminSummary, fetchErr error, adminAddr string, now time.T
 	if len(tallyBadges) == 0 {
 		tallyBadges = append(tallyBadges, ansiMuted+"[STANDBY]"+ansiReset)
 	}
-	focusMode := strings.ToUpper(strings.TrimSpace(s.Focus.Mode))
+	focusMode := strings.ToUpper(strings.TrimSpace(sanitizeTerminalText(s.Focus.Mode)))
 	if focusMode == "" {
 		focusMode = "IDLE"
 	}
@@ -204,7 +205,7 @@ func renderTUIFrame(s adminSummary, fetchErr error, adminAddr string, now time.T
 		sort.Strings(keys)
 		for _, k := range keys {
 			bc := s.Beacons[k]
-			st := strings.ToUpper(strings.TrimSpace(bc.State))
+			st := strings.ToUpper(strings.TrimSpace(sanitizeTerminalText(bc.State)))
 			if st == "" {
 				st = "IDLE"
 			}
@@ -212,9 +213,11 @@ func renderTUIFrame(s adminSummary, fetchErr error, adminAddr string, now time.T
 			if st == "FAIL" || st == "RUNNING" {
 				stFormatted = ansiCrimson + st + ansiReset
 			}
-			line := fmt.Sprintf("  %-12s [%s] %s", truncateString(k, 12), stFormatted, truncateString(bc.Command, 32))
+			cleanKey := truncateString(sanitizeTerminalText(k), 12)
+			cleanCmd := truncateString(sanitizeTerminalText(bc.Command), 32)
+			line := fmt.Sprintf("  %-12s [%s] %s", cleanKey, stFormatted, cleanCmd)
 			if bc.LastLine != "" {
-				line += " // " + ansiMuted + truncateString(bc.LastLine, 36) + ansiReset
+				line += " // " + ansiMuted + truncateString(sanitizeTerminalText(bc.LastLine), 36) + ansiReset
 			}
 			b.WriteString(line + "\n")
 		}
@@ -250,11 +253,64 @@ func renderSegmentedDotsANSI(pct float64, segments int, hot bool) string {
 
 func truncateString(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if max <= 0 || len(s) <= max {
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
 	if max <= 3 {
-		return s[:max]
+		return string(runes[:max])
 	}
-	return s[:max-3] + "..."
+	return string(runes[:max-3]) + "..."
+}
+
+func sanitizeTerminalText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	i := 0
+	for i < len(s) {
+		if s[i] == 0x1b { // ESC
+			i++
+			if i < len(s) {
+				switch s[i] {
+				case '[': // CSI sequence: ESC [ params intermediates final(@-~)
+					i++
+					for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+						i++
+					}
+					if i < len(s) {
+						i++
+					}
+				case ']': // OSC sequence: ESC ] ... BEL or ST (ESC \)
+					i++
+					for i < len(s) {
+						if s[i] == 0x07 {
+							i++
+							break
+						}
+						if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+							i += 2
+							break
+						}
+						i++
+					}
+				default:
+					i++
+				}
+			}
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == utf8.RuneError && size == 1 {
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

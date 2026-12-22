@@ -425,3 +425,209 @@ func TestLogRedactorExpansionSecretKeys(t *testing.T) {
 		t.Fatalf("expected non-sensitive safe_host preserved, got: %s", out)
 	}
 }
+
+type secretValuer struct{ val string }
+
+func (s secretValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("secret", s.val), slog.String("ok", "kept"))
+}
+
+type cycleNode struct {
+	Label  string
+	SSHKey string
+	Next   *cycleNode
+}
+
+func TestIdentityCorruptKeysFailClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"host_ed25519.key", "host_tls.key", "host_tls.pem"} {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if _, err := LoadOrCreateIdentity(dir, nil); err != nil {
+				t.Fatalf("baseline LoadOrCreateIdentity: %v", err)
+			}
+			p := filepath.Join(dir, name)
+			corrupt := []byte("corrupt-not-pem-data")
+			if err := os.WriteFile(p, corrupt, 0o600); err != nil {
+				t.Fatalf("write corrupt %s: %v", name, err)
+			}
+			if _, err := LoadOrCreateIdentity(dir, nil); err == nil {
+				t.Fatalf("expected LoadOrCreateIdentity to fail closed on corrupt %s", name)
+			}
+			got, _ := os.ReadFile(p)
+			if string(got) != string(corrupt) {
+				t.Fatalf("corrupt %s was overwritten", name)
+			}
+		})
+	}
+}
+
+func TestHMACSignerRejectsNonPositiveExp(t *testing.T) {
+	t.Parallel()
+	signer, err := NewHMACSigner([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("NewHMACSigner: %v", err)
+	}
+	now := time.Now()
+	for _, exp := range []int64{0, -100} {
+		tok, err := signer.Sign(LegacyTokenPayload{DeviceID: "d1", IssuedAt: now.Unix(), Exp: exp})
+		if err != nil {
+			t.Fatalf("Sign(exp=%d): %v", exp, err)
+		}
+		if _, err := signer.Verify(tok, now); err == nil {
+			t.Fatalf("expected Verify to reject exp=%d", exp)
+		}
+	}
+}
+
+func TestArmManagerCapAndDisarmAll(t *testing.T) {
+	t.Parallel()
+	arm := NewArmManager(time.Minute)
+	var toks []string
+	for i := 0; i < maxArmTokensPerDevice+4; i++ {
+		tok, _, err := arm.Arm("dev-1", domain.ScopeOpsAdmin)
+		if err != nil {
+			t.Fatalf("Arm #%d: %v", i, err)
+		}
+		toks = append(toks, tok)
+	}
+	// Oldest 4 should have been evicted; newest 16 should still verify.
+	validCount := 0
+	for _, tok := range toks {
+		if arm.Verify(tok, "dev-1", domain.ScopeOpsAdmin) {
+			validCount++
+		}
+	}
+	if validCount != maxArmTokensPerDevice {
+		t.Fatalf("expected %d active tokens after cap, got %d", maxArmTokensPerDevice, validCount)
+	}
+	_, _, _ = arm.Arm("dev-2", domain.ScopeTerminalPTY)
+	arm.DisarmAll()
+	for _, tok := range toks {
+		if arm.Verify(tok, "dev-1", domain.ScopeOpsAdmin) {
+			t.Fatal("expected DisarmAll to revoke dev-1 tokens")
+		}
+	}
+}
+
+func TestPairingClaimUnclaimExpiryAndEviction(t *testing.T) {
+	t.Parallel()
+	pm := NewPairManager()
+	req, err := pm.AddPending("Phone", "phone", domain.DefaultNonOwnerScopes(), "", "")
+	if err != nil {
+		t.Fatalf("AddPending: %v", err)
+	}
+	claimed, err := pm.ClaimPending(req.ID)
+	if err != nil || claimed.Status != "claiming" {
+		t.Fatalf("ClaimPending failed: claimed=%+v err=%v", claimed, err)
+	}
+	// Mutating returned copy must not affect internal state.
+	claimed.RequestedScopes[0] = domain.ScopeOpsAdmin
+	if _, err := pm.ClaimPending(req.ID); err == nil {
+		t.Fatal("expected double ClaimPending to fail")
+	}
+	// GetPending sees claiming requests.
+	if got, ok := pm.GetPending(req.ID); !ok || got.Status != "claiming" {
+		t.Fatalf("expected GetPending to return claiming request, got %+v ok=%v", got, ok)
+	}
+	pm.UnclaimPending(req.ID)
+	got, ok := pm.GetPending(req.ID)
+	if !ok || got.Status != "pending" || got.RequestedScopes[0] == domain.ScopeOpsAdmin {
+		t.Fatalf("unexpected request after UnclaimPending: %+v ok=%v", got, ok)
+	}
+	if _, err := pm.ClaimPending(req.ID); err != nil {
+		t.Fatalf("re-ClaimPending after unclaim: %v", err)
+	}
+	if _, err := pm.Resolve(req.ID, true, &PairResult{DeviceID: "d1", Credential: "c1"}); err != nil {
+		t.Fatalf("Resolve claiming request: %v", err)
+	}
+	if _, ok := pm.GetPending(req.ID); ok {
+		t.Fatal("expected GetPending to return false for resolved request")
+	}
+
+	// Simulate retention expiry: resolved entry evicted and Result nilled.
+	pm.mu.Lock()
+	entry := pm.pending[req.ID]
+	entry.resolvedAt = time.Now().Add(-resolvedRetention - time.Second)
+	pm.gcLocked(time.Now())
+	_, stillExists := pm.pending[req.ID]
+	pm.mu.Unlock()
+	if stillExists || entry.Result != nil {
+		t.Fatalf("expected resolved entry evicted and Result cleared, exists=%v result=%v", stillExists, entry.Result)
+	}
+
+	// UnclaimPending on an expired claiming request denies and removes it.
+	expReq, _ := pm.AddPending("Expired", "phone", domain.DefaultNonOwnerScopes(), "", "")
+	if _, err := pm.ClaimPending(expReq.ID); err != nil {
+		t.Fatalf("ClaimPending expReq: %v", err)
+	}
+	pm.mu.Lock()
+	pm.pending[expReq.ID].ExpiresAt = time.Now().Add(-time.Second)
+	pm.mu.Unlock()
+	pm.UnclaimPending(expReq.ID)
+	if approved, _ := expReq.Wait(time.Second); approved {
+		t.Fatal("expected expired unclaimed request to resolve denied")
+	}
+
+	// Pending queue cap (maxPendingPairs).
+	capPM := NewPairManager()
+	for i := 0; i < maxPendingPairs; i++ {
+		if _, err := capPM.AddPending("d", "phone", domain.DefaultNonOwnerScopes(), "", ""); err != nil {
+			t.Fatalf("AddPending #%d failed unexpectedly: %v", i, err)
+		}
+	}
+	if _, err := capPM.AddPending("overflow", "phone", domain.DefaultNonOwnerScopes(), "", ""); err == nil {
+		t.Fatal("expected AddPending beyond cap to fail")
+	}
+
+	// ipFails evicts stale single-failure entries after pairingLockoutPeriod.
+	ipPM := NewPairManager()
+	ipPM.mu.Lock()
+	oldTime := time.Now().Add(-pairingLockoutPeriod - time.Second)
+	for i := 0; i < maxTrackedIPFails; i++ {
+		ipPM.recordFailureLocked("198.51.100."+string(rune(i))+string(rune(i>>8)), oldTime)
+	}
+	ipPM.recordFailureLocked("203.0.113.1", time.Now())
+	_, keptNew := ipPM.ipFails["203.0.113.1"]
+	ipPM.mu.Unlock()
+	if !keptNew {
+		t.Fatal("expected stale ipFails entries to be evicted so new IP can be tracked")
+	}
+}
+
+func TestLogRedactorStructuredJSONAndCycles(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&buf, nil)))
+
+	node := &cycleNode{Label: "root", SSHKey: "ssh-ed25519-secret"}
+	node.Next = node
+
+	logger.Info(`json {"password": "my secret pass", "pin_code": "4321", "pair_pin":"8765", "pincode": 1122, "session": "sid with spaces", "private-key": "priv-val", "ssh_key": "ssh-inline"} mqtts://alice:mqttpass@broker redis://:redispass@cache socks5://bob:sockpass@proxy`,
+		"valuer", secretValuer{val: "logvaluer-secret"},
+		"map_any", map[string]any{"token": "map-tok", "ssh_key": "map-ssh", "note": "public"},
+		"map_str", map[string]string{"pair_pin": "9900", "ok": "yes"},
+		"slice_str", []string{`{"secret": "slice secret"}`},
+		"raw_bytes", []byte(`password="byte pass"`),
+		"cycle", node,
+	)
+
+	out := buf.String()
+	for _, leaked := range []string{
+		"my secret pass", "4321", "8765", "1122", "sid with spaces", "priv-val", "ssh-inline",
+		"mqttpass", "redispass", "sockpass",
+		"logvaluer-secret", "map-tok", "map-ssh", "9900", "slice secret", "byte pass", "ssh-ed25519-secret",
+	} {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("secret %q leaked in structured log: %s", leaked, out)
+		}
+	}
+	for _, kept := range []string{"kept", "public", "yes", "root"} {
+		if !strings.Contains(out, kept) {
+			t.Fatalf("expected non-sensitive field %q preserved in log: %s", kept, out)
+		}
+	}
+}

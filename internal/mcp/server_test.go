@@ -94,12 +94,12 @@ func TestMCPToolsAndApprovalTimeout(t *testing.T) {
 		t.Fatalf("expected isError for non-allowlisted action, got %+v", trigResp.Result)
 	}
 
-	// Approval timeout test (bounded short timeout).
+	// Approval timeout test (schema requires timeoutSec >= 1).
 	aprResp := callMCP(t, h, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      5,
 		"method":  "tools/call",
-		"params":  map[string]any{"name": "cyberdeck_request_approval", "arguments": map[string]any{"title": "Deploy?", "timeoutSec": 0.15}},
+		"params":  map[string]any{"name": "cyberdeck_request_approval", "arguments": map[string]any{"title": "Deploy?", "timeoutSec": 1}},
 	})
 	if !strings.Contains(string(mustJSON(aprResp.Result)), `"status":"timeout"`) {
 		t.Fatalf("expected approval timeout, got %+v", aprResp.Result)
@@ -473,5 +473,52 @@ func TestMCPRequestApprovalToolMetadataAndArgsCap(t *testing.T) {
 	resBig := <-doneBig
 	if !strings.Contains(string(mustJSON(resBig.Result)), `"approved":true`) {
 		t.Fatalf("expected approved=true for oversized tool approval, got %+v", resBig.Result)
+	}
+}
+
+func TestMCPInputValidationAndJSONRPCVersion(t *testing.T) {
+	t.Parallel()
+	st, err := store.New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	hub := transport.NewHub(16)
+	eng := app.NewEngine(st, nil, hub, providers.Bundle{}, nil)
+	h := NewServer(eng, st).Handler()
+
+	// Invalid jsonrpc version rejected with -32600.
+	badVer := callMCP(t, h, map[string]any{"id": 1, "method": "tools/list"})
+	if badVer.Error == nil || badVer.Error.Code != -32600 {
+		t.Fatalf("expected -32600 for missing jsonrpc 2.0, got %+v", badVer)
+	}
+
+	cases := []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"empty_tile_id", "cyberdeck_set_tile_status", map[string]any{"tileId": "  ", "state": "running"}},
+		{"invalid_state", "cyberdeck_set_tile_status", map[string]any{"tileId": "a1", "state": "exploded"}},
+		{"float_progress", "cyberdeck_set_tile_status", map[string]any{"tileId": "a1", "state": "running", "progress": 12.5}},
+		{"progress_oob", "cyberdeck_set_tile_status", map[string]any{"tileId": "a1", "state": "running", "progress": 150}},
+		{"tokens_overflow", "cyberdeck_set_tile_status", map[string]any{"tileId": "a1", "state": "running", "tokensUsed": 1e20}},
+		{"negative_cost", "cyberdeck_set_tile_status", map[string]any{"tileId": "a1", "state": "running", "costUsd": -0.01}},
+		{"invalid_notify_level", "cyberdeck_send_notification", map[string]any{"message": "hi", "level": "critical"}},
+		{"approval_sub_second_timeout", "cyberdeck_request_approval", map[string]any{"title": "Deploy?", "timeoutSec": 0.15}},
+		{"approval_negative_timeout", "cyberdeck_request_approval", map[string]any{"title": "Deploy?", "timeoutSec": -5}},
+		{"beacon_empty_command", "cyberdeck_set_beacon", map[string]any{"state": "pass", "command": " "}},
+		{"focus_bad_action", "cyberdeck_set_focus", map[string]any{"action": "nap"}},
+		{"focus_bad_workmin", "cyberdeck_set_focus", map[string]any{"action": "start", "workMin": 200}},
+	}
+	for i, tc := range cases {
+		resp := callMCP(t, h, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      300 + i,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": tc.tool, "arguments": tc.args},
+		})
+		if !strings.Contains(string(mustJSON(resp.Result)), `"isError":true`) {
+			t.Fatalf("%s: expected isError=true, got %+v", tc.name, resp.Result)
+		}
 	}
 }

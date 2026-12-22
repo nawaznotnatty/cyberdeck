@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
@@ -149,7 +150,7 @@ func (w *lineCaptureWriter) Write(p []byte) (int, error) {
 			w.flushPartialLocked()
 			continue
 		}
-		if len(w.partial) < 512 {
+		if len(w.partial) < 512+utf8.UTFMax {
 			w.partial = append(w.partial, b)
 		}
 	}
@@ -165,11 +166,29 @@ func (w *lineCaptureWriter) flushPartialLocked() {
 	if len(w.partial) == 0 {
 		return
 	}
-	line := strings.TrimSpace(string(w.partial))
+	line := strings.TrimSpace(truncateUTF8Bytes(string(w.partial), 512))
 	w.partial = w.partial[:0]
 	if line != "" {
 		w.lastLine = line
 	}
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := 0
+	for n < len(s) {
+		_, size := utf8.DecodeRuneInString(s[n:])
+		if n+size > maxBytes {
+			break
+		}
+		n += size
+	}
+	return s[:n]
 }
 
 func (w *lineCaptureWriter) LastLine() string {

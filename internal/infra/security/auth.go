@@ -33,7 +33,6 @@ import (
 const (
 	LaunchSecretHeader = "X-Cyberdeck-Launch-Secret"
 	ArmTokenHeader     = "X-Cyberdeck-Arm-Token"
-	MCPTokenHeader     = "X-Cyberdeck-MCP-Token"
 	LegacyCookieName   = "cyberdeck_session"
 )
 
@@ -72,13 +71,21 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 	}
 
 	// Reuse existing ECDSA TLS cert only if valid, matches tlsPriv, is not near expiry,
-	// and covers loopback + every requested extraIP.
-	if certPEM, err := os.ReadFile(certPath); err == nil {
-		if tlsCert, err := tls.X509KeyPair(certPEM, tlsKeyPEM); err == nil && len(tlsCert.Certificate) > 0 {
-			if leaf, err := x509.ParseCertificate(tlsCert.Certificate[0]); err == nil &&
-				time.Until(leaf.NotAfter) > 24*time.Hour &&
-				certMatchesECDSAKey(leaf, tlsPriv) &&
-				certCoversIPs(leaf, extraIPs) {
+	// and covers loopback + every requested extraIP. Fail closed on unreadable or corrupt certs.
+	certPEM, certErr := os.ReadFile(certPath)
+	if certErr == nil {
+		block, _ := pem.Decode(certPEM)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("corrupt tls certificate PEM in %s", certPath)
+		}
+		leaf, parseErr := x509.ParseCertificate(block.Bytes)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse tls certificate %s: %w", certPath, parseErr)
+		}
+		if time.Until(leaf.NotAfter) > 24*time.Hour &&
+			certMatchesECDSAKey(leaf, tlsPriv) &&
+			certCoversIPs(leaf, extraIPs) {
+			if tlsCert, kpErr := tls.X509KeyPair(certPEM, tlsKeyPEM); kpErr == nil && len(tlsCert.Certificate) > 0 {
 				fp := sha256.Sum256(tlsCert.Certificate[0])
 				return &Identity{
 					HostID:     hostID,
@@ -91,6 +98,8 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 				}, nil
 			}
 		}
+	} else if !errors.Is(certErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("read tls certificate %s: %w", certPath, certErr)
 	}
 
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -133,7 +142,7 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 	if err != nil {
 		return nil, fmt.Errorf("create self-signed cert: %w", err)
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: derBytes})
 	if err := fsutil.WriteFileAtomic(certPath, certPEM, 0o644); err != nil {
 		return nil, fmt.Errorf("persist tls cert: %w", err)
 	}
@@ -154,14 +163,24 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 }
 
 func loadOrCreateEd25519Key(path string) (ed25519.PrivateKey, ed25519.PublicKey, error) {
-	if rawKey, err := os.ReadFile(path); err == nil {
-		if block, _ := pem.Decode(rawKey); block != nil {
-			if parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes); parseErr == nil {
-				if edPriv, ok := parsed.(ed25519.PrivateKey); ok {
-					return edPriv, edPriv.Public().(ed25519.PublicKey), nil
-				}
-			}
+	rawKey, err := os.ReadFile(path)
+	if err == nil {
+		block, _ := pem.Decode(rawKey)
+		if block == nil {
+			return nil, nil, fmt.Errorf("corrupt ed25519 key PEM in %s", path)
 		}
+		parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if parseErr != nil {
+			return nil, nil, fmt.Errorf("parse ed25519 key %s: %w", path, parseErr)
+		}
+		edPriv, ok := parsed.(ed25519.PrivateKey)
+		if !ok {
+			return nil, nil, fmt.Errorf("unexpected key type %T in %s (want ed25519)", parsed, path)
+		}
+		return edPriv, edPriv.Public().(ed25519.PublicKey), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("read ed25519 key %s: %w", path, err)
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -179,14 +198,24 @@ func loadOrCreateEd25519Key(path string) (ed25519.PrivateKey, ed25519.PublicKey,
 }
 
 func loadOrCreateECDSAKey(path string) (*ecdsa.PrivateKey, []byte, error) {
-	if rawKey, err := os.ReadFile(path); err == nil {
-		if block, _ := pem.Decode(rawKey); block != nil {
-			if parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes); parseErr == nil {
-				if ecPriv, ok := parsed.(*ecdsa.PrivateKey); ok {
-					return ecPriv, rawKey, nil
-				}
-			}
+	rawKey, err := os.ReadFile(path)
+	if err == nil {
+		block, _ := pem.Decode(rawKey)
+		if block == nil {
+			return nil, nil, fmt.Errorf("corrupt ecdsa tls key PEM in %s", path)
 		}
+		parsed, parseErr := x509.ParsePKCS8PrivateKey(block.Bytes)
+		if parseErr != nil {
+			return nil, nil, fmt.Errorf("parse ecdsa tls key %s: %w", path, parseErr)
+		}
+		ecPriv, ok := parsed.(*ecdsa.PrivateKey)
+		if !ok {
+			return nil, nil, fmt.Errorf("unexpected key type %T in %s (want ecdsa)", parsed, path)
+		}
+		return ecPriv, rawKey, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("read ecdsa tls key %s: %w", path, err)
 	}
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -352,7 +381,10 @@ func (h *HMACSigner) Verify(token string, now time.Time) (LegacyTokenPayload, er
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return empty, errors.New("invalid session payload")
 	}
-	if p.Exp > 0 && now.Unix() > p.Exp {
+	if p.Exp <= 0 {
+		return empty, errors.New("session token missing expiration")
+	}
+	if now.Unix() > p.Exp {
 		return empty, errors.New("session token expired")
 	}
 	return p, nil
@@ -382,15 +414,37 @@ func NewArmManager(ttl time.Duration) *ArmManager {
 	}
 }
 
-// Arm issues a new interlock token bound to deviceID and scope.
+const maxArmTokensPerDevice = 16
+
+// Arm issues a new interlock token bound to deviceID and scope, capping active tokens per device.
 func (a *ArmManager) Arm(deviceID string, scope domain.Scope) (string, time.Time, error) {
 	tok, err := RandomHex(24)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	exp := time.Now().Add(a.ttl)
+	now := time.Now()
+	exp := now.Add(a.ttl)
 	a.mu.Lock()
-	a.gcLocked(time.Now())
+	a.gcLocked(now)
+	for {
+		count := 0
+		oldestKey := ""
+		var oldestExp time.Time
+		for k, v := range a.tokens {
+			if v.deviceID != deviceID {
+				continue
+			}
+			count++
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) || (v.expiresAt.Equal(oldestExp) && k < oldestKey) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if count < maxArmTokensPerDevice || oldestKey == "" {
+			break
+		}
+		delete(a.tokens, oldestKey)
+	}
 	a.tokens[HashToken(tok)] = armEntry{deviceID: deviceID, scope: scope, expiresAt: exp}
 	a.mu.Unlock()
 	return tok, exp, nil
@@ -446,6 +500,13 @@ func (a *ArmManager) Disarm(deviceID string) {
 			delete(a.tokens, k)
 		}
 	}
+}
+
+// DisarmAll revokes all interlock tokens across all devices.
+func (a *ArmManager) DisarmAll() {
+	a.mu.Lock()
+	a.tokens = make(map[string]armEntry)
+	a.mu.Unlock()
 }
 
 func (a *ArmManager) gcLocked(now time.Time) {

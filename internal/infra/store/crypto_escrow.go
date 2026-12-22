@@ -44,9 +44,13 @@ func OpenSecretEscrow(stateDir string) (escrow *SecretEscrow, recoveryKeyHex str
 	raw, err := os.ReadFile(keyPath)
 	if err == nil {
 		decoded, decErr := hex.DecodeString(string(trimSpaceBytes(raw)))
-		if decErr == nil && len(decoded) == 32 {
-			return &SecretEscrow{keyPath: keyPath, encPath: encPath, key: decoded}, "", false, nil
+		if decErr != nil || len(decoded) != 32 {
+			return nil, "", false, fmt.Errorf("invalid recovery key in %s", keyPath)
 		}
+		return &SecretEscrow{keyPath: keyPath, encPath: encPath, key: decoded}, "", false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, "", false, fmt.Errorf("read recovery key: %w", err)
 	}
 
 	key := make([]byte, 32)
@@ -68,26 +72,34 @@ func (e *SecretEscrow) Save(secrets map[string]string) error {
 }
 
 func (e *SecretEscrow) saveLocked(secrets map[string]string) error {
-	plain, err := json.Marshal(secrets)
+	raw, err := sealSecrets(e.key, secrets)
 	if err != nil {
 		return err
+	}
+	return WriteFileAtomic(e.encPath, raw, 0o600)
+}
+
+func sealSecrets(key []byte, secrets map[string]string) ([]byte, error) {
+	plain, err := json.Marshal(secrets)
+	if err != nil {
+		return nil, err
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
-		return err
+		return nil, err
 	}
-	derived := deriveKey(e.key, salt)
+	derived := deriveKey(key, salt)
 	block, err := aes.NewCipher(derived)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return err
+		return nil, err
 	}
 	ct := gcm.Seal(nil, nonce, plain, nil)
 	env := encryptedEnvelope{
@@ -96,11 +108,7 @@ func (e *SecretEscrow) saveLocked(secrets map[string]string) error {
 		Nonce:      base64.StdEncoding.EncodeToString(nonce),
 		Ciphertext: base64.StdEncoding.EncodeToString(ct),
 	}
-	raw, err := json.MarshalIndent(env, "", "  ")
-	if err != nil {
-		return err
-	}
-	return WriteFileAtomic(e.encPath, raw, 0o600)
+	return json.MarshalIndent(env, "", "  ")
 }
 
 // Load decrypts and returns the stored secrets map (empty map if file doesn't exist).
@@ -122,6 +130,9 @@ func (e *SecretEscrow) loadLocked() (map[string]string, error) {
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, err
 	}
+	if env.Version != 1 {
+		return nil, fmt.Errorf("unsupported secrets envelope version %d", env.Version)
+	}
 	salt, err := base64.StdEncoding.DecodeString(env.Salt)
 	if err != nil {
 		return nil, err
@@ -142,6 +153,9 @@ func (e *SecretEscrow) loadLocked() (map[string]string, error) {
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, fmt.Errorf("invalid secrets envelope nonce length %d (want %d)", len(nonce), gcm.NonceSize())
 	}
 	plain, err := gcm.Open(nil, nonce, ct, nil)
 	if err != nil {
@@ -167,15 +181,37 @@ func (e *SecretEscrow) Rotate() (string, error) {
 		return "", err
 	}
 	newHex := hex.EncodeToString(newKey)
-	if err := WriteFileAtomic(e.keyPath, []byte(newHex+"\n"), 0o600); err != nil {
-		return "", err
+
+	prevEnc, prevErr := os.ReadFile(e.encPath)
+	hadEnc := prevErr == nil
+	if prevErr != nil && !errors.Is(prevErr, os.ErrNotExist) {
+		return "", fmt.Errorf("read existing secrets file: %w", prevErr)
 	}
-	e.key = newKey
-	if len(existing) > 0 {
-		if err := e.saveLocked(existing); err != nil {
-			return "", err
+
+	needWriteEnc := len(existing) > 0 || hadEnc
+	var newEnc []byte
+	if needWriteEnc {
+		newEnc, err = sealSecrets(newKey, existing)
+		if err != nil {
+			return "", fmt.Errorf("encrypt secrets with rotated key: %w", err)
+		}
+		if err := WriteFileAtomic(e.encPath, newEnc, 0o600); err != nil {
+			return "", fmt.Errorf("write re-encrypted secrets: %w", err)
 		}
 	}
+
+	if err := WriteFileAtomic(e.keyPath, []byte(newHex+"\n"), 0o600); err != nil {
+		if needWriteEnc {
+			if hadEnc {
+				_ = WriteFileAtomic(e.encPath, prevEnc, 0o600)
+			} else {
+				_ = os.Remove(e.encPath)
+			}
+		}
+		return "", fmt.Errorf("write rotated recovery key: %w", err)
+	}
+
+	e.key = newKey
 	return newHex, nil
 }
 
