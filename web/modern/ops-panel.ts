@@ -631,7 +631,12 @@ export function initOpsPanel(): void {
             return;
           }
 
-          const framePath = meta.image_url || "/api/v1/render/frame.png?" + qs;
+          const rawFramePath = typeof meta.image_url === "string" ? meta.image_url : "";
+          const validFramePath =
+            rawFramePath.startsWith("/api/v1/") &&
+            !rawFramePath.startsWith("//") &&
+            !rawFramePath.startsWith("/\\");
+          const framePath = validFramePath ? rawFramePath : "/api/v1/render/frame.png?" + qs;
           const tok = runtimeRef ? runtimeRef.client.getToken() : "";
           const headers: Record<string, string> = tok ? { Authorization: "Bearer " + tok } : {};
 

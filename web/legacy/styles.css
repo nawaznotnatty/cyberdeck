@@ -64,7 +64,7 @@ html.theme-field, body.theme-field {
 body.theme-light .l-topbar { background: #EFEFEC; border-bottom: 0; }
 body.theme-braun .l-topbar { background: #E3E4DF; border-bottom: 1px solid #B8B9B2; }
 body.theme-field .l-topbar { background: #161614; border-bottom: 1px solid #3D3D37; }
-body.theme-eink .l-topbar { background: #FFFFFF; border-bottom: 1.5px solid #000000; }
+body.theme-eink .l-topbar { background: #FFFFFF; border-bottom: 1px solid #000000; }
 
 .l-bar-table {
   width: 100%;

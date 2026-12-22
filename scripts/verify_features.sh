@@ -650,8 +650,10 @@ assert st == 200, (st, raw)
 bdg = json.loads(raw)
 assert "day" in bdg and "totalTokens" in bdg and "totalCostUsd" in bdg, bdg
 
-# 3. /api/v1/git/status
-st, _, raw = req("GET", pub_base + "/api/v1/git/status", headers=owner_hdr)
+# 3. /api/v1/git/status (missing widgetId rejected with 404; allowlisted demo-git-status allowed)
+st_missing, _, _ = req("GET", pub_base + "/api/v1/git/status", headers=owner_hdr)
+assert st_missing == 404, f"expected 404 without widgetId, got {st_missing}"
+st, _, raw = req("GET", pub_base + "/api/v1/git/status?widgetId=demo-git-status", headers=owner_hdr)
 assert st == 200, (st, raw)
 gs = json.loads(raw)
 assert "available" in gs and "insertions" in gs and "deletions" in gs, gs

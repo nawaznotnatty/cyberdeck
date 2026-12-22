@@ -27,9 +27,9 @@ if [[ ${#AUDIT_PATHS[@]} -gt 0 ]]; then
   fi
 fi
 
-for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.yml; do
-  if [[ -f "$cfg" ]]; then
-    if grep -niE "\\b${BAD_PACK}\\b" "$cfg"; then
+for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.yml scripts clients; do
+  if [[ -e "$cfg" ]]; then
+    if grep -rniE --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude='*.apk' --exclude='*.idsig' --exclude='*.png' "\\b${BAD_PACK}\\b" "$cfg"; then
       echo "FAIL: banned compressor $BAD_PACK detected in $cfg"
       exit 1
     fi
@@ -37,8 +37,8 @@ for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.ym
 done
 echo "PASS: invariant audit clean"
 
-if [[ -x scripts/check-version.sh ]]; then
-  ./scripts/check-version.sh
+if [[ -f scripts/check-version.sh ]]; then
+  bash scripts/check-version.sh
 fi
 
 echo "==> [2/6] Web Type-Check, Build & ES5 Gate"

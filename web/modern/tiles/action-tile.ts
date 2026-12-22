@@ -4,7 +4,7 @@ import { TileContext, TileRenderer, applyProfilePlacementAttrs } from "./context
 
 function resolveActionIconUrl(w: MultiSpanWidget, ctx: TileContext): string {
   const raw = w.config && typeof w.config.iconUrl === "string" ? w.config.iconUrl.trim() : "";
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) return "";
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\")) return "";
   const q = ctx.actions.authQuery();
   if (!q) return raw;
   return raw + (raw.indexOf("?") >= 0 ? "&" + q.slice(1) : q);

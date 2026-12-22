@@ -1,5 +1,5 @@
 import { CyberdeckClient } from "../runtime/client";
-import { formatBytesPerSec } from "../runtime/format";
+import { clearImageSrc, formatBytesPerSec, parseISODateMs } from "../runtime/format";
 import { getThemePalette } from "../runtime/theme";
 import {
   drawDotClock,
@@ -21,7 +21,9 @@ var cpuPtsVersion = 0;
 var lastTelemetry: any = { cpuPercent: 0, memPercent: 0, diskPercent: 0, gpuPercent: 0 };
 var lastAgentProgress = 0;
 var lastAgentState = "idle";
+var activeAgentTileId = "";
 var agentTilesMap: Record<string, any> = {};
+var pairInfoInFlight = false;
 var armToken = "";
 var approvalQueue: any[] = [];
 var approvalRows: Array<{ id: string; badge: any; item: any }> = [];
@@ -124,7 +126,7 @@ function fmtRate(bps: number): string {
 }
 
 function formatApprovalBadge(apr: any, nowMs: number): string {
-  var expMs = apr && apr.expiresAt ? Date.parse(apr.expiresAt) : 0;
+  var expMs = apr && apr.expiresAt ? parseISODateMs(apr.expiresAt) : 0;
   var rem = expMs && !isNaN(expMs) ? Math.max(0, Math.round((expMs - nowMs) / 1000)) : 0;
   return rem > 0 ? "APPROVAL " + rem + "S" : "APPROVAL";
 }
@@ -242,8 +244,24 @@ var client = new CyberdeckClient({
         ext.syncTopbarStatus();
       }
     } else if (env.type === "agent.cleared") {
-      if (env.payload && env.payload.tileId) delete agentTilesMap[env.payload.tileId];
-      updateAgent({ state: "idle", progress: 0, message: "Cleared", steps: [] });
+      var clearedId = env.payload && env.payload.tileId ? String(env.payload.tileId) : "";
+      if (clearedId) delete agentTilesMap[clearedId];
+      if (!clearedId || !activeAgentTileId || clearedId === activeAgentTileId) {
+        var nextTile: any = null;
+        for (var ak in agentTilesMap) {
+          if (Object.prototype.hasOwnProperty.call(agentTilesMap, ak) && agentTilesMap[ak]) {
+            nextTile = agentTilesMap[ak];
+            var nst = String(nextTile.state || "").toLowerCase();
+            if (nst === "running" || nst === "blocked" || nst === "error") break;
+          }
+        }
+        if (nextTile) {
+          updateAgent(nextTile);
+        } else {
+          activeAgentTileId = "";
+          updateAgent({ state: "idle", progress: 0, message: "Cleared", steps: [] });
+        }
+      }
       if (ext) {
         ext.renderFleetSwimlane();
         ext.renderSplitFlap();
@@ -293,10 +311,14 @@ function drawBrands(): void {
 }
 
 function showPair(): void {
+  client.stop();
   byId("l-app").className = "hidden";
   byId("l-pair").className = "l-pair";
   drawBrands();
+  if (pairInfoInFlight) return;
+  pairInfoInFlight = true;
   client.requestJSON("GET", "/api/v1/pair/info", null, function (err, _s, data) {
+    pairInfoInFlight = false;
     if (!err && data) {
       byId("l-pair-info").textContent = "HOST " + String(data.hostId || "").slice(0, 12).toUpperCase() + " // " + (data.pairingOpen ? "PAIR OPEN" : "PAIR CLOSED");
     }
@@ -323,6 +345,7 @@ function drawAgentBarIfNeeded(theme: string, p: any): void {
 }
 
 function updateAgent(at: any): void {
+  if (at && at.tileId) activeAgentTileId = String(at.tileId);
   lastAgentState = String(at.state || "idle").toLowerCase();
   lastAgentProgress = Math.max(0, Math.min(100, Number(at.progress) || 0));
   var isHot = lastAgentState === "blocked" || lastAgentState === "error";
@@ -586,6 +609,7 @@ function start(): void {
     drawBrands();
     updateClock();
     renderRingsAndSpark();
+    if (ext) ext.renderGlyphMatrix(true);
   };
   byId("l-modern-btn").onclick = function () {
     window.location.href = "/app/";
@@ -661,7 +685,7 @@ function start(): void {
   byId("l-mirror").onerror = function () {
     if (!streaming) return;
     streaming = false;
-    byId("l-mirror").removeAttribute("src");
+    clearImageSrc(byId("l-mirror"));
     byId("l-mirror").className = "l-mirror hidden";
     byId("l-mirror-idle").className = "l-muted";
     byId("l-mirror-idle").textContent = "Stream unavailable. Check mirror:view permission or --doctor.";
@@ -684,7 +708,7 @@ function start(): void {
       byId("l-mirror-btn").textContent = "STOP STREAM";
       byId("l-mirror-btn").className = "l-btn l-btn-accent";
     } else {
-      byId("l-mirror").removeAttribute("src");
+      clearImageSrc(byId("l-mirror"));
       byId("l-mirror").className = "l-mirror hidden";
       byId("l-mirror-idle").className = "l-muted";
       byId("l-mirror-idle").textContent = "Stream standby. Press START STREAM to begin MJPEG feed.";
@@ -726,6 +750,7 @@ function start(): void {
       if (isDocHidden()) return;
       updateClock();
       renderRingsAndSpark();
+      if (ext) ext.renderGlyphMatrix(true);
     };
     document.addEventListener("visibilitychange", onVis, false);
     if (typeof (document as any).webkitHidden !== "undefined" && typeof document.hidden === "undefined") {
@@ -762,9 +787,9 @@ function start(): void {
 }
 
 function bootSession(): void {
-  client.requestJSON("GET", "/api/v1/deck", null, function (err, _s, d) {
+  client.requestJSON("GET", "/api/v1/deck", null, function (err, st, d) {
     if (err || !d) {
-      showPair();
+      if (st !== 401) showPair();
       return;
     }
     showApp();

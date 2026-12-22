@@ -1,11 +1,12 @@
 import { CyberdeckClient } from "../runtime/client";
+import { safeStorageGet, safeStorageSet } from "../runtime/format";
 import { el } from "./ui";
 import { runViewTransition } from "./view-transition";
 
 export const TOKEN_KEY = "cyberdeck_token";
 
 export function getStoredToken(): string {
-  return localStorage.getItem(TOKEN_KEY) || "";
+  return safeStorageGet(TOKEN_KEY);
 }
 
 export interface PairingController {
@@ -15,7 +16,10 @@ export interface PairingController {
 }
 
 export function createPairingController(client: CyberdeckClient, onPaired: () => void): PairingController {
+  let pairInfoInFlight = false;
+
   const showPairScreen = (): void => {
+    client.stop();
     const shellEl = el("shell");
     const pairEl = el("pair-screen");
     const needsSwitch = pairEl.classList.contains("hidden") || !shellEl.classList.contains("hidden");
@@ -28,7 +32,10 @@ export function createPairingController(client: CyberdeckClient, onPaired: () =>
         { type: "shell-switch" }
       );
     }
+    if (pairInfoInFlight) return;
+    pairInfoInFlight = true;
     client.requestJSON("GET", "/api/v1/pair/info", null, (err, _st, data) => {
+      pairInfoInFlight = false;
       if (!err && data) {
         el("pair-host-fp").textContent =
           "HOST " +
@@ -102,7 +109,7 @@ export function createPairingController(client: CyberdeckClient, onPaired: () =>
         }
         if (data && (data.legacySessionToken || data.credential)) {
           const tok = data.credential || data.legacySessionToken;
-          localStorage.setItem(TOKEN_KEY, tok);
+          safeStorageSet(TOKEN_KEY, tok);
           client.setToken(tok);
           onPaired();
         }

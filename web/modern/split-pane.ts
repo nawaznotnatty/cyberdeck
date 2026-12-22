@@ -119,9 +119,13 @@ export function createSplitPaneController(
     inp.onkeydown = (ev) => {
       const activeWs = store.state.ptyWS;
       if (ev.key === "Enter" && activeWs && activeWs.readyState === 1) {
-        activeWs.send(JSON.stringify({ type: "pty.data", data: inp.value + "\n" }));
-        store.state.drafts.cmd = "";
-        inp.value = "";
+        try {
+          activeWs.send(JSON.stringify({ type: "pty.data", data: inp.value + "\n" }));
+          store.state.drafts.cmd = "";
+          inp.value = "";
+        } catch (_e) {
+          showToast("PTY send failed", "error");
+        }
       }
     };
 

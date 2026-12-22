@@ -40,6 +40,7 @@ export class CyberdeckClient {
   private retryTimer: number | null = null;
   private closed = false;
   private seq = 0;
+  private cmdSeq = 0;
   private retries = 0;
   private pollFailures = 0;
 
@@ -84,6 +85,10 @@ export class CyberdeckClient {
     }
   }
 
+  private nextCmdId(): string {
+    return Date.now() + "-" + (++this.cmdSeq);
+  }
+
   public requestJSON(
     method: string,
     path: string,
@@ -92,7 +97,9 @@ export class CyberdeckClient {
     extraHeaders?: Record<string, string>
   ): void {
     const xhr = new XMLHttpRequest();
+    let settled = false;
     xhr.open(method, path, true);
+    xhr.timeout = 15000;
     xhr.setRequestHeader("Content-Type", "application/json");
     if (this.token) {
       xhr.setRequestHeader("Authorization", "Bearer " + this.token);
@@ -104,7 +111,14 @@ export class CyberdeckClient {
         }
       }
     }
+    xhr.ontimeout = () => {
+      if (settled) return;
+      settled = true;
+      cb(new Error("request timeout"), 0, null);
+    };
     xhr.onreadystatechange = () => {
+      if (settled || xhr.readyState !== 4) return;
+      settled = true;
       this.handleJSONResponse(xhr, cb);
     };
     xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
@@ -117,7 +131,9 @@ export class CyberdeckClient {
     extraHeaders?: Record<string, string>
   ): void {
     var xhr = new XMLHttpRequest();
+    var settled = false;
     xhr.open("POST", path, true);
+    xhr.timeout = 120000;
     if (this.token) {
       xhr.setRequestHeader("Authorization", "Bearer " + this.token);
     }
@@ -128,7 +144,14 @@ export class CyberdeckClient {
         }
       }
     }
+    xhr.ontimeout = () => {
+      if (settled) return;
+      settled = true;
+      cb(new Error("upload timeout"), 0, null);
+    };
     xhr.onreadystatechange = () => {
+      if (settled || xhr.readyState !== 4) return;
+      settled = true;
       this.handleJSONResponse(xhr, cb);
     };
     var fd = new FormData();
@@ -283,7 +306,7 @@ export class CyberdeckClient {
     armToken?: string
   ): void {
     var payload: Record<string, unknown> = {
-      id: String(Date.now()),
+      id: this.nextCmdId(),
       action: action,
       target: target,
       params: params || {},
@@ -386,7 +409,7 @@ export class CyberdeckClient {
     cb?: (err: Error | null, data: any) => void,
     armToken?: string
   ): void {
-    var payload: any = { id: String(Date.now()), action: action, target: target, params: params || {} };
+    var payload: any = { id: this.nextCmdId(), action: action, target: target, params: params || {} };
     if (armToken) {
       payload.armToken = armToken;
     }

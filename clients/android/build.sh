@@ -57,7 +57,8 @@ PY
 find src "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" -classpath "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
 
-"${BUILD_TOOLS}/d8" --min-api 19 --lib "$ANDROID_JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+mapfile -t CLASS_FILES < <(find "$OUT/classes" -name '*.class')
+"${BUILD_TOOLS}/d8" --min-api 19 --lib "$ANDROID_JAR" --output "$OUT/dex" "${CLASS_FILES[@]}"
 (cd "$OUT/dex" && zip -q "$OUT/unsigned.apk" classes.dex)
 
 "${BUILD_TOOLS}/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
@@ -78,7 +79,10 @@ if [[ -n "${KEYSTORE_PATH:-}" ]]; then
   KS_KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}"
   SIGN_MODE="release"
 else
-  KS_FILE="$OUT/debug.keystore"
+  KS_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/cyberdeck"
+  mkdir -p "$KS_CACHE_DIR"
+  chmod 700 "$KS_CACHE_DIR"
+  KS_FILE="$KS_CACHE_DIR/debug.keystore"
   KS_PASS="android"
   KS_ALIAS="cyberdeck"
   KS_KEY_PASS="android"
@@ -86,13 +90,13 @@ else
   if [[ ! -f "$KS_FILE" ]]; then
     keytool -genkeypair -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KS_ALIAS" \
       -keypass "$KS_KEY_PASS" -keyalg RSA -keysize 2048 -validity 3650 \
-      -dname "CN=Cyberdeck Kiosk,O=Cyberdeck,C=US" >/dev/null 2>&1
+      -dname "CN=Cyberdeck Kiosk,O=Cyberdeck,C=US" >/dev/null
   fi
 fi
 
-"${BUILD_TOOLS}/apksigner" sign \
+KS_PASS="$KS_PASS" KS_KEY_PASS="$KS_KEY_PASS" "${BUILD_TOOLS}/apksigner" sign \
   --ks "$KS_FILE" --ks-key-alias "$KS_ALIAS" \
-  --ks-pass "pass:${KS_PASS}" --key-pass "pass:${KS_KEY_PASS}" \
+  --ks-pass "env:KS_PASS" --key-pass "env:KS_KEY_PASS" \
   --out "$ROOT/cyberdeck-kiosk.apk" "$OUT/aligned.apk"
 
 echo "Built signed (${SIGN_MODE}) APK: $ROOT/cyberdeck-kiosk.apk"

@@ -1,4 +1,5 @@
 import { CyberdeckClient, TransportKind } from "../runtime/client";
+import { clearImageSrc } from "../runtime/format";
 import {
   AudioRoutingProfile,
   DeckDef,
@@ -145,13 +146,21 @@ export function createTransportController(
     return null;
   };
 
+  const closePtySocket = (): void => {
+    const prev = store.state.ptyWS;
+    if (!prev) return;
+    store.state.ptyWS = null;
+    prev.onopen = null;
+    prev.onmessage = null;
+    prev.onerror = null;
+    prev.onclose = null;
+    try {
+      prev.close();
+    } catch (_e) {}
+  };
+
   const disconnectPty = (): void => {
-    if (store.state.ptyWS) {
-      try {
-        store.state.ptyWS.close();
-      } catch (_e) {}
-      store.state.ptyWS = null;
-    }
+    closePtySocket();
     patchTilesByType("terminal");
     if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
   };
@@ -193,9 +202,20 @@ export function createTransportController(
         encodeURIComponent(client.getToken()) +
         "&armToken=" +
         encodeURIComponent(String(data.armToken));
-      const ws = new WebSocket(url);
+      closePtySocket();
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch (_e) {
+        appendPtyText("[ERROR] PTY WebSocket initialization failed.\n");
+        showToast("PTY connect failed", "error");
+        patchTilesByType("terminal");
+        if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
+        return;
+      }
       store.state.ptyWS = ws;
       ws.onmessage = (ev) => {
+        if (store.state.ptyWS !== ws) return;
         try {
           const msg = JSON.parse(String(ev.data));
           if (msg.type === "pty.data") {
@@ -204,6 +224,7 @@ export function createTransportController(
         } catch (_e) {}
       };
       ws.onerror = () => {
+        if (store.state.ptyWS !== ws) return;
         appendPtyText("[ERROR] PTY WebSocket connection failed.\n");
       };
       ws.onclose = () => {
@@ -223,6 +244,12 @@ export function createTransportController(
 
   const cleanupMirror = (): void => {
     cleanupMirrorResources(store.state.mirror);
+    if (typeof document !== "undefined") {
+      const imgs = document.querySelectorAll<HTMLImageElement>("img.mirror-img");
+      for (let i = 0; i < imgs.length; i++) {
+        clearImageSrc(imgs[i]);
+      }
+    }
     store.state.mirror.streaming = false;
     store.state.mirror.activeTransport = "none";
   };
@@ -276,7 +303,11 @@ export function createTransportController(
         sendCommand: (action, target, params, cb, armTok) => {
           if (action === "pty.data.raw") {
             if (s.ptyWS && s.ptyWS.readyState === 1) {
-              s.ptyWS.send(JSON.stringify({ type: "pty.data", data: target }));
+              try {
+                s.ptyWS.send(JSON.stringify({ type: "pty.data", data: target }));
+              } catch (_e) {
+                showToast("PTY send failed", "error");
+              }
             }
             return;
           }
@@ -641,9 +672,11 @@ export function createTransportController(
   const loadInitialState = (): void => {
     const s = store.state;
     s.currentProfile = getViewportProfile();
-    client.requestJSON("GET", "/api/v1/deck?profile=default", null, (err, _st, d) => {
+    client.requestJSON("GET", "/api/v1/deck?profile=default", null, (err, st, d) => {
       if (err || !d) {
-        deps.pairing.showPairScreen();
+        if (st !== 401) {
+          deps.pairing.showPairScreen();
+        }
         return;
       }
       s.canonicalDeck = d as DeckDef;
@@ -809,12 +842,25 @@ export function createTransportController(
           patchTilesByType("fleet_swimlane");
         }
       });
-      client.getGitStatus("", (gErr, _gs, gt) => {
-        if (!gErr && gt) {
-          s.gitStatus = gt;
-          patchTilesByType("git_status");
+      let gitWidgetId = "";
+      if (s.deck && Array.isArray(s.deck.pages)) {
+        for (const p of s.deck.pages) {
+          if (!p || !Array.isArray(p.widgets)) continue;
+          const gw = p.widgets.find((w: any) => w && w.type === "git_status" && w.id);
+          if (gw) {
+            gitWidgetId = String(gw.id);
+            break;
+          }
         }
-      });
+      }
+      if (gitWidgetId) {
+        client.getGitStatus(gitWidgetId, (gErr, _gs, gt) => {
+          if (!gErr && gt) {
+            s.gitStatus = gt;
+            patchTilesByType("git_status");
+          }
+        });
+      }
       client.getCalendarNext((calErr, _cs, cal) => {
         if (!calErr && cal && cal.focus) {
           s.focus = cal.focus;

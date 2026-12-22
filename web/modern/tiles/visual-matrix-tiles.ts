@@ -1,4 +1,5 @@
 import { drawCoreMatrix, drawGlyphMatrix } from "../../runtime/dotmatrix";
+import { clearImageSrc } from "../../runtime/format";
 import { CropRect, GlyphFrame, MultiSpanWidget } from "../../runtime/types";
 import { setBtnContent } from "../icons";
 import { playSound } from "../soundpack";
@@ -31,6 +32,7 @@ const glyphTimers = new Map<string, number>();
 const glyphFramesIdx = new Map<string, number>();
 const glyphLastAnim = new Map<string, unknown>();
 const splitFlapPrevRows = new Map<string, string[]>();
+const splitFlapTimers = new Map<string, number[]>();
 const watchCropState = new Map<string, { crop: CropRect; streaming: boolean; snapshotUrl: string }>();
 
 function syncGlyphMatrixAnimation(root: HTMLElement, w: MultiSpanWidget, ctx: TileContext): boolean {
@@ -211,6 +213,15 @@ export const visualMatrixTilesRenderer: TileRenderer = {
       const board = document.createElement("div");
       board.className = "split-flap-board";
 
+      const prevTimers = splitFlapTimers.get(w.id);
+      if (prevTimers) {
+        for (let i = 0; i < prevTimers.length; i++) {
+          window.clearTimeout(prevTimers[i]);
+        }
+      }
+      const pendingTimers: number[] = [];
+      splitFlapTimers.set(w.id, pendingTimers);
+
       const staggerStep = ctx.meta.theme === "eink" || prefersReducedMotion() ? 0 : 28;
       for (let r = 0; r < rows.length; r++) {
         const rowEl = document.createElement("div");
@@ -226,18 +237,20 @@ export const visualMatrixTilesRenderer: TileRenderer = {
           if (staggerStep > 0 && prevText && oldCh !== targetCh) {
             cell.textContent = oldCh;
             const delay = (r * 4 + c) * staggerStep;
-            window.setTimeout(() => {
+            const outerTimer = window.setTimeout(() => {
               if (!document.body.contains(cell)) return;
               const midChar = SPLIT_FLAP_CHARS[(SPLIT_FLAP_CHARS.indexOf(targetCh) + 7) % SPLIT_FLAP_CHARS.length];
               cell.textContent = midChar;
               cell.classList.add("is-flipping");
               playSound("clack");
-              window.setTimeout(() => {
+              const innerTimer = window.setTimeout(() => {
                 if (!document.body.contains(cell)) return;
                 cell.textContent = targetCh;
                 cell.classList.remove("is-flipping");
               }, 70);
+              pendingTimers.push(innerTimer);
             }, delay);
+            pendingTimers.push(outerTimer);
           }
           rowEl.appendChild(cell);
         }
@@ -298,7 +311,7 @@ export const visualMatrixTilesRenderer: TileRenderer = {
       if (!ws.streaming && !ws.snapshotUrl) return;
       ws.streaming = false;
       ws.snapshotUrl = "";
-      img.removeAttribute("src");
+      clearImageSrc(img);
       img.classList.add("hidden");
       placeholder.textContent = "WATCH ZONE UNAVAILABLE // CHECK CROP OR mirror:view";
       placeholder.classList.remove("hidden");
@@ -401,7 +414,7 @@ export const visualMatrixTilesRenderer: TileRenderer = {
         streamBtn.className = "btn btn-pill btn-crimson";
         streamBtn.textContent = "STOP";
       } else {
-        img.removeAttribute("src");
+        clearImageSrc(img);
         img.classList.add("hidden");
         placeholder.textContent = `CROP ${ws.crop.x},${ws.crop.y},${ws.crop.w},${ws.crop.h} // DRAG OR STREAM`;
         placeholder.classList.remove("hidden");

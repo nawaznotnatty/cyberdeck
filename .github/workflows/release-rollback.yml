@@ -27,16 +27,30 @@ jobs:
           FALLBACK_TAG: ${{ inputs.fallback_tag }}
           REPO: ${{ github.repository }}
         run: |
-          if ! gh release view "$BAD_TAG" --repo "$REPO" >/dev/null 2>&1; then
+          TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          if [[ ! "$BAD_TAG" =~ $TAG_RE ]]; then
+            echo "ERROR: invalid bad_tag format: $BAD_TAG"
+            exit 1
+          fi
+          if [[ ! "$FALLBACK_TAG" =~ $TAG_RE ]]; then
+            echo "ERROR: invalid fallback_tag format: $FALLBACK_TAG"
+            exit 1
+          fi
+          if [[ "$BAD_TAG" == "$FALLBACK_TAG" ]]; then
+            echo "ERROR: bad_tag and fallback_tag must differ: $BAD_TAG"
+            exit 1
+          fi
+          if ! gh release view --repo "$REPO" -- "$BAD_TAG" >/dev/null 2>&1; then
             echo "ERROR: bad_tag release not found: $BAD_TAG"
             exit 1
           fi
-          if ! gh release view "$FALLBACK_TAG" --repo "$REPO" >/dev/null 2>&1; then
+          if ! gh release view --repo "$REPO" -- "$FALLBACK_TAG" >/dev/null 2>&1; then
             echo "ERROR: fallback_tag release not found: $FALLBACK_TAG"
             exit 1
           fi
-          gh release edit "$BAD_TAG" --repo "$REPO" --prerelease --latest=false
-          gh release edit "$FALLBACK_TAG" --repo "$REPO" --prerelease=false --latest
+          # Promote fallback first so the repository is never left without a latest release on partial failure.
+          gh release edit --repo "$REPO" --prerelease=false --latest -- "$FALLBACK_TAG"
+          gh release edit --repo "$REPO" --prerelease --latest=false -- "$BAD_TAG"
           {
             echo "### Release Rollback Completed"
             echo "- Marked \`${BAD_TAG}\` as prerelease (no longer latest)."

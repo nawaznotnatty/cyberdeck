@@ -1,8 +1,12 @@
+import { clearImageSrc } from "../../runtime/format";
 import { MirrorMode, MultiSpanWidget } from "../../runtime/types";
 import { createIcon, setBtnContent } from "../icons";
 import { MirrorChunkAssembly } from "../store";
 import { createEmptyState } from "../ui";
 import { TileContext, TileRenderer } from "./context";
+
+const MAX_MIRROR_CHUNKS = 512;
+const MAX_MIRROR_BYTES = 4 * 1024 * 1024;
 
 const mirrorTopologySyncMap = new WeakMap<
   HTMLElement,
@@ -23,8 +27,12 @@ function assembleCMChunk(
   const frameId = dv.getUint32(2, false);
   const chunkIdx = dv.getUint16(6, false);
   const chunkCount = dv.getUint16(8, false);
-  if (chunkCount < 1 || chunkIdx >= chunkCount) {
-    return { nextAssembly: current, frameBlob: null };
+  if (chunkCount < 1 || chunkCount > MAX_MIRROR_CHUNKS || chunkIdx >= chunkCount) {
+    return { nextAssembly: null, frameBlob: null };
+  }
+  const payloadLen = buf.byteLength - 12;
+  if (payloadLen > MAX_MIRROR_BYTES) {
+    return { nextAssembly: null, frameBlob: null };
   }
 
   let asm = current;
@@ -40,6 +48,9 @@ function assembleCMChunk(
 
   const payload = new Uint8Array(buf, 12);
   if (asm.chunks[chunkIdx] === null) {
+    if (asm.totalBytes + payload.byteLength > MAX_MIRROR_BYTES) {
+      return { nextAssembly: null, frameBlob: null };
+    }
     asm.chunks[chunkIdx] = payload;
     asm.received += 1;
     asm.totalBytes += payload.byteLength;
@@ -189,7 +200,7 @@ export const contentTilesRenderer: TileRenderer = {
           snapshotUrl: "",
           error: errText,
         });
-        img.removeAttribute("src");
+        clearImageSrc(img);
         img.className = "mirror-img hidden" + (ctx.state.mirror.flipH ? " is-flipped" : "");
         placeholder.classList.remove("hidden");
         pTxt.textContent = ctx.state.mirror.zeroVideo ? "VIDEO PAUSED // INPUT ACTIVE" : errText || standbyText;
@@ -277,6 +288,13 @@ export const contentTilesRenderer: TileRenderer = {
         };
 
         const bindDataChannel = (chan: RTCDataChannel) => {
+          const prevDc = ctx.state.mirror.dc;
+          if (prevDc && prevDc !== chan) {
+            prevDc.onopen = null;
+            prevDc.onmessage = null;
+            prevDc.onerror = null;
+            prevDc.onclose = null;
+          }
           chan.binaryType = "arraybuffer";
           ctx.actions.updateMirror({ dc: chan });
           chan.onopen = () => {

@@ -25,6 +25,7 @@ export function createFleetController(
   onHostChanged: () => void
 ): FleetController {
   let pollTimer: number | null = null;
+  let telemetryReqSeq = 0;
 
   const stopPolling = (): void => {
     if (pollTimer !== null) {
@@ -36,7 +37,9 @@ export function createFleetController(
   const pollActiveRemote = (): void => {
     const hid = store.state.activeFleetHostId;
     if (!hid) return;
+    const reqSeq = ++telemetryReqSeq;
     client.getFleetTelemetry(hid, (err, _st, data) => {
+      if (reqSeq !== telemetryReqSeq || store.state.activeFleetHostId !== hid) return;
       if (!err && data) {
         store.state.telemetry = data;
         pushSnapshotHistories(store.state, data);
@@ -83,11 +86,13 @@ export function createFleetController(
   const selectHost = (hostId: string): void => {
     playSound("click");
     stopPolling();
+    const reqSeq = ++telemetryReqSeq;
     store.state.activeFleetHostId = hostId;
     renderSwitcher();
 
     if (!hostId) {
       client.requestJSON("GET", "/api/v1/telemetry", null, (err, _st, data) => {
+        if (reqSeq !== telemetryReqSeq || store.state.activeFleetHostId !== "") return;
         if (!err && data) {
           store.state.telemetry = data;
           pushSnapshotHistories(store.state, data);

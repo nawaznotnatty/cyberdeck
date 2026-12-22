@@ -57,7 +57,7 @@ fi
 SECRET="$(cat "$TMP_DIR/launch.secret")"
 
 # Check file permissions on launch.secret (0600).
-PERM="$(stat -c '%a' "$TMP_DIR/launch.secret")"
+PERM="$(stat -c '%a' "$TMP_DIR/launch.secret" 2>/dev/null || stat -f '%Lp' "$TMP_DIR/launch.secret")"
 if [[ "$PERM" != "600" ]]; then
   echo "FAIL: launch.secret mode is $PERM, expected 600"
   exit 1
@@ -156,7 +156,7 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' "${PUB_URL}/api/v1/render/frame.p
 DISPLAY_TOK="$(curl -sf -X POST "${ADMIN_URL}/admin/v1/display-token/rotate" \
   -H "X-Cyberdeck-Launch-Secret: $SECRET" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).displayToken)')"
 curl -sf -D "$TMP_DIR/frame.hdr" -o "$TMP_DIR/frame.png" "${PUB_URL}/api/v1/render/frame.png?w=800&h=480&displayToken=${DISPLAY_TOK}"
-PNG_SIZE="$(stat -c '%s' "$TMP_DIR/frame.png")"
+PNG_SIZE="$(stat -c '%s' "$TMP_DIR/frame.png" 2>/dev/null || stat -f '%z' "$TMP_DIR/frame.png")"
 PNG_MAGIC="$(od -An -tx1 -N8 "$TMP_DIR/frame.png" | tr -d ' \n')"
 [[ "$PNG_MAGIC" == "89504e470d0a1a0a" ]] || { echo "FAIL: invalid PNG magic $PNG_MAGIC"; exit 1; }
 (( PNG_SIZE <= 92160 )) || { echo "FAIL: frame.png size ${PNG_SIZE} > 90 KB"; exit 1; }

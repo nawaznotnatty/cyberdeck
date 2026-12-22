@@ -55,6 +55,20 @@ jobs:
             exit 1
           fi
 
+      - name: Run pure-Java Android kiosk helper unit tests
+        run: |
+          TMP_JAVA="$(mktemp -d)"
+          trap 'rm -rf "$TMP_JAVA"' EXIT
+          javac -d "$TMP_JAVA" \
+            clients/android/src/io/cyberdeck/kiosk/OriginPin.java \
+            clients/android/src/io/cyberdeck/kiosk/DiscoveredHost.java \
+            clients/android/src/io/cyberdeck/kiosk/KioskGesture.java \
+            clients/android/src/io/cyberdeck/kiosk/ProfileList.java \
+            clients/android/tests/OriginPinTest.java \
+            clients/android/tests/KioskHelpersTest.java
+          java -cp "$TMP_JAVA" io.cyberdeck.kiosk.OriginPinTest
+          java -cp "$TMP_JAVA" io.cyberdeck.kiosk.KioskHelpersTest
+
   web-quality:
     runs-on: ubuntu-latest
     timeout-minutes: 10

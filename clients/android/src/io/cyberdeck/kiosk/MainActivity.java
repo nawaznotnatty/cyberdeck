@@ -59,6 +59,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -73,11 +74,14 @@ public class MainActivity extends Activity {
     private static final String PREFS = "cyberdeck_kiosk";
     private static final String KEY_HOST = "active_host";
     private static final String KEY_PINNED_FP = "pinned_cert_fp";
+    private static final String KEY_PINNED_FPS = "pinned_cert_fps";
     private static final String KEY_PROFILES = "saved_profiles";
     private static final String SERVICE_TYPE = "_cyberdeck._tcp.";
     private static final int REQ_LOCAL_NETWORK = 401;
     private static final int BEACON_PORT = 9445;
     private static final long SCAN_WINDOW_MS = 8000L;
+    private static final int MAX_DISCOVERED_HOSTS = 32;
+    private static final int MAX_PENDING_RESOLVES = 32;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
@@ -94,7 +98,10 @@ public class MainActivity extends Activity {
     private NsdManager.DiscoveryListener discoveryListener;
     private WifiManager.MulticastLock multicastLock;
     private volatile boolean scanning = false;
-    private volatile DatagramSocket activeBeaconSocket;
+    private final AtomicInteger scanGen = new AtomicInteger(0);
+    private final Object beaconLock = new Object();
+    private DatagramSocket activeBeaconSocket;
+    private Runnable pendingStopRunnable;
 
     private final Object resolveLock = new Object();
     private final List<NsdServiceInfo> pendingResolves = new ArrayList<NsdServiceInfo>();
@@ -102,20 +109,6 @@ public class MainActivity extends Activity {
 
     // UI-thread only map keyed by full URL (scheme://host:port).
     private final Map<String, DiscoveredHost> discoveredHosts = new LinkedHashMap<String, DiscoveredHost>();
-
-    private final Runnable stopDiscoveryRunnable = new Runnable() {
-        @Override
-        public void run() {
-            stopDiscovery();
-            if (discoveryLog != null) {
-                int count = discoveredHosts.size();
-                String current = discoveryLog.getText() != null ? discoveryLog.getText().toString() : "";
-                if (current.startsWith("Scanning LAN")) {
-                    discoveryLog.setText("Scan complete: " + count + " host(s) discovered.");
-                }
-            }
-        }
-    };
 
     private volatile String pinnedScheme = "";
     private volatile String pinnedHost = "";
@@ -144,8 +137,8 @@ public class MainActivity extends Activity {
         buildUI();
         applyImmersive(true);
 
-        pinnedCertFp = prefs.getString(KEY_PINNED_FP, "").trim().toLowerCase(Locale.US);
         String savedHost = prefs.getString(KEY_HOST, "");
+        pinnedCertFp = getPinnedFpForUrl(savedHost);
         if (!savedHost.isEmpty()) {
             openHost(savedHost);
         } else {
@@ -252,7 +245,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         fpLp.topMargin = dpToPx(8);
         fpInput.setLayoutParams(fpLp);
-        fpInput.setText(prefs.getString(KEY_PINNED_FP, ""));
+        fpInput.setText(getPinnedFpForUrl(initialHost));
         setupContainer.addView(fpInput);
 
         Button connectBtn = makeButton("CONNECT HOST", 0xFFD71921);
@@ -262,8 +255,6 @@ public class MainActivity extends Activity {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 String target = hostInput.getText().toString().trim();
                 String fp = fpInput.getText().toString().trim().toLowerCase(Locale.US);
-                prefs.edit().putString(KEY_PINNED_FP, fp).apply();
-                pinnedCertFp = fp;
                 if (target.isEmpty()) {
                     discoveryLog.setText("Enter a host URL.");
                     return;
@@ -277,7 +268,14 @@ public class MainActivity extends Activity {
                     discoveryLog.setText(warn);
                     return;
                 }
-                openHost(target);
+                String normalized = OriginPin.normalizeHostUrl(target);
+                if (originKeyForUrl(normalized).isEmpty()) {
+                    discoveryLog.setText("Invalid host URL: " + target);
+                    return;
+                }
+                setPinnedFpForUrl(normalized, fp);
+                pinnedCertFp = fp;
+                openHost(normalized);
             }
         });
         setupContainer.addView(connectBtn);
@@ -289,6 +287,9 @@ public class MainActivity extends Activity {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 String usbUrl = "http://127.0.0.1:9443";
                 hostInput.setText(usbUrl);
+                String usbFp = getPinnedFpForUrl(usbUrl);
+                fpInput.setText(usbFp);
+                pinnedCertFp = usbFp;
                 openHost(usbUrl);
             }
         });
@@ -368,14 +369,23 @@ public class MainActivity extends Activity {
             @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return !isPinnedOrigin(url);
+                if (!isPinnedOrigin(url)) {
+                    lastKnownWebUrl = "";
+                    return true;
+                }
+                return false;
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (Build.VERSION.SDK_INT >= 21 && request != null && request.getUrl() != null) {
-                    return !isPinnedOrigin(request.getUrl().toString());
+                    if (!isPinnedOrigin(request.getUrl().toString())) {
+                        lastKnownWebUrl = "";
+                        return true;
+                    }
+                    return false;
                 }
+                lastKnownWebUrl = "";
                 return true;
             }
 
@@ -391,7 +401,6 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                lastKnownWebUrl = "";
                 // Strictly refuse blanket SSL bypass: only proceed when the failing URL matches
                 // the paired host origin AND the peer leaf certificate SHA-256 matches pinnedCertFp
                 // in constant time.
@@ -400,21 +409,28 @@ public class MainActivity extends Activity {
                     return;
                 }
                 handler.cancel();
-                uiHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        showSetup();
-                        if (discoveryLog != null) {
-                            discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
+                String errUrl = error != null ? error.getUrl() : null;
+                boolean isMainFrame = lastKnownWebUrl.isEmpty() || (errUrl != null && errUrl.equals(lastKnownWebUrl));
+                if (isMainFrame) {
+                    lastKnownWebUrl = "";
+                    uiHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showSetup();
+                            if (discoveryLog != null) {
+                                discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
+                            }
                         }
-                    }
-                });
+                    });
+                }
             }
 
             @SuppressWarnings("deprecation")
             @Override
             public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-                lastKnownWebUrl = "";
+                if (failingUrl != null && failingUrl.equals(lastKnownWebUrl)) {
+                    lastKnownWebUrl = "";
+                }
             }
 
             @Override
@@ -514,12 +530,98 @@ public class MainActivity extends Activity {
         return OriginPin.cleartextWarningIfBlocked(Build.VERSION.SDK_INT, rawUrl);
     }
 
-    private void openHost(String rawUrl) {
+    private String originKeyForUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            return "";
+        }
         String normalized = OriginPin.normalizeHostUrl(rawUrl);
         Uri uri = Uri.parse(normalized);
+        if (uri == null) {
+            return "";
+        }
         String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
         String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
         if ((!"http".equals(scheme) && !"https".equals(scheme)) || host.isEmpty() || uri.getUserInfo() != null) {
+            return "";
+        }
+        int port = effectivePort(scheme, uri.getPort());
+        if (port < 1 || port > 65535) {
+            return "";
+        }
+        String hostPart = (host.indexOf(':') >= 0 && !host.startsWith("["))
+                ? ("[" + host + "]")
+                : host;
+        return scheme + "://" + hostPart + ":" + port;
+    }
+
+    private JSONObject loadOriginPinsObject() {
+        String raw = prefs.getString(KEY_PINNED_FPS, "");
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                return new JSONObject(raw);
+            } catch (Throwable ignored) {}
+        }
+        JSONObject map = new JSONObject();
+        // One-time migration of legacy single pin only for the previously saved host origin.
+        String legacyFp = prefs.getString(KEY_PINNED_FP, "").trim().toLowerCase(Locale.US);
+        String savedHost = prefs.getString(KEY_HOST, "");
+        if (!legacyFp.isEmpty() && !savedHost.isEmpty() && isValidSha256Hex(legacyFp)) {
+            String key = originKeyForUrl(savedHost);
+            if (!key.isEmpty()) {
+                try {
+                    map.put(key, legacyFp);
+                    prefs.edit()
+                            .putString(KEY_PINNED_FPS, map.toString())
+                            .remove(KEY_PINNED_FP)
+                            .apply();
+                } catch (Throwable ignored) {}
+            }
+        }
+        return map;
+    }
+
+    private String getPinnedFpForUrl(String rawUrl) {
+        String key = originKeyForUrl(rawUrl);
+        if (key.isEmpty()) {
+            return "";
+        }
+        String fp = loadOriginPinsObject().optString(key, "").trim().toLowerCase(Locale.US);
+        return isValidSha256Hex(fp) ? fp : "";
+    }
+
+    private void setPinnedFpForUrl(String rawUrl, String fp) {
+        String key = originKeyForUrl(rawUrl);
+        if (key.isEmpty()) {
+            return;
+        }
+        JSONObject map = loadOriginPinsObject();
+        String clean = fp != null ? fp.trim().toLowerCase(Locale.US) : "";
+        try {
+            if (clean.isEmpty()) {
+                map.remove(key);
+            } else if (isValidSha256Hex(clean)) {
+                map.put(key, clean);
+            } else {
+                return;
+            }
+            prefs.edit()
+                    .putString(KEY_PINNED_FPS, map.toString())
+                    .remove(KEY_PINNED_FP)
+                    .apply();
+        } catch (Throwable ignored) {}
+    }
+
+    private void openHost(String rawUrl) {
+        String normalized = OriginPin.normalizeHostUrl(rawUrl);
+        Uri uri = Uri.parse(normalized);
+        String scheme = uri != null && uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+        String host = uri != null && uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+        int port = effectivePort(scheme, uri != null ? uri.getPort() : -1);
+        if ((!"http".equals(scheme) && !"https".equals(scheme))
+                || host.isEmpty()
+                || (uri != null && uri.getUserInfo() != null)
+                || port < 1
+                || port > 65535) {
             showSetup();
             discoveryLog.setText("Invalid host URL: " + rawUrl);
             return;
@@ -531,13 +633,13 @@ public class MainActivity extends Activity {
             return;
         }
 
-        lastKnownWebUrl = "";
         if (webView != null) {
             webView.stopLoading();
         }
         pinnedScheme = scheme;
         pinnedHost = host;
-        pinnedPort = effectivePort(scheme, uri.getPort());
+        pinnedPort = port;
+        pinnedCertFp = getPinnedFpForUrl(normalized);
         prefs.edit().putString(KEY_HOST, normalized).apply();
         saveProfile(normalized);
 
@@ -545,6 +647,7 @@ public class MainActivity extends Activity {
         webView.setVisibility(View.VISIBLE);
         webView.onResume();
         webView.resumeTimers();
+        lastKnownWebUrl = "";
         webView.loadUrl(normalized);
         applyImmersive(true);
     }
@@ -637,6 +740,9 @@ public class MainActivity extends Activity {
                         discoveryLog.setText(warn);
                         return;
                     }
+                    String profFp = getPinnedFpForUrl(profileUrl);
+                    fpInput.setText(profFp);
+                    pinnedCertFp = profFp;
                     openHost(profileUrl);
                 }
             });
@@ -667,6 +773,9 @@ public class MainActivity extends Activity {
             }
             discoveredHosts.put(host.url, merged);
         } else {
+            if (discoveredHosts.size() >= MAX_DISCOVERED_HOSTS) {
+                return;
+            }
             discoveredHosts.put(host.url, host);
         }
         renderDiscoveredHosts();
@@ -700,13 +809,13 @@ public class MainActivity extends Activity {
     }
 
     private void selectDiscoveredHost(DiscoveredHost host) {
+        String prevOrigin = originKeyForUrl(hostInput.getText().toString());
+        String nextOrigin = originKeyForUrl(host.url);
         hostInput.setText(host.url);
-        String currentFp = fpInput.getText().toString().trim();
-        boolean populatedFp = false;
-        // Populate fpInput ONLY if empty AND certFp is a valid 64-hex SHA-256 string (never truncated mDNS fp=).
-        if (currentFp.isEmpty() && isValidSha256Hex(host.certFp)) {
-            fpInput.setText(host.certFp.toLowerCase(Locale.US));
-            populatedFp = true;
+        // Never silently auto-fill fpInput from unauthenticated UDP beacons; reset to the
+        // origin's previously saved pin when switching origins.
+        if (!nextOrigin.equals(prevOrigin)) {
+            fpInput.setText(getPinnedFpForUrl(host.url));
         }
         StringBuilder msg = new StringBuilder();
         String warn = getCleartextWarningIfBlocked(host.url);
@@ -714,8 +823,8 @@ public class MainActivity extends Activity {
             msg.append(warn).append('\n');
         }
         msg.append("Selected: ").append(host.url);
-        if (populatedFp) {
-            msg.append("\nLoaded TOFU SHA-256 fingerprint from UDP beacon.");
+        if ("BEACON".equals(host.source) || (host.certFp != null && !host.certFp.isEmpty())) {
+            msg.append("\nWARNING: UDP beacons are unauthenticated; verify the 64-hex SHA-256 fingerprint from the host admin UI or QR scan before pinning.");
         } else if (host.tls && fpInput.getText().toString().trim().isEmpty()) {
             msg.append("\nTip: Enter 64-hex SHA-256 fingerprint if host uses a self-signed certificate.");
         }
@@ -734,6 +843,7 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        final int gen = scanGen.incrementAndGet();
         scanning = true;
         discoveredHosts.clear();
         renderDiscoveredHosts();
@@ -748,7 +858,7 @@ public class MainActivity extends Activity {
 
                     @Override
                     public void onServiceFound(NsdServiceInfo service) {
-                        enqueueResolve(service);
+                        enqueueResolve(service, gen);
                     }
 
                     @Override
@@ -762,7 +872,9 @@ public class MainActivity extends Activity {
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
-                                stopDiscovery();
+                                if (gen == scanGen.get()) {
+                                    stopDiscovery();
+                                }
                             }
                         });
                     }
@@ -772,7 +884,9 @@ public class MainActivity extends Activity {
                         uiHandler.post(new Runnable() {
                             @Override
                             public void run() {
-                                stopDiscovery();
+                                if (gen == scanGen.get()) {
+                                    stopDiscovery();
+                                }
                             }
                         });
                     }
@@ -780,6 +894,8 @@ public class MainActivity extends Activity {
                 nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener);
             } catch (Throwable t) {
                 discoveryLog.setText("mDNS error: " + t.getMessage());
+                stopDiscovery();
+                return;
             }
         }
 
@@ -789,8 +905,17 @@ public class MainActivity extends Activity {
             public void run() {
                 DatagramSocket sock = null;
                 try {
-                    sock = new DatagramSocket();
-                    activeBeaconSocket = sock;
+                    DatagramSocket created = new DatagramSocket();
+                    synchronized (beaconLock) {
+                        if (!scanning || gen != scanGen.get()) {
+                            try {
+                                created.close();
+                            } catch (Throwable ignored) {}
+                            return;
+                        }
+                        activeBeaconSocket = created;
+                        sock = created;
+                    }
                     sock.setBroadcast(true);
                     sock.setSoTimeout(2500);
                     byte[] msg = "CYBERDECK_DISCOVER".getBytes("UTF-8");
@@ -800,7 +925,7 @@ public class MainActivity extends Activity {
 
                     byte[] buf = new byte[4096];
                     long deadlineMs = System.currentTimeMillis() + (SCAN_WINDOW_MS - 500L);
-                    while (scanning && System.currentTimeMillis() < deadlineMs) {
+                    while (scanning && gen == scanGen.get() && System.currentTimeMillis() < deadlineMs) {
                         DatagramPacket resp = new DatagramPacket(buf, buf.length);
                         try {
                             sock.receive(resp);
@@ -809,12 +934,16 @@ public class MainActivity extends Activity {
                         }
                         String body = new String(resp.getData(), 0, resp.getLength(), "UTF-8").trim();
                         if (!body.isEmpty()) {
-                            parseBeaconResponse(body, resp.getAddress());
+                            parseBeaconResponse(body, resp.getAddress(), gen);
                         }
                     }
                 } catch (Throwable ignored) {
                 } finally {
-                    activeBeaconSocket = null;
+                    synchronized (beaconLock) {
+                        if (sock != null && activeBeaconSocket == sock) {
+                            activeBeaconSocket = null;
+                        }
+                    }
                     if (sock != null) {
                         try {
                             sock.close();
@@ -825,12 +954,30 @@ public class MainActivity extends Activity {
         }, "cyberdeck-beacon-scan").start();
 
         // Strictly release MulticastLock after bounded 8s scan.
-        uiHandler.removeCallbacks(stopDiscoveryRunnable);
-        uiHandler.postDelayed(stopDiscoveryRunnable, SCAN_WINDOW_MS);
+        if (pendingStopRunnable != null) {
+            uiHandler.removeCallbacks(pendingStopRunnable);
+        }
+        pendingStopRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (gen != scanGen.get()) {
+                    return;
+                }
+                stopDiscovery();
+                if (discoveryLog != null) {
+                    int count = discoveredHosts.size();
+                    String current = discoveryLog.getText() != null ? discoveryLog.getText().toString() : "";
+                    if (current.startsWith("Scanning LAN")) {
+                        discoveryLog.setText("Scan complete: " + count + " host(s) discovered.");
+                    }
+                }
+            }
+        };
+        uiHandler.postDelayed(pendingStopRunnable, SCAN_WINDOW_MS);
     }
 
-    private void enqueueResolve(NsdServiceInfo service) {
-        if (service == null || !scanning) {
+    private void enqueueResolve(NsdServiceInfo service, int gen) {
+        if (service == null || !scanning || gen != scanGen.get()) {
             return;
         }
         NsdServiceInfo next = null;
@@ -838,31 +985,31 @@ public class MainActivity extends Activity {
             if (!resolvingService) {
                 resolvingService = true;
                 next = service;
-            } else {
+            } else if (pendingResolves.size() < MAX_PENDING_RESOLVES) {
                 pendingResolves.add(service);
             }
         }
         if (next != null) {
-            startResolve(next);
+            startResolve(next, gen);
         }
     }
 
-    private void resolveNextService() {
+    private void resolveNextService(int gen) {
         NsdServiceInfo next = null;
         synchronized (resolveLock) {
-            if (scanning && !pendingResolves.isEmpty()) {
+            if (scanning && gen == scanGen.get() && !pendingResolves.isEmpty()) {
                 next = pendingResolves.remove(0);
             } else {
                 resolvingService = false;
             }
         }
         if (next != null) {
-            startResolve(next);
+            startResolve(next, gen);
         }
     }
 
-    private void startResolve(NsdServiceInfo service) {
-        if (nsdManager == null || !scanning) {
+    private void startResolve(NsdServiceInfo service, final int gen) {
+        if (nsdManager == null || !scanning || gen != scanGen.get()) {
             synchronized (resolveLock) {
                 resolvingService = false;
                 pendingResolves.clear();
@@ -873,7 +1020,7 @@ public class MainActivity extends Activity {
             nsdManager.resolveService(service, new NsdManager.ResolveListener() {
                 @Override
                 public void onResolveFailed(NsdServiceInfo info, int code) {
-                    resolveNextService();
+                    resolveNextService(gen);
                 }
 
                 @Override
@@ -881,7 +1028,7 @@ public class MainActivity extends Activity {
                     try {
                         InetAddress hostAddr = info != null ? info.getHost() : null;
                         int port = info != null ? info.getPort() : 0;
-                        if (hostAddr != null && port > 0) {
+                        if (hostAddr != null && port >= 1 && port <= 65535) {
                             String ip = hostAddr.getHostAddress();
                             if (ip != null && !ip.isEmpty()) {
                                 String hostPart = (ip.indexOf(':') >= 0 && !ip.startsWith("["))
@@ -910,6 +1057,9 @@ public class MainActivity extends Activity {
                                 uiHandler.post(new Runnable() {
                                     @Override
                                     public void run() {
+                                        if (!scanning || gen != scanGen.get()) {
+                                            return;
+                                        }
                                         addDiscoveredHost(new DiscoveredHost(fullUrl, label, "", finalTls, "mDNS"));
                                     }
                                 });
@@ -917,21 +1067,106 @@ public class MainActivity extends Activity {
                         }
                     } catch (Throwable ignored) {
                     } finally {
-                        resolveNextService();
+                        resolveNextService(gen);
                     }
                 }
             });
         } catch (Throwable t) {
-            resolveNextService();
+            resolveNextService(gen);
         }
     }
 
-    private void parseBeaconResponse(String body, InetAddress senderAddr) {
+    private static int parseStrictPort(String rawPort) {
+        if (rawPort == null || rawPort.isEmpty() || rawPort.length() > 5) {
+            return -1;
+        }
+        int val = 0;
+        for (int i = 0; i < rawPort.length(); i++) {
+            char c = rawPort.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            val = val * 10 + (c - '0');
+        }
+        return (val >= 1 && val <= 65535) ? val : -1;
+    }
+
+    private static String sanitizeBeaconHostPort(String raw, int defaultPort) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.US);
+        String addr;
+        if (lower.startsWith("http://")) {
+            addr = trimmed.substring(7);
+        } else if (lower.startsWith("https://")) {
+            addr = trimmed.substring(8);
+        } else {
+            addr = trimmed;
+        }
+        if (addr.isEmpty()) {
+            return "";
+        }
+        for (int i = 0; i < addr.length(); i++) {
+            char c = addr.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '@' || c == '/' || c == '?' || c == '#' || c == '\\') {
+                return "";
+            }
+        }
+        String host;
+        int port;
+        if (addr.charAt(0) == '[') {
+            int close = addr.indexOf(']');
+            if (close <= 1) {
+                return "";
+            }
+            String inner = addr.substring(1, close);
+            if (inner.indexOf('[') >= 0 || inner.indexOf(']') >= 0) {
+                return "";
+            }
+            host = "[" + inner + "]";
+            String rest = addr.substring(close + 1);
+            if (rest.isEmpty()) {
+                port = defaultPort;
+            } else if (rest.charAt(0) == ':' && rest.length() > 1) {
+                port = parseStrictPort(rest.substring(1));
+            } else {
+                return "";
+            }
+        } else {
+            if (addr.indexOf('[') >= 0 || addr.indexOf(']') >= 0) {
+                return "";
+            }
+            int colon = addr.indexOf(':');
+            if (colon < 0) {
+                host = addr;
+                port = defaultPort;
+            } else if (addr.indexOf(':', colon + 1) >= 0) {
+                return "";
+            } else {
+                host = addr.substring(0, colon);
+                port = parseStrictPort(addr.substring(colon + 1));
+            }
+        }
+        if (host.isEmpty() || port < 1 || port > 65535) {
+            return "";
+        }
+        return host + ":" + port;
+    }
+
+    private void parseBeaconResponse(String body, InetAddress senderAddr, final int gen) {
         try {
             JSONObject obj = new JSONObject(body);
             String hostId = obj.optString("hostId", "").trim();
             String hostname = obj.optString("hostname", "").trim();
             int port = obj.optInt("port", 0);
+            if (port < 0 || port > 65535) {
+                return;
+            }
             boolean tls = obj.optBoolean("tls", false);
             String rawFp = obj.optString("certFp", "").trim().toLowerCase(Locale.US);
             final String validFp = isValidSha256Hex(rawFp) ? rawFp : "";
@@ -940,14 +1175,15 @@ public class MainActivity extends Activity {
             List<String> targets = new ArrayList<String>();
             JSONArray hostsArr = obj.optJSONArray("hosts");
             if (hostsArr != null) {
-                for (int i = 0; i < hostsArr.length(); i++) {
+                int limit = Math.min(hostsArr.length(), MAX_DISCOVERED_HOSTS);
+                for (int i = 0; i < limit; i++) {
                     String entry = hostsArr.optString(i, "").trim();
                     if (!entry.isEmpty()) {
                         targets.add(entry);
                     }
                 }
             }
-            if (targets.isEmpty() && senderAddr != null && port > 0) {
+            if (targets.isEmpty() && senderAddr != null && port >= 1 && port <= 65535) {
                 String senderIp = senderAddr.getHostAddress();
                 if (senderIp != null && !senderIp.isEmpty()) {
                     String hostPart = (senderIp.indexOf(':') >= 0 && !senderIp.startsWith("["))
@@ -959,19 +1195,16 @@ public class MainActivity extends Activity {
 
             String displayName = !hostname.isEmpty() ? hostname : (!hostId.isEmpty() ? hostId : "Cyberdeck");
             final List<DiscoveredHost> parsed = new ArrayList<DiscoveredHost>();
-            for (int i = 0; i < targets.size(); i++) {
-                String addr = OriginPin.stripHttpScheme(targets.get(i));
-                if (addr.isEmpty()) {
+            for (int i = 0; i < targets.size() && parsed.size() < MAX_DISCOVERED_HOSTS; i++) {
+                String hostPort = sanitizeBeaconHostPort(targets.get(i), port);
+                if (hostPort.isEmpty()) {
                     continue;
                 }
-                if (addr.indexOf(':') < 0 && port > 0) {
-                    addr = addr + ":" + port;
-                }
-                String fullUrl = scheme + addr;
+                String fullUrl = scheme + hostPort;
                 StringBuilder label = new StringBuilder();
                 label.append(displayName).append(" (").append(fullUrl).append(") [BEACON]");
                 if (!validFp.isEmpty()) {
-                    label.append(" [PIN]");
+                    label.append(" [UNVERIFIED FP]");
                 }
                 parsed.add(new DiscoveredHost(fullUrl, label.toString(), validFp, tls, "BEACON"));
             }
@@ -980,6 +1213,9 @@ public class MainActivity extends Activity {
                 uiHandler.post(new Runnable() {
                     @Override
                     public void run() {
+                        if (!scanning || gen != scanGen.get()) {
+                            return;
+                        }
                         for (int i = 0; i < parsed.size(); i++) {
                             addDiscoveredHost(parsed.get(i));
                         }
@@ -1020,14 +1256,21 @@ public class MainActivity extends Activity {
     }
 
     private void stopDiscovery() {
+        scanGen.incrementAndGet();
         scanning = false;
-        uiHandler.removeCallbacks(stopDiscoveryRunnable);
+        if (pendingStopRunnable != null) {
+            uiHandler.removeCallbacks(pendingStopRunnable);
+            pendingStopRunnable = null;
+        }
         synchronized (resolveLock) {
             resolvingService = false;
             pendingResolves.clear();
         }
-        DatagramSocket sock = activeBeaconSocket;
-        activeBeaconSocket = null;
+        DatagramSocket sock;
+        synchronized (beaconLock) {
+            sock = activeBeaconSocket;
+            activeBeaconSocket = null;
+        }
         if (sock != null) {
             try {
                 sock.close();
@@ -1106,7 +1349,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) {
+        if (webView != null && webView.getVisibility() == View.VISIBLE) {
             webView.onResume();
             webView.resumeTimers();
         }

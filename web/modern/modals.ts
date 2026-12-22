@@ -1,4 +1,5 @@
 import { CyberdeckClient } from "../runtime/client";
+import { safeStorageGet, safeStorageSet } from "../runtime/format";
 import { AmbientController } from "./ambient";
 import { createIcon, setBtnContent } from "./icons";
 import { nativeKeepScreenOn, nativeVibrate, refreshNativeBadges } from "./native-bridge";
@@ -22,7 +23,7 @@ export const THEME_META: Array<{ id: string; label: string; desc: string; swatch
 ];
 
 export function initSavedTheme(): string {
-  const rawSaved = localStorage.getItem(THEME_KEY) || "dark";
+  const rawSaved = safeStorageGet(THEME_KEY) || "dark";
   const saved = THEMES.indexOf(rawSaved) >= 0 ? rawSaved : "dark";
   document.documentElement.setAttribute("data-theme", saved);
   return saved;
@@ -73,7 +74,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
 
   const applyTheme = (next: string): void => {
     document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem(THEME_KEY, next);
+    safeStorageSet(THEME_KEY, next);
     if (store.state.activeThemePack) {
       store.state.activeThemePack = { ...store.state.activeThemePack, baseTheme: next };
       setRuntimeThemePack(store.state.activeThemePack);
@@ -540,7 +541,11 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
               showToast("QR share failed: " + (err?.message || "failed"), "error");
               return;
             }
-            if (img && res.qrPngDataUri) {
+            if (
+              img &&
+              typeof res.qrPngDataUri === "string" &&
+              res.qrPngDataUri.indexOf("data:image/png;base64,") === 0
+            ) {
               img.src = res.qrPngDataUri;
               img.classList.remove("hidden");
             }

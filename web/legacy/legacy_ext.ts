@@ -1,4 +1,5 @@
 import { CyberdeckClient } from "../runtime/client";
+import { clearImageSrc, parseISODateMs } from "../runtime/format";
 import {
   drawCoreMatrix,
   drawDotText5x7,
@@ -170,7 +171,6 @@ export class LegacyExtController {
   private watchCrop = "0,0,480,320";
   private aodOpen = false;
   private aodDim = false;
-  private aodTimer: any = null;
 
   private lastCoreKey = "";
   private lastVuKey = "";
@@ -446,7 +446,7 @@ export class LegacyExtController {
       watchImg.onerror = function () {
         if (!self.watchStreaming) return;
         self.watchStreaming = false;
-        watchImg.removeAttribute("src");
+        clearImageSrc(watchImg);
         watchImg.className = "l-mirror hidden";
         var idle = b.byId("l-watch-idle");
         if (idle) {
@@ -465,13 +465,13 @@ export class LegacyExtController {
     var cardSvg = b.byId("l-card-svg");
     if (cardSvg) {
       cardSvg.onclick = function () {
-        window.open("/api/v1/deck/card.svg" + b.client.authQuery(), "_blank");
+        window.open("/api/v1/deck/card.svg" + b.client.authQuery(), "_blank", "noopener,noreferrer");
       };
     }
     var cardPng = b.byId("l-card-png");
     if (cardPng) {
       cardPng.onclick = function () {
-        window.open("/api/v1/deck/card.png" + b.client.authQuery(), "_blank");
+        window.open("/api/v1/deck/card.png" + b.client.authQuery(), "_blank", "noopener,noreferrer");
       };
     }
 
@@ -598,7 +598,7 @@ export class LegacyExtController {
     }
     if (this.focus && (this.focus.mode === "work" || this.focus.mode === "break")) {
       if (this.focus.endsAt) {
-        var ms = Date.parse(this.focus.endsAt) - new Date().getTime();
+        var ms = parseISODateMs(this.focus.endsAt) - new Date().getTime();
         if (!isNaN(ms)) {
           this.focus.remainingSec = Math.max(0, Math.ceil(ms / 1000));
         }
@@ -666,6 +666,7 @@ export class LegacyExtController {
   }
 
   private fetchGitStatus(): void {
+    if (!this.gitWidgetId) return;
     var self = this;
     this.bridge.client.getGitStatus(this.gitWidgetId, function (err, _s, st) {
       if (err) {
@@ -1067,7 +1068,7 @@ export class LegacyExtController {
       var rem = Math.max(0, Math.round(Number(f.remainingSec) || 0));
       bannerText = (f.mode === "work" ? "WORK " : "BRK ") + pad2(Math.floor(rem / 60)) + ":" + pad2(rem % 60);
     } else if (f.nextMeeting && f.nextMeeting.start) {
-      var ms = Date.parse(f.nextMeeting.start) - new Date().getTime();
+      var ms = parseISODateMs(f.nextMeeting.start) - new Date().getTime();
       if (!isNaN(ms) && ms > 0) {
         var mins = Math.min(99, Math.floor(ms / 60000));
         var secs = Math.floor((ms % 60000) / 1000);
@@ -1122,7 +1123,9 @@ export class LegacyExtController {
       var box = b.byId("l-qr-box");
       var img = b.byId("l-qr-img");
       var urlEl = b.byId("l-qr-url");
-      if (img && data.qrPngDataUri) img.src = data.qrPngDataUri;
+      if (img && typeof data.qrPngDataUri === "string" && data.qrPngDataUri.indexOf("data:image/png;base64,") === 0) {
+        img.src = data.qrPngDataUri;
+      }
       if (urlEl) urlEl.textContent = data.url || "";
       if (box) box.className = "l-qr-box";
     });
@@ -1250,7 +1253,7 @@ export class LegacyExtController {
       img.src = "/api/v1/mirror/stream" + q + sep + "w=640&fps=2&q=65&crop=" + encodeURIComponent(this.watchCrop);
       if (btn) { btn.textContent = "STOP"; btn.className = "l-btn l-btn-accent"; }
     } else {
-      img.removeAttribute("src");
+      clearImageSrc(img);
       img.className = "l-mirror hidden";
       if (idle) {
         idle.className = "l-muted";
@@ -1489,23 +1492,14 @@ export class LegacyExtController {
 
   private openAOD(): void {
     var b = this.bridge;
-    var self = this;
     this.aodOpen = true;
     var scr = b.byId("l-oled");
     if (scr) scr.className = this.aodDim ? "l-oled l-oled-dim" : "l-oled";
     this.renderAOD();
-    if (this.aodTimer) window.clearInterval(this.aodTimer);
-    this.aodTimer = window.setInterval(function () {
-      if (self.aodOpen && !b.isHidden()) self.renderAOD();
-    }, 1000);
   }
 
   private closeAOD(): void {
     this.aodOpen = false;
-    if (this.aodTimer) {
-      window.clearInterval(this.aodTimer);
-      this.aodTimer = null;
-    }
     var scr = this.bridge.byId("l-oled");
     if (scr) scr.className = "l-oled hidden";
   }
