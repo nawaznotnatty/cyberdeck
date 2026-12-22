@@ -33,7 +33,22 @@ const SVG_PATHS: Record<string, string> = {
   shield: '<path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/>',
   sliders: '<line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/>',
   server: '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="7" cy="17" r="1" fill="currentColor" stroke="none"/>',
+  folder: '<path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  activity: '<polyline points="22,12 18,12 15,20 9,4 6,12 2,12"/>',
+  "eye-off": '<path d="M17.94 17.94A10.1 10.1 0 0 1 12 19c-6 0-9.5-7-9.5-7a17.6 17.6 0 0 1 4.1-5.1"/><path d="M9.9 5.2A9.8 9.8 0 0 1 12 5c6 0 9.5 7 9.5 7a17.6 17.6 0 0 1-2.5 3.6"/><line x1="3" y1="3" x2="21" y2="21"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="9" y1="12" x2="21" y2="12"/>',
+  layers: '<polygon points="12,3 2,8 12,13 22,8"/><polyline points="2,13 12,18 22,13"/><polyline points="2,18 12,23 22,18"/>',
+  "check-square": '<rect x="4" y="4" width="16" height="16" rx="2"/><polyline points="8.5,12.5 11,15 15.5,9.5"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 8.5-3 8.5h18s-3-1.5-3-8.5"/><path d="M13.7 20a2 2 0 0 1-3.4 0"/>',
+  search: '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  command: '<path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/>',
+  "chevron-down": '<polyline points="6,9 12,15 18,9"/>',
+  "chevron-right": '<polyline points="9,6 15,12 9,18"/>',
+  zap: '<polygon points="13,2 4,14 12,14 11,22 20,10 12,10"/>',
 };
+
+export const ICON_NAMES: readonly string[] = Object.freeze(Object.keys(SVG_PATHS));
 
 export function createIcon(name: string, size = 18): SVGSVGElement {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -86,10 +101,16 @@ export function createDotWordmark(text: string, dotRadius = 1.4, pitch = 3.6): S
   return svg;
 }
 
-export function setBtnContent(btn: HTMLElement, iconName: string, label: string): void {
+export function setBtnContent(
+  btn: HTMLElement,
+  iconName: string,
+  label: string,
+  hideLabelOnMobile = false
+): void {
   btn.innerHTML = "";
   btn.appendChild(createIcon(iconName, 16));
   const txt = document.createElement("span");
+  if (hideLabelOnMobile) txt.className = "btn-label-mobile-hide";
   txt.textContent = label;
   btn.appendChild(txt);
 }

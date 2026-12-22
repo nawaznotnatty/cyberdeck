@@ -8,7 +8,7 @@ import {
   formatShortDate,
   formatTime,
 } from "../../runtime/dotmatrix";
-import { MultiSpanWidget, TelemetrySnapshot } from "../../runtime/types";
+import { MultiSpanWidget, SparkTimeframe, TelemetrySnapshot } from "../../runtime/types";
 import { AppStore, getActivePage, getDotShape, getPalette, getResolvedPageWidgets, getTheme } from "../store";
 import { createEmptyState, el } from "../ui";
 import { TileContext, TileContextMeta, TileRenderer } from "./context";
@@ -43,7 +43,50 @@ interface ProcDomCache {
 const sensorsCache = new WeakMap<HTMLElement, SensorDomCache>();
 const procsCache = new WeakMap<HTMLElement, ProcDomCache>();
 
+const SPARK_TIMEFRAMES: ReadonlyArray<{ tf: SparkTimeframe; limit: number }> = [
+  { tf: "1M", limit: 60 },
+  { tf: "5M", limit: 180 },
+  { tf: "15M", limit: 360 },
+  { tf: "1H", limit: 600 },
+];
+const sparkTimeframeMap = new Map<string, SparkTimeframe>();
+const sparkRemoteHistoryMap = new Map<string, { metric: string; points: number[] }>();
+
 let lastClockMinuteKey = "";
+
+export function downsamplePoints(pts: number[], maxPoints = 120): number[] {
+  if (!Array.isArray(pts) || pts.length === 0) return [];
+  const cap = Math.max(1, Math.floor(maxPoints));
+  if (pts.length <= cap) return pts.slice();
+  if (cap === 1) return [Number(pts[pts.length - 1]) || 0];
+  const out: number[] = [];
+  const lastIdx = pts.length - 1;
+  for (let i = 0; i < cap; i++) {
+    const idx = Math.round((i / (cap - 1)) * lastIdx);
+    const val = Number(pts[idx]);
+    out.push(isFinite(val) ? val : 0);
+  }
+  return out;
+}
+
+function getSparkTimeframe(widgetId: string): SparkTimeframe {
+  return sparkTimeframeMap.get(widgetId) || "1M";
+}
+
+function getDisplaySparkPoints(
+  widgetId: string,
+  metric: string,
+  histories: Record<string, number[]>
+): number[] {
+  const tf = getSparkTimeframe(widgetId);
+  if (tf !== "1M") {
+    const cached = sparkRemoteHistoryMap.get(widgetId);
+    if (cached && cached.metric === metric && cached.points.length > 0) {
+      return cached.points;
+    }
+  }
+  return histories[metric] || histories.cpu || [];
+}
 
 export function invalidateClockCache(): void {
   lastClockMinuteKey = "";
@@ -319,7 +362,7 @@ export function paintTelemetryTileCanvas(node: HTMLElement, w: MultiSpanWidget, 
     if (ds) ds.textContent = dateStr;
   } else if (w.type === "sparkline") {
     const metric = String(w.config?.metric || "cpu");
-    const pts = ctx.state.metricHistories[metric] || ctx.state.metricHistories.cpu;
+    const pts = getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
     const cv = node.querySelector<HTMLCanvasElement>("canvas.spark-canvas");
     if (cv) {
       drawSparkline(cv, normalizeSparkPoints(metric, pts), pal.fg, pal.accent, 80, pal.grid, shape);
@@ -398,7 +441,7 @@ export function updateLiveMeters(store: AppStore, ctxMeta?: TileContextMeta): vo
     if (w.type === "sparkline") {
       const metric = String(w.config?.metric || "cpu");
       const val = metricRawValue(state.telemetry, metric);
-      const pts = state.metricHistories[metric] || state.metricHistories.cpu;
+      const pts = getDisplaySparkPoints(w.id, metric, state.metricHistories);
       const peak = pts.length ? maxInArray(pts, -Infinity) : val;
       const ve = document.getElementById("val-" + w.id);
       if (ve) ve.textContent = formatMetricDisplay(metric, val);
@@ -489,28 +532,164 @@ export const telemetryTilesRenderer: TileRenderer = {
       }
       case "sparkline": {
         const metric = String(w.config?.metric || "cpu");
-        const pts = ctx.state.metricHistories[metric] || ctx.state.metricHistories.cpu;
+        const activeTf = getSparkTimeframe(w.id);
+        const pts = getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
         const cur = metricRawValue(ctx.state.telemetry, metric);
         const peakVal = pts.length ? maxInArray(pts, -Infinity) : cur;
+
+        const tfBar = document.createElement("div");
+        tfBar.className = "spark-tf-bar";
+        tfBar.setAttribute("role", "group");
+        tfBar.setAttribute("aria-label", `${w.title} timeframe`);
+
         const topRow = document.createElement("div");
         topRow.className = "spark-head-row";
         const val = document.createElement("div");
         val.className = "tile-val";
         val.id = "val-" + w.id;
         val.textContent = formatMetricDisplay(metric, cur);
+
+        const rightMeta = document.createElement("div");
+        rightMeta.style.display = "flex";
+        rightMeta.style.flexWrap = "wrap";
+        rightMeta.style.alignItems = "center";
+        rightMeta.style.justifyContent = "flex-end";
+        rightMeta.style.gap = "6px";
+
+        const readout = document.createElement("span");
+        readout.id = "crosshair-" + w.id;
+        readout.className = "spark-readout hidden";
+        readout.setAttribute("aria-live", "polite");
+
         const pk = document.createElement("span");
         pk.className = "mono spark-peak";
         pk.id = "peak-" + w.id;
         pk.textContent = "PEAK " + formatMetricDisplay(metric, peakVal);
+
+        rightMeta.appendChild(readout);
+        rightMeta.appendChild(pk);
         topRow.appendChild(val);
-        topRow.appendChild(pk);
+        topRow.appendChild(rightMeta);
+
+        const crossWrap = document.createElement("div");
+        crossWrap.className = "spark-crosshair";
+
         const c = document.createElement("canvas");
         c.className = "spark-canvas";
         c.width = 340;
         c.height = 68;
         c.id = "spark-" + w.id;
+
+        const hairline = document.createElement("div");
+        hairline.dataset.role = "spark-hairline";
+        hairline.className = "hidden";
+        hairline.style.position = "absolute";
+        hairline.style.top = "0";
+        hairline.style.bottom = "0";
+        hairline.style.width = "1px";
+        hairline.style.background = "var(--accent)";
+        hairline.style.pointerEvents = "none";
+
+        const updateCrosshair = (clientX: number) => {
+          const activePts = getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
+          if (!activePts.length) {
+            hairline.classList.add("hidden");
+            readout.classList.add("hidden");
+            return;
+          }
+          const rect = crossWrap.getBoundingClientRect();
+          const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+          const norm = Math.max(0, Math.min(1, (ratio * 340 - 6) / (340 - 14)));
+          const idx = activePts.length <= 1 ? 0 : Math.round(norm * (activePts.length - 1));
+          const leftPct =
+            activePts.length <= 1
+              ? ((340 - 6) / 340) * 100
+              : ((6 + (idx / (activePts.length - 1)) * (340 - 14)) / 340) * 100;
+          hairline.style.left = leftPct.toFixed(2) + "%";
+          hairline.classList.remove("hidden");
+
+          const age = activePts.length - 1 - idx;
+          const ageStr = age === 0 ? "NOW" : `-${age}`;
+          readout.textContent = `${formatMetricDisplay(metric, activePts[idx])} (${ageStr} · #${idx + 1}/${activePts.length})`;
+          readout.classList.remove("hidden");
+        };
+
+        const hideCrosshair = () => {
+          hairline.classList.add("hidden");
+          readout.classList.add("hidden");
+        };
+
+        crossWrap.onpointerdown = (ev) => updateCrosshair(ev.clientX);
+        crossWrap.onpointermove = (ev) => updateCrosshair(ev.clientX);
+        crossWrap.onpointerleave = hideCrosshair;
+        crossWrap.onpointercancel = hideCrosshair;
+
+        crossWrap.appendChild(c);
+        crossWrap.appendChild(hairline);
+
+        const tfButtons: HTMLButtonElement[] = [];
+        const syncTfButtons = (selected: SparkTimeframe) => {
+          for (const b of tfButtons) {
+            const isAct = b.dataset.tf === selected;
+            b.className = "btn btn-pill spark-tf-btn" + (isAct ? " btn-crimson" : "");
+            b.setAttribute("aria-pressed", isAct ? "true" : "false");
+          }
+        };
+
+        for (const item of SPARK_TIMEFRAMES) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.dataset.tf = item.tf;
+          btn.className = "btn btn-pill spark-tf-btn" + (activeTf === item.tf ? " btn-crimson" : "");
+          btn.setAttribute("aria-pressed", activeTf === item.tf ? "true" : "false");
+          btn.textContent = item.tf;
+          btn.onclick = () => {
+            sparkTimeframeMap.set(w.id, item.tf);
+            syncTfButtons(item.tf);
+            hideCrosshair();
+            if (item.tf === "1M") {
+              sparkRemoteHistoryMap.delete(w.id);
+              const livePts = getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
+              const pal = getPalette();
+              drawSparkline(c, normalizeSparkPoints(metric, livePts), pal.fg, pal.accent, 80, pal.grid, getDotShape());
+              const nextPeak = livePts.length ? maxInArray(livePts, -Infinity) : metricRawValue(ctx.state.telemetry, metric);
+              pk.textContent = "PEAK " + formatMetricDisplay(metric, nextPeak);
+              ctx.actions.requestJSON("GET", `/api/v1/telemetry/history?limit=${item.limit}`, null, (err, _st, data) => {
+                if (getSparkTimeframe(w.id) !== "1M" || err || !data || !Array.isArray(data.points)) return;
+                if (livePts.length === 0) {
+                  const rawPts = (data.points as TelemetrySnapshot[]).map((pt) => metricRawValue(pt, metric));
+                  const bounded = downsamplePoints(rawPts, 60);
+                  const curPal = getPalette();
+                  drawSparkline(c, normalizeSparkPoints(metric, bounded), curPal.fg, curPal.accent, 80, curPal.grid, getDotShape());
+                  const pVal = bounded.length ? maxInArray(bounded, -Infinity) : metricRawValue(ctx.state.telemetry, metric);
+                  pk.textContent = "PEAK " + formatMetricDisplay(metric, pVal);
+                }
+              });
+              return;
+            }
+            ctx.actions.requestJSON("GET", `/api/v1/telemetry/history?limit=${item.limit}`, null, (err, _st, data) => {
+              if (getSparkTimeframe(w.id) !== item.tf) return;
+              if (err || !data || !Array.isArray(data.points)) {
+                ctx.actions.showToast("History fetch failed", "error");
+                return;
+              }
+              const rawPts = (data.points as TelemetrySnapshot[]).map((pt) => metricRawValue(pt, metric));
+              const bounded = downsamplePoints(rawPts, 120);
+              sparkRemoteHistoryMap.set(w.id, { metric, points: bounded });
+              const pal = getPalette();
+              const displayPts = bounded.length ? bounded : getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
+              drawSparkline(c, normalizeSparkPoints(metric, displayPts), pal.fg, pal.accent, 80, pal.grid, getDotShape());
+              const nextPeak = displayPts.length ? maxInArray(displayPts, -Infinity) : metricRawValue(ctx.state.telemetry, metric);
+              pk.textContent = "PEAK " + formatMetricDisplay(metric, nextPeak);
+            });
+          };
+          tfButtons.push(btn);
+          tfBar.appendChild(btn);
+        }
+
+        body.appendChild(tfBar);
         body.appendChild(topRow);
-        body.appendChild(c);
+        body.appendChild(crossWrap);
         break;
       }
       case "gauge": {
@@ -550,7 +729,21 @@ export const telemetryTilesRenderer: TileRenderer = {
     return body;
   },
   patch(elNode: HTMLElement, w: MultiSpanWidget, ctx: TileContext): boolean {
-    if (w.type === "processes") {
+    if (w.type === "sparkline") {
+      const cv = document.getElementById("spark-" + w.id) as HTMLCanvasElement | null;
+      if (cv && elNode.contains(cv)) {
+        const metric = String(w.config?.metric || "cpu");
+        const pts = getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
+        const cur = metricRawValue(ctx.state.telemetry, metric);
+        const peak = pts.length ? maxInArray(pts, -Infinity) : cur;
+        const ve = document.getElementById("val-" + w.id);
+        if (ve) ve.textContent = formatMetricDisplay(metric, cur);
+        const pe = document.getElementById("peak-" + w.id);
+        if (pe) pe.textContent = "PEAK " + formatMetricDisplay(metric, peak);
+        drawSparkline(cv, normalizeSparkPoints(metric, pts), ctx.meta.palette.fg, ctx.meta.palette.accent, 80, ctx.meta.palette.grid, ctx.meta.dotShape);
+        return true;
+      }
+    } else if (w.type === "processes") {
       const pw = document.getElementById("procs-" + w.id);
       if (pw && elNode.contains(pw)) {
         buildProcessesBody(pw, ctx.state.telemetry);

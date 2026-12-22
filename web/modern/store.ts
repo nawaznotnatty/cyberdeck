@@ -7,6 +7,7 @@ import {
   CropRect,
   DailyAgentBudget,
   DeckDef,
+  FleetDensity,
   FleetHostRef,
   FocusState,
   GitStatus,
@@ -16,6 +17,7 @@ import {
   MacroDef,
   MirrorMode,
   MultiSpanWidget,
+  NotificationItem,
   OBSStateSnapshot,
   PageDef,
   StarterTemplate,
@@ -47,12 +49,19 @@ export interface MirrorChunkAssembly {
   chunks: Array<Uint8Array | null>;
 }
 
+export const MAX_NOTIFICATIONS = 100;
+export const FLEET_DENSITY_KEY = "cyberdeck_fleet_density";
+
+export type SplitPaneMode = "touchpad" | "terminal" | "fleet" | "notes";
+export type SplitPaneWidth = "compact" | "wide";
+
 export interface MirrorViewState {
   error: string;
   streaming: boolean;
   mode: MirrorMode;
   activeTransport: "none" | "webrtc" | "mjpeg";
   flipH: boolean;
+  zeroVideo: boolean;
   display: string;
   fps: number;
   quality: number;
@@ -124,6 +133,10 @@ export interface AppState {
   fleetHosts: FleetHostRef[];
   activeFleetHostId: string;
   activeThemePack: ThemePack | null;
+  notifications: NotificationItem[];
+  splitPaneOpen: boolean;
+  splitPaneMode: SplitPaneMode;
+  splitPaneWidth: SplitPaneWidth;
 }
 
 export interface AppStore {
@@ -149,6 +162,12 @@ export function createEmptyMetricHistories(): Record<string, number[]> {
     gpu_temp: [],
     battery: [],
   };
+}
+
+export function saveFleetDensity(density: FleetDensity): void {
+  try {
+    localStorage.setItem(FLEET_DENSITY_KEY, density);
+  } catch (_e) {}
 }
 
 export function createAppStore(): AppStore {
@@ -190,6 +209,7 @@ export function createAppStore(): AppStore {
       mode: "auto",
       activeTransport: "none",
       flipH: false,
+      zeroVideo: false,
       display: "",
       fps: 4,
       quality: 65,
@@ -221,6 +241,10 @@ export function createAppStore(): AppStore {
     fleetHosts: [],
     activeFleetHostId: "",
     activeThemePack: null,
+    notifications: [],
+    splitPaneOpen: false,
+    splitPaneMode: "touchpad",
+    splitPaneWidth: "compact",
   };
   return { state };
 }
@@ -326,6 +350,7 @@ export function projectDeckForProfile(src: DeckDef, profile: string): DeckDef {
     : [];
   return {
     ...src,
+    folders: Array.isArray(src.folders) ? src.folders.map((f) => ({ ...f })) : src.folders,
     stickyWidgets: projectWidgetList(src.stickyWidgets || [], profile),
     pages,
     serviceProbes: Array.isArray(src.serviceProbes) ? src.serviceProbes.slice() : src.serviceProbes,
@@ -488,4 +513,21 @@ export function upsertPendingApproval(state: AppState, ap: ApprovalPrompt): void
   if (ap.status === "pending") {
     state.approvalQueue.push(ap);
   }
+}
+
+export function appendNotification(state: AppState, item: NotificationItem): void {
+  state.notifications.unshift(item);
+  if (state.notifications.length > MAX_NOTIFICATIONS) {
+    state.notifications.length = MAX_NOTIFICATIONS;
+  }
+}
+
+export function markAllNotificationsRead(state: AppState): void {
+  for (let i = 0; i < state.notifications.length; i++) {
+    state.notifications[i].read = true;
+  }
+}
+
+export function clearNotifications(state: AppState): void {
+  state.notifications = [];
 }

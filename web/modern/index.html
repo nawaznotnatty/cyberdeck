@@ -11,16 +11,27 @@
   <div id="edge-pulse" class="edge-pulse" aria-hidden="true"></div>
   <a href="#deck-grid" class="skip-link mono tiny">Skip to deck controls</a>
   <div id="approval-banner" class="approval-banner hidden" role="alert">
-    <div class="approval-info">
-      <span class="badge-crimson"><span class="live-dot live-dot-inv" aria-hidden="true"></span><span id="approval-count">MCP APPROVAL</span></span>
-      <strong id="approval-title">Action Requested</strong>
-      <span id="approval-detail" class="muted"></span>
-      <span id="approval-countdown" class="mono tiny tag tag-accent"></span>
+    <div class="approval-main">
+      <div class="approval-info">
+        <span class="badge-crimson"><span class="live-dot live-dot-inv" aria-hidden="true"></span><span id="approval-count">MCP APPROVAL</span></span>
+        <strong id="approval-title">Action Requested</strong>
+        <span id="approval-tool-badge" class="tag tag-accent mono hidden"></span>
+        <span id="approval-detail" class="muted"></span>
+        <span id="approval-countdown" class="mono tiny tag tag-accent"></span>
+      </div>
+      <div class="approval-actions">
+        <input id="approval-reason" class="input mono approval-reason" type="text" maxlength="160" placeholder="Reason (optional)" aria-label="Approval reason" />
+        <button id="approval-payload-toggle" class="btn btn-pill hidden" type="button" aria-expanded="false" aria-controls="approval-payload-wrap">PAYLOAD</button>
+        <button id="btn-approve" class="btn btn-crimson btn-pill" type="button">APPROVE</button>
+        <button id="btn-deny" class="btn btn-pill" type="button">DENY</button>
+      </div>
     </div>
-    <div class="approval-actions">
-      <input id="approval-reason" class="input mono approval-reason" type="text" maxlength="160" placeholder="Reason (optional)" aria-label="Approval reason" />
-      <button id="btn-approve" class="btn btn-crimson btn-pill" type="button">APPROVE</button>
-      <button id="btn-deny" class="btn btn-pill" type="button">DENY</button>
+    <div id="approval-payload-wrap" class="approval-payload-wrap hidden">
+      <div class="approval-payload-head mono tiny muted">
+        <span>TOOL CALL PAYLOAD (READ-ONLY)</span>
+        <button id="approval-copy-payload" class="btn btn-pill" type="button">COPY</button>
+      </div>
+      <pre id="approval-payload-pre" class="mono approval-payload-pre"></pre>
     </div>
   </div>
 
@@ -65,16 +76,20 @@
         <div class="tabs-cluster">
           <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
           <div id="fleet-switcher" class="fleet-switcher hidden" role="group" aria-label="Fleet host switcher"></div>
-          <button id="btn-sync-host" class="btn btn-pill btn-sync-host" type="button" title="Sync active page to host (requires ops:admin + ARMED)">SYNC HOST</button>
+          <button id="btn-sync-host" class="btn btn-pill btn-sync-host" type="button" title="Sync active page to host (requires ops:admin + ARMED)" aria-label="Sync active page to host">SYNC HOST</button>
         </div>
         <div class="topbar-right">
-          <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
-          <button id="btn-sound" class="btn btn-pill" type="button" aria-pressed="false" title="Toggle tactile audio feedback">SFX</button>
+          <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false" aria-label="Toggle ops interlock" title="Toggle ops interlock">LOCKED</button>
+          <button id="btn-cmd-palette" class="btn btn-pill" type="button" aria-label="Open command palette" title="Command Palette (Ctrl+K)">CMD</button>
+          <button id="btn-ops" class="btn btn-pill" type="button" aria-label="Open Ops Diagnostics" title="Ops Doctor, Audit Logs &amp; E-Ink Simulator">OPS</button>
+          <button id="btn-notifications" class="btn btn-circle btn-notif" type="button" aria-label="Notifications" title="Notification History"></button>
+          <button id="btn-split-pane" class="btn btn-circle btn-split-pane-toggle" type="button" aria-label="Toggle split-pane workspace" title="Toggle Split-Pane Workspace" aria-pressed="false"></button>
+          <button id="btn-sound" class="btn btn-pill" type="button" aria-pressed="false" aria-label="Toggle tactile audio feedback" title="Toggle tactile audio feedback">SFX</button>
           <div class="theme-picker">
-            <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme">DARK</button>
+            <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme" title="Select theme">DARK</button>
             <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme presets"></div>
           </div>
-          <button id="btn-theme-studio" class="btn btn-circle" type="button" title="Theme Studio & Deck Card Export" aria-label="Open Theme Studio"></button>
+          <button id="btn-theme-studio" class="btn btn-circle" type="button" title="Theme Studio &amp; Deck Card Export" aria-label="Open Theme Studio"></button>
           <button id="btn-qr-share" class="btn btn-circle" type="button" title="Share text or file via QR" aria-label="Open QR Share"></button>
           <button id="btn-oled" class="btn btn-circle" type="button" title="Ambient Standby Carousel (AOD)" aria-label="Ambient standby carousel"></button>
           <button id="btn-edit" class="btn btn-circle" type="button" title="Edit Deck Layout" aria-label="Edit deck layout" aria-pressed="false"></button>
@@ -83,7 +98,20 @@
       </div>
     </header>
 
-    <main id="deck-grid" class="deck-grid" tabindex="-1"></main>
+    <div id="workspace-shell" class="workspace-shell">
+      <main id="deck-grid" class="deck-grid" tabindex="-1"></main>
+      <aside id="split-pane-aside" class="split-pane-aside hidden" aria-label="Split-pane operator workspace">
+        <div class="split-pane-head">
+          <span class="mono tiny"><strong>WORKSPACE</strong> // SPLIT-PANE</span>
+          <div class="split-pane-head-actions">
+            <button id="btn-split-width" class="btn btn-pill" type="button">WIDE</button>
+            <button id="btn-split-collapse" class="btn btn-pill" type="button">COLLAPSE</button>
+          </div>
+        </div>
+        <div id="split-pane-modes" class="split-pane-modes" role="tablist" aria-label="Split-pane workspace views"></div>
+        <div id="split-pane-body" class="split-pane-body"></div>
+      </aside>
+    </div>
 
     <aside id="editor-panel" class="editor-panel hidden" aria-label="Visual Deck Editor">
       <div class="editor-head">
@@ -213,6 +241,42 @@
         <p id="qr-share-url" class="mono tiny"></p>
         <p id="qr-share-status" class="mono tiny muted">Ephemeral 5-minute LAN share token.</p>
       </div>
+    </div>
+  </div>
+
+  <div id="cmd-palette-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="modal-card cmd-palette-card">
+      <div class="cmd-palette-head">
+        <input id="cmd-palette-input" class="input mono" type="text" placeholder="Type command, page, tile, or theme..." aria-label="Search commands" autocomplete="off" />
+        <button id="btn-cmd-close" class="btn btn-pill" type="button">ESC</button>
+      </div>
+      <div id="cmd-palette-list" class="cmd-palette-list" role="listbox" aria-label="Command results"></div>
+    </div>
+  </div>
+
+  <div id="notifications-drawer" class="modal-backdrop notif-backdrop hidden" role="dialog" aria-modal="true" aria-label="Notification History">
+    <div class="modal-card notif-drawer-card">
+      <div class="modal-head">
+        <span class="mono"><strong>NOTIFICATIONS</strong> // <span id="notifications-count" class="tiny muted">0 TOTAL</span></span>
+        <button id="btn-notif-close" class="btn btn-pill" type="button">CLOSE</button>
+      </div>
+      <div class="notif-toolbar">
+        <div id="notifications-filters" class="notif-filters"></div>
+        <div class="notif-actions">
+          <button id="btn-notif-read-all" class="btn btn-pill" type="button">MARK READ</button>
+          <button id="btn-notif-clear" class="btn btn-pill" type="button">CLEAR</button>
+        </div>
+      </div>
+      <div id="notifications-list" class="notif-list"></div>
+    </div>
+  </div>
+
+  <div id="ops-modal" class="modal-backdrop ops-modal hidden" role="dialog" aria-modal="true" aria-label="Ops Diagnostics &amp; E-Ink Simulator"></div>
+
+  <div id="filedrop-overlay" class="filedrop-overlay hidden" role="status" aria-live="polite">
+    <div class="filedrop-card mono">
+      <strong>DROP FILE TO UPLOAD TO SANDBOXED FILEDROP</strong>
+      <span class="tiny muted">MAX 50 MIB // PAIRED TOKEN REQUIRED</span>
     </div>
   </div>
 

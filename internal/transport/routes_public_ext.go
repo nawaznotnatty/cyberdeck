@@ -140,6 +140,11 @@ func (s *Server) registerPublicExtRoutes() {
 	m.Handle("GET /api/v1/fleet/{hostId}/telemetry", s.requireScope(domain.ScopeTelemetryRead, http.HandlerFunc(s.handleFleetTelemetry)))
 	m.Handle("GET /api/v1/fleet/{hostId}/deck", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handleFleetDeck)))
 	m.Handle("POST /api/v1/fleet/{hostId}/command", s.requireScope(domain.ScopeMacrosExec, http.HandlerFunc(s.handleFleetCommand)))
+
+	m.Handle("GET /api/v1/ops/doctor", s.requireScope(domain.ScopeOpsAdmin, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		WriteJSON(w, http.StatusOK, s.buildDoctorReport(r.Context(), false))
+	})))
+	m.Handle("GET /api/v1/ops/logs", s.requireScope(domain.ScopeOpsAdmin, http.HandlerFunc(s.handleLogsQuery)))
 }
 
 func (s *Server) handleSnippetInject(w http.ResponseWriter, r *http.Request) {

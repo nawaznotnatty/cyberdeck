@@ -1,11 +1,49 @@
 import { drawSegmentedBar } from "../../runtime/dotmatrix";
 import { AgentTileStatus, MultiSpanWidget } from "../../runtime/types";
+import { setBtnContent } from "../icons";
 import { TileContext, TileRenderer } from "./context";
 
 export function formatTokens(n: number): string {
   if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
   if (n >= 1000) return (n / 1000).toFixed(1) + "K";
   return String(n);
+}
+
+export function formatAgentResumeContext(a: AgentTileStatus): string {
+  const name = a.agentName || a.tileId;
+  const repo = a.repo || "local";
+  const branch = a.branch || "HEAD";
+  const tool = a.currentTool || "-";
+  const last = a.message || "";
+  return `[Agent] ${name} (${a.state}) | Repo: ${repo}@${branch} | Tool: ${tool} | Last: ${last}`;
+}
+
+function fallbackCopyText(text: string): void {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch (_e) {}
+}
+
+export function copyAgentResumeContext(
+  a: AgentTileStatus,
+  showToast: (msg: string, kind?: "info" | "error" | "ok") => void
+): void {
+  const text = formatAgentResumeContext(a);
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(text).catch(() => {
+      fallbackCopyText(text);
+    });
+  } else {
+    fallbackCopyText(text);
+  }
+  showToast("Copied resume context", "ok");
 }
 
 export function paintAgentTileCanvas(node: HTMLElement, ctx: TileContext): void {
@@ -41,6 +79,7 @@ export const agentTileRenderer: TileRenderer = {
 
     const sRow = document.createElement("div");
     sRow.className = "agent-state-row";
+    sRow.style.flexWrap = "wrap";
     const dot = document.createElement("span");
     dot.className = "live-dot" + (isHot ? " pulse" : isRun ? " pulse" : " idle");
     dot.setAttribute("aria-hidden", "true");
@@ -55,6 +94,16 @@ export const agentTileRenderer: TileRenderer = {
       bg.textContent = "// " + st.badge;
       sRow.appendChild(bg);
     }
+    const resumeBtn = document.createElement("button");
+    resumeBtn.type = "button";
+    resumeBtn.className = "btn btn-pill";
+    resumeBtn.style.marginLeft = "auto";
+    setBtnContent(resumeBtn, "copy", "RESUME");
+    resumeBtn.title = "Copy resume context prompt";
+    resumeBtn.onclick = () => {
+      copyAgentResumeContext(st, ctx.actions.showToast);
+    };
+    sRow.appendChild(resumeBtn);
     body.appendChild(sRow);
 
     const metaParts: string[] = [];

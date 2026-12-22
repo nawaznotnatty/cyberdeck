@@ -820,3 +820,125 @@ func TestHandleCommandExtensionsStateSyncAndTriggers(t *testing.T) {
 		t.Fatalf("expected fleetHosts with hasCredential=true, got %+v", syncPayload["fleetHosts"])
 	}
 }
+
+func TestRequestApprovalWithToolArgsCapAndHubBroadcast(t *testing.T) {
+	t.Parallel()
+	st, err := store.New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	hub := transport.NewHub(32)
+	eng := NewEngine(st, nil, hub, providers.Bundle{}, nil)
+
+	resolvePending := func(wantTool string) {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, a := range eng.ListApprovals() {
+				if a.Status == "pending" && a.ToolName == wantTool {
+					_, _ = eng.RespondApproval(a.ID, "dev-owner", true, "ok")
+					return
+				}
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Errorf("timed out waiting for pending approval %q", wantTool)
+	}
+
+	// 1. Normal ToolArgs preserved and broadcast on Hub approval.request.
+	seq, _ := hub.PollSince(context.Background(), 0, domain.AllScopes(), 0)
+	doneNormal := make(chan domain.ApprovalPrompt, 1)
+	go func() {
+		ap, reqErr := eng.RequestApprovalWithTool(
+			context.Background(),
+			"Run tests",
+			"Execute unit suite",
+			"mcp",
+			"run_command",
+			map[string]any{"cmd": "go test ./internal/...", "safe": true},
+			2*time.Second,
+		)
+		if reqErr != nil {
+			t.Errorf("RequestApprovalWithTool normal: %v", reqErr)
+		}
+		doneNormal <- ap
+	}()
+	resolvePending("run_command")
+	apNormal := <-doneNormal
+	if apNormal.ToolName != "run_command" {
+		t.Fatalf("expected ToolName=run_command, got %q", apNormal.ToolName)
+	}
+	argsMap, ok := apNormal.ToolArgs.(map[string]any)
+	if !ok || argsMap["cmd"] != "go test ./internal/..." {
+		t.Fatalf("unexpected normal ToolArgs: %#v", apNormal.ToolArgs)
+	}
+	var evs []transport.Envelope
+	seq, evs = hub.PollSince(context.Background(), seq, domain.AllScopes(), 0)
+	sawNormalReq := false
+	for _, ev := range evs {
+		if ev.Type == "approval.request" {
+			p, ok := ev.Payload.(domain.ApprovalPrompt)
+			if ok && p.ID == apNormal.ID && p.ToolName == "run_command" {
+				sawNormalReq = true
+			}
+		}
+	}
+	if !sawNormalReq {
+		t.Fatalf("expected approval.request on Hub for normal ToolArgs, got %+v", evs)
+	}
+
+	// 2. Oversized (> 8 KiB) escape-heavy JSON ToolArgs must be capped to <= 8192 bytes with _truncated: true.
+	escapeHeavy := strings.Repeat("\"\\\n\t<>&", 2500)
+	doneBig := make(chan domain.ApprovalPrompt, 1)
+	go func() {
+		ap, reqErr := eng.RequestApprovalWithTool(
+			context.Background(),
+			"Write big file",
+			"Large payload",
+			"mcp",
+			"write_file",
+			map[string]any{"content": escapeHeavy},
+			2*time.Second,
+		)
+		if reqErr != nil {
+			t.Errorf("RequestApprovalWithTool oversized: %v", reqErr)
+		}
+		doneBig <- ap
+	}()
+	resolvePending("write_file")
+	apBig := <-doneBig
+	if apBig.ToolName != "write_file" {
+		t.Fatalf("expected ToolName=write_file, got %q", apBig.ToolName)
+	}
+	rawCapped, err := json.Marshal(apBig.ToolArgs)
+	if err != nil {
+		t.Fatalf("marshal capped ToolArgs: %v", err)
+	}
+	if len(rawCapped) > 8192 {
+		t.Fatalf("expected serialized ToolArgs <= 8192 bytes, got %d", len(rawCapped))
+	}
+	bigMap, ok := apBig.ToolArgs.(map[string]any)
+	if !ok || bigMap["_truncated"] != true {
+		t.Fatalf("expected _truncated: true in capped ToolArgs, got %#v", apBig.ToolArgs)
+	}
+	if orig, ok := bigMap["originalBytes"].(int); !ok || orig <= 8192 {
+		t.Fatalf("expected originalBytes > 8192, got %#v", bigMap["originalBytes"])
+	}
+
+	_, evs = hub.PollSince(context.Background(), seq, domain.AllScopes(), 0)
+	sawBigReq := false
+	for _, ev := range evs {
+		if ev.Type == "approval.request" {
+			p, ok := ev.Payload.(domain.ApprovalPrompt)
+			if ok && p.ID == apBig.ID {
+				sawBigReq = true
+				evBytes, _ := json.Marshal(p.ToolArgs)
+				if len(evBytes) > 8192 {
+					t.Fatalf("Hub approval.request ToolArgs exceeded 8192 bytes: %d", len(evBytes))
+				}
+			}
+		}
+	}
+	if !sawBigReq {
+		t.Fatalf("expected approval.request on Hub for oversized ToolArgs, got %+v", evs)
+	}
+}

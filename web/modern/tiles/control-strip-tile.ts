@@ -27,7 +27,9 @@ export const controlStripTileRenderer: TileRenderer = {
     const winLabel = document.createElement("span");
     winLabel.className = "mono tiny muted cstrip-win";
     const appText = ctx.state.activeWindow.appId || ctx.state.activeWindow.title || pack.matchHint;
-    winLabel.textContent = `${pack.label} // ${String(appText).slice(0, 32).toUpperCase()}`;
+    const fullLabel = `${pack.label} // ${String(appText).toUpperCase()}`;
+    winLabel.textContent = fullLabel;
+    winLabel.title = fullLabel;
 
     const switcher = document.createElement("div");
     switcher.className = "cstrip-mode-pills";

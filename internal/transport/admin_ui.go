@@ -2,9 +2,9 @@ package transport
 
 import "net/http"
 
-// adminConsoleHTML is mounted strictly on the Loopback Admin Listener at GET /admin/v1/ui
-// behind X-Cyberdeck-Launch-Secret. No secret is ever embedded in this markup; the operator
-// enters launch.secret into browser memory for subsequent admin calls.
+// adminConsoleHTML is mounted on the Loopback Admin Listener at GET/HEAD /admin/v1/ui.
+// No secret is ever embedded in this markup; the operator pastes launch.secret into
+// browser memory only for authenticated /admin/v1/* API requests.
 const adminConsoleHTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -23,9 +23,39 @@ const adminConsoleHTML = `<!doctype html>
       padding: 24px;
       line-height: 1.45;
     }
-    h1 { font-size: 16px; letter-spacing: 0.16em; margin: 0 0 18px; display: flex; align-items: center; gap: 10px; }
+    .topbar {
+      max-width: 1200px;
+      margin: 0 0 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    h1 { font-size: 16px; letter-spacing: 0.16em; margin: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #D71921; display: inline-block; flex-shrink: 0; }
     .tag { font-size: 10px; border: 1px solid #2A2A2A; background: #141414; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.12em; color: #9A9A9A; }
+    .tag-locked { border-color: #D71921; color: #F4F4F4; background: #1E0A0B; }
+    .tag-unlocked { border-color: #F4F4F4; color: #F4F4F4; background: #1E1E1E; }
+    .unlock-bar {
+      max-width: 1200px;
+      background: #141414;
+      border: 1px solid #2A2A2A;
+      border-radius: 20px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+    .unlock-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .unlock-row .input { flex: 1; min-width: 240px; margin-bottom: 0; }
+    .err-banner {
+      margin-top: 10px;
+      padding: 10px 14px;
+      border: 1px solid #D71921;
+      border-radius: 12px;
+      background: #1A0809;
+      color: #F4F4F4;
+      font-size: 12px;
+    }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; max-width: 1200px; }
     .card { background: #141414; border: 1px solid #2A2A2A; border-radius: 20px; padding: 18px; min-width: 0; }
     .label { font-size: 10px; font-weight: 700; color: #9A9A9A; letter-spacing: 0.14em; padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px dashed #2A2A2A; display: block; }
@@ -40,7 +70,7 @@ const adminConsoleHTML = `<!doctype html>
     .btn-crimson:hover { background: #B8141B; border-color: #B8141B; }
     .qr-box { background: #FFFFFF; border: 1px solid #2A2A2A; border-radius: 14px; padding: 14px; display: inline-block; margin-top: 12px; }
     .qr-box img { display: block; width: 220px; height: 220px; }
-    .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 12px; min-height: 36px; max-height: 220px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; }
+    .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 12px; min-height: 36px; max-height: 240px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; white-space: pre-wrap; }
     .item-box { background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 10px; }
     .item-title { font-size: 12px; font-weight: 700; margin-bottom: 6px; word-break: break-word; }
     .chk-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
@@ -49,6 +79,8 @@ const adminConsoleHTML = `<!doctype html>
     .badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.1em; padding: 2px 8px; border-radius: 999px; border: 1px solid #2A2A2A; background: #141414; color: #9A9A9A; margin-left: 6px; text-transform: uppercase; }
     .badge-verified { border-color: #F4F4F4; color: #F4F4F4; background: #1E1E1E; }
     .badge-unverified { border-color: #D71921; color: #F4F4F4; background: #0A0A0A; }
+    .log-line { padding: 4px 0; border-bottom: 1px dashed #1E1E1E; font-size: 11px; }
+    .log-line:last-child { border-bottom: none; }
     .muted { color: #9A9A9A; font-size: 12px; }
     .hidden { display: none !important; }
     .span-2 { grid-column: span 2; }
@@ -56,17 +88,24 @@ const adminConsoleHTML = `<!doctype html>
   </style>
 </head>
 <body>
-  <h1><span class="dot"></span> CYBERDECK <span class="tag">LOOPBACK ADMIN</span></h1>
-  <div class="grid">
-    <section class="card">
-      <span class="label">LAUNCH SECRET (MEMORY ONLY)</span>
-      <input id="sec" class="input" type="password" placeholder="Paste contents of launch.secret" />
-      <div class="row">
-        <button id="btn-refresh" class="btn btn-crimson" type="button">LOAD STATUS</button>
-      </div>
-      <div id="status-out" class="mono-out muted">Awaiting launch secret...</div>
-    </section>
+  <div class="topbar">
+    <h1><span class="dot"></span> CYBERDECK <span class="tag">LOOPBACK ADMIN</span></h1>
+    <span id="auth-status" class="tag tag-locked">LOCKED</span>
+  </div>
 
+  <section class="unlock-bar" aria-label="Admin Session Unlock">
+    <span class="label">ADMIN SESSION UNLOCK // LAUNCH SECRET (MEMORY ONLY)</span>
+    <div class="unlock-row">
+      <input id="sec" class="input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste contents of launch.secret" />
+      <button id="btn-unlock" class="btn btn-crimson" type="button">UNLOCK CONSOLE</button>
+      <button id="btn-refresh" class="btn" type="button">LOAD STATUS</button>
+      <button id="btn-lock" class="btn" type="button">LOCK / CLEAR</button>
+    </div>
+    <div id="auth-error" class="err-banner hidden" role="alert"></div>
+    <div id="status-out" class="mono-out muted">Locked. Paste launch.secret and press UNLOCK CONSOLE (stored in JS memory only).</div>
+  </section>
+
+  <div class="grid">
     <section class="card">
       <span class="label">E-INK DISPLAY TOKEN (/api/v1/render/frame.png)</span>
       <p class="muted">Read-only revocable token for ESP32 / TRMNL panels.</p>
@@ -92,25 +131,36 @@ const adminConsoleHTML = `<!doctype html>
       <div id="pending-out" class="muted">No pending requests loaded.</div>
     </section>
 
-    <section class="card span-2">
-      <span class="label">PAIRED DEVICES</span>
-      <div id="devices-out" class="mono-out muted">Load status to inspect devices.</div>
-      <div id="devices-list"></div>
-    </section>
-
     <section class="card">
       <span class="label">BACKUPS &amp; EXPORT</span>
       <div class="row">
         <button id="btn-backup-create" class="btn btn-crimson" type="button">CREATE BACKUP</button>
         <button id="btn-export" class="btn" type="button">EXPORT JSON</button>
       </div>
-      <div id="backups-list" class="muted">Load status to inspect backups.</div>
+      <div id="backups-list" class="muted">Unlock console to inspect backups.</div>
+    </section>
+
+    <section class="card span-2">
+      <span class="label">PAIRED DEVICES</span>
+      <div id="devices-out" class="mono-out muted">Unlock console to inspect devices.</div>
+      <div id="devices-list"></div>
     </section>
 
     <section class="card">
       <span class="label">APPROVALS &amp; PLUGINS</span>
       <div id="approvals-out" class="mono-out muted">No approvals loaded.</div>
       <div id="plugins-list" class="muted"></div>
+    </section>
+
+    <section class="card">
+      <span class="label">TRUSTED PLUGIN KEYS &amp; SIGNATURES</span>
+      <input id="pk-label" class="input" type="text" placeholder="Signer label (e.g. Official Plugin Key)" />
+      <input id="pk-pub" class="input" type="text" placeholder="Ed25519 public key (base64, 64-hex, or PEM)" />
+      <div class="row">
+        <button id="btn-pk-add" class="btn btn-crimson" type="button">ADD TRUSTED KEY</button>
+      </div>
+      <div id="plugin-keys-list" class="muted" style="margin-top:10px;">Unlock console to inspect trusted plugin keys.</div>
+      <div id="pk-status" class="mono-out muted hidden"></div>
     </section>
 
     <section class="card span-2">
@@ -121,31 +171,20 @@ const adminConsoleHTML = `<!doctype html>
         <button id="btn-probe-add" class="btn btn-crimson" type="button">ADD PROBE</button>
         <button id="btn-probe-save" class="btn" type="button">SAVE DECK PROBES</button>
       </div>
-      <div id="probes-list" class="muted" style="margin-top:10px;">Load status to inspect Service Radar probes.</div>
+      <div id="probes-list" class="muted" style="margin-top:10px;">Unlock console to inspect Service Radar probes.</div>
       <div id="probes-status" class="mono-out muted hidden"></div>
     </section>
 
     <section class="card span-2">
       <span class="label">STARTER DECK TEMPLATES</span>
       <p class="muted">Merge non-destructively or replace with automatic rolling backup.</p>
-      <div id="templates-list" class="muted">Load status to inspect starter templates.</div>
+      <div id="templates-list" class="muted">Unlock console to inspect starter templates.</div>
       <div id="templates-status" class="mono-out muted hidden"></div>
     </section>
 
     <section class="card">
-      <span class="label">TRUSTED PLUGIN KEYS &amp; SIGNATURES</span>
-      <input id="pk-label" class="input" type="text" placeholder="Signer label (e.g. Official Plugin Key)" />
-      <input id="pk-pub" class="input" type="text" placeholder="Ed25519 public key (base64, 64-hex, or PEM)" />
-      <div class="row">
-        <button id="btn-pk-add" class="btn btn-crimson" type="button">ADD TRUSTED KEY</button>
-      </div>
-      <div id="plugin-keys-list" class="muted" style="margin-top:10px;">Load status to inspect trusted plugin keys.</div>
-      <div id="pk-status" class="mono-out muted hidden"></div>
-    </section>
-
-    <section class="card">
       <span class="label">STREAM DECK HID &amp; PACK IMPORT</span>
-      <div id="sd-devices-list" class="mono-out muted">Load status to enumerate Stream Deck HID devices.</div>
+      <div id="sd-devices-list" class="mono-out muted">Unlock console to enumerate Stream Deck HID devices.</div>
       <input id="sd-file" class="input" style="margin-top:12px;" type="file" accept=".streamDeckProfile,.streamDeckPlugin,.zip" />
       <div class="row">
         <select id="sd-mode" class="input" style="flex:1;min-width:120px;margin-bottom:0;">
@@ -158,9 +197,9 @@ const adminConsoleHTML = `<!doctype html>
       <div id="sd-status" class="mono-out muted hidden"></div>
     </section>
 
-    <section class="card span-2">
+    <section class="card">
       <span class="label">TRMNL OTA FIRMWARE (LOCAL)</span>
-      <div id="fw-status" class="mono-out muted">Load status to inspect staged local OTA firmware.</div>
+      <div id="fw-status" class="mono-out muted">Unlock console to inspect staged local OTA firmware.</div>
       <div class="row" style="margin-top:12px;">
         <input id="fw-file" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="file" accept=".bin,.ota" />
         <input id="fw-version" class="input" style="flex:1;min-width:130px;margin-bottom:0;" type="text" placeholder="Version (e.g. 1.5.0)" />
@@ -177,15 +216,40 @@ const adminConsoleHTML = `<!doctype html>
       </div>
       <div id="fw-out" class="mono-out muted hidden"></div>
     </section>
+
+    <section class="card span-2">
+      <span class="label">DOCTOR DIAGNOSTICS &amp; REDACTED AUDIT LOG (READ-ONLY)</span>
+      <div class="row">
+        <button id="btn-doctor-refresh" class="btn" type="button">REFRESH DOCTOR</button>
+        <select id="logs-level" class="input" style="width:auto;min-width:130px;margin-bottom:0;">
+          <option value="ALL">LEVEL: ALL</option>
+          <option value="INFO">INFO</option>
+          <option value="WARN">WARN</option>
+          <option value="ERROR">ERROR</option>
+        </select>
+        <button id="btn-logs-refresh" class="btn" type="button">REFRESH LOGS</button>
+      </div>
+      <div id="doctor-out" class="mono-out muted">Unlock console to run diagnostics.</div>
+      <div id="logs-out" class="mono-out muted">Unlock console to inspect redacted audit logs.</div>
+    </section>
   </div>
 
   <script>
     var ALL_SCOPES = ["hud:view","telemetry:read","macros:exec","audio:write","input:pointer","input:keyboard","mirror:view","terminal:pty","ops:admin"];
+    var memorySecret = "";
     var publicOrigin = "";
     var activeDisplayUrl = "";
     var activeDeck = null;
+    var qrBlobUrl = "";
 
-    function sec() { return document.getElementById("sec").value.trim(); }
+    function sec() {
+      var inputEl = document.getElementById("sec");
+      var v = (inputEl && inputEl.value) ? inputEl.value.trim() : "";
+      if (v) {
+        memorySecret = v;
+      }
+      return memorySecret;
+    }
     function hdrs() { return { "Content-Type": "application/json", "X-Cyberdeck-Launch-Secret": sec() }; }
     function el(tag, cls, txt) {
       var n = document.createElement(tag);
@@ -194,21 +258,75 @@ const adminConsoleHTML = `<!doctype html>
       return n;
     }
 
+    function setAuthState(unlocked, errMsg) {
+      var badge = document.getElementById("auth-status");
+      var errBox = document.getElementById("auth-error");
+      if (unlocked) {
+        badge.textContent = "UNLOCKED";
+        badge.className = "tag tag-unlocked";
+        errBox.textContent = "";
+        errBox.classList.add("hidden");
+      } else {
+        badge.textContent = "LOCKED";
+        badge.className = "tag tag-locked";
+        if (errMsg) {
+          errBox.textContent = errMsg;
+          errBox.classList.remove("hidden");
+        } else {
+          errBox.textContent = "";
+          errBox.classList.add("hidden");
+        }
+      }
+    }
+
+    function handleApiFailure(err) {
+      var msg = (err && err.message) ? err.message : String(err || "unknown error");
+      if (msg.indexOf("401") === 0) {
+        setAuthState(false, "Invalid launch secret (HTTP 401). Verify contents of launch.secret.");
+      } else {
+        setAuthState(false, msg);
+      }
+    }
+
     async function api(method, path, body) {
+      var s = sec();
+      if (!s) {
+        var emptyErr = new Error("401 Launch secret required");
+        handleApiFailure(emptyErr);
+        throw emptyErr;
+      }
       var res = await fetch(path, { method: method, headers: hdrs(), body: body ? JSON.stringify(body) : undefined });
       var txt = await res.text();
-      if (!res.ok) throw new Error(res.status + " " + txt);
+      if (!res.ok) {
+        var apiErr = new Error(res.status + " " + txt);
+        if (res.status === 401) {
+          setAuthState(false, "Invalid launch secret (HTTP 401). Verify contents of launch.secret.");
+        }
+        throw apiErr;
+      }
       return txt ? JSON.parse(txt) : null;
     }
 
     async function apiUpload(path, formData) {
+      var s = sec();
+      if (!s) {
+        var emptyErr = new Error("401 Launch secret required");
+        handleApiFailure(emptyErr);
+        throw emptyErr;
+      }
       var res = await fetch(path, {
         method: "POST",
-        headers: { "X-Cyberdeck-Launch-Secret": sec() },
+        headers: { "X-Cyberdeck-Launch-Secret": s },
         body: formData
       });
       var txt = await res.text();
-      if (!res.ok) throw new Error(res.status + " " + txt);
+      if (!res.ok) {
+        var apiErr = new Error(res.status + " " + txt);
+        if (res.status === 401) {
+          setAuthState(false, "Invalid launch secret (HTTP 401). Verify contents of launch.secret.");
+        }
+        throw apiErr;
+      }
       return txt ? JSON.parse(txt) : null;
     }
 
@@ -491,8 +609,54 @@ const adminConsoleHTML = `<!doctype html>
       });
     }
 
+    function renderDoctor(rep) {
+      var box = document.getElementById("doctor-out");
+      if (!rep) {
+        box.textContent = "No doctor report loaded.";
+        return;
+      }
+      var lines = [
+        "Cyberdeck v" + (rep.version || "?") + " (" + (rep.os || "?") + "/" + (rep.arch || "?") + ")",
+        "ConfigDir: " + (rep.configDir || "(hidden)") + " | SafeMode: " + (!!rep.safeMode) + " | LegacyHTTP: " + (!!rep.legacyHttpEnabled),
+        "LAN IPs: " + JSON.stringify(rep.lanIPs || []) + " | Tailscale IPs: " + JSON.stringify(rep.tailscaleIPs || [])
+      ];
+      (rep.capabilities || []).forEach(function (c) {
+        var st = c.available ? "OK" : "UNAVAILABLE";
+        var ln = "  " + c.name + ": [" + st + "] " + (c.backend || "none");
+        if (c.detail) ln += " (" + c.detail + ")";
+        lines.push(ln);
+      });
+      box.textContent = lines.join("\n");
+    }
+
+    function renderAuditLogs(data) {
+      var box = document.getElementById("logs-out");
+      box.textContent = "";
+      var entries = (data && data.entries) ? data.entries : [];
+      if (!entries.length) {
+        box.textContent = "No audit log entries recorded yet.";
+        return;
+      }
+      entries.forEach(function (ent) {
+        var line = "[" + (ent.time || "") + "] " + (ent.level || "INFO") + " " + (ent.msg || "");
+        if (ent.attrs && Object.keys(ent.attrs).length) {
+          line += " " + JSON.stringify(ent.attrs);
+        }
+        box.appendChild(el("div", "log-line", line));
+      });
+    }
+
+    async function refreshDoctorAndLogs() {
+      var doc = await api("GET", "/admin/v1/doctor");
+      renderDoctor(doc);
+      var lvl = document.getElementById("logs-level").value || "ALL";
+      var logs = await api("GET", "/admin/v1/logs?limit=100&level=" + encodeURIComponent(lvl));
+      renderAuditLogs(logs);
+    }
+
     async function refreshAll() {
       var st = await api("GET", "/admin/v1/status");
+      setAuthState(true, "");
       var scheme = st.legacyHttpEnabled ? "http://" : "https://";
       var port = (st.publicAddr || ":9443").split(":").pop();
       publicOrigin = scheme + (st.advertisedHosts && st.advertisedHosts[0] ? st.advertisedHosts[0] : "127.0.0.1:" + port);
@@ -519,13 +683,81 @@ const adminConsoleHTML = `<!doctype html>
       renderFirmwareStatus(fw);
       activeDeck = await api("GET", "/admin/v1/deck");
       renderProbes();
+      await refreshDoctorAndLogs();
     }
 
-    document.getElementById("btn-refresh").onclick = async function () {
+    async function unlockAndRefresh() {
       try {
         await refreshAll();
       } catch (e) {
+        handleApiFailure(e);
         document.getElementById("status-out").textContent = "Error: " + e.message;
+      }
+    }
+
+    function lockConsole() {
+      memorySecret = "";
+      publicOrigin = "";
+      activeDisplayUrl = "";
+      activeDeck = null;
+      document.getElementById("sec").value = "";
+      setAuthState(false, "");
+      document.getElementById("status-out").textContent = "Locked. Paste launch.secret and press UNLOCK CONSOLE (stored in JS memory only).";
+      document.getElementById("dt-url").textContent = "No token rotated in this session.";
+      document.getElementById("pair-out").textContent = "Pairing closed.";
+      if (qrBlobUrl) {
+        URL.revokeObjectURL(qrBlobUrl);
+        qrBlobUrl = "";
+      }
+      document.getElementById("qr-img").removeAttribute("src");
+      document.getElementById("qr-wrap").classList.add("hidden");
+      document.getElementById("pending-out").textContent = "No pending requests loaded.";
+      document.getElementById("devices-out").textContent = "Unlock console to inspect devices.";
+      document.getElementById("devices-list").textContent = "";
+      document.getElementById("backups-list").textContent = "Unlock console to inspect backups.";
+      document.getElementById("approvals-out").textContent = "No approvals loaded.";
+      document.getElementById("plugins-list").textContent = "";
+      document.getElementById("probes-list").textContent = "Unlock console to inspect Service Radar probes.";
+      document.getElementById("templates-list").textContent = "Unlock console to inspect starter templates.";
+      document.getElementById("plugin-keys-list").textContent = "Unlock console to inspect trusted plugin keys.";
+      document.getElementById("sd-devices-list").textContent = "Unlock console to enumerate Stream Deck HID devices.";
+      document.getElementById("fw-status").textContent = "Unlock console to inspect staged local OTA firmware.";
+      document.getElementById("doctor-out").textContent = "Unlock console to run diagnostics.";
+      document.getElementById("logs-out").textContent = "Unlock console to inspect redacted audit logs.";
+    }
+
+    document.getElementById("sec").addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        unlockAndRefresh();
+      }
+    });
+    document.getElementById("btn-unlock").onclick = unlockAndRefresh;
+    document.getElementById("btn-refresh").onclick = unlockAndRefresh;
+    document.getElementById("btn-lock").onclick = lockConsole;
+
+    document.getElementById("btn-doctor-refresh").onclick = async function () {
+      try {
+        var doc = await api("GET", "/admin/v1/doctor");
+        renderDoctor(doc);
+      } catch (e) {
+        document.getElementById("doctor-out").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("btn-logs-refresh").onclick = async function () {
+      try {
+        var lvl = document.getElementById("logs-level").value || "ALL";
+        var logs = await api("GET", "/admin/v1/logs?limit=100&level=" + encodeURIComponent(lvl));
+        renderAuditLogs(logs);
+      } catch (e) {
+        document.getElementById("logs-out").textContent = "Error: " + e.message;
+      }
+    };
+
+    document.getElementById("logs-level").onchange = function () {
+      if (sec()) {
+        document.getElementById("btn-logs-refresh").onclick();
       }
     };
 
@@ -572,7 +804,7 @@ const adminConsoleHTML = `<!doctype html>
       var ps = document.getElementById("probes-status");
       ps.classList.remove("hidden");
       try {
-        if (!activeDeck) throw new Error("Load status first");
+        if (!activeDeck) throw new Error("Unlock console first");
         activeDeck = await api("POST", "/admin/v1/deck", activeDeck);
         renderProbes();
         ps.textContent = "Saved " + ((activeDeck.serviceProbes || []).length) + " probe(s).";
@@ -583,7 +815,7 @@ const adminConsoleHTML = `<!doctype html>
 
     document.getElementById("btn-dt-rotate").onclick = async function () {
       try {
-        if (!publicOrigin) await document.getElementById("btn-refresh").onclick();
+        if (!publicOrigin) await unlockAndRefresh();
         var data = await api("POST", "/admin/v1/display-token/rotate");
         activeDisplayUrl = publicOrigin + "/api/v1/render/frame.png?w=800&h=480&displayToken=" + encodeURIComponent(data.displayToken);
         document.getElementById("dt-url").textContent = activeDisplayUrl;
@@ -620,7 +852,12 @@ const adminConsoleHTML = `<!doctype html>
         var qrRes = await fetch("/admin/v1/pairing/qr.png", { headers: hdrs() });
         if (qrRes.ok) {
           var blob = await qrRes.blob();
-          document.getElementById("qr-img").src = URL.createObjectURL(blob);
+          if (qrBlobUrl) {
+            URL.revokeObjectURL(qrBlobUrl);
+            qrBlobUrl = "";
+          }
+          qrBlobUrl = URL.createObjectURL(blob);
+          document.getElementById("qr-img").src = qrBlobUrl;
           document.getElementById("qr-wrap").classList.remove("hidden");
         }
       } catch (e) {
@@ -723,6 +960,7 @@ const adminConsoleHTML = `<!doctype html>
 func handleAdminUI(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(adminConsoleHTML))
 }

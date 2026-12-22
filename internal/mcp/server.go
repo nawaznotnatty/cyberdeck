@@ -381,6 +381,8 @@ func (s *Server) buildTools() []toolSpec {
 				"properties": map[string]any{
 					"title":      map[string]any{"type": "string"},
 					"detail":     map[string]any{"type": "string"},
+					"toolName":   map[string]any{"type": "string"},
+					"toolArgs":   map[string]any{"description": "Optional tool-call arguments payload (object or JSON value, capped at 8 KiB)."},
 					"timeoutSec": map[string]any{"type": "number", "minimum": 1, "maximum": 120},
 				},
 				"required": []string{"title"},
@@ -389,6 +391,8 @@ func (s *Server) buildTools() []toolSpec {
 				type args struct {
 					Title      string  `json:"title"`
 					Detail     string  `json:"detail"`
+					ToolName   string  `json:"toolName"`
+					ToolArgs   any     `json:"toolArgs"`
 					TimeoutSec float64 `json:"timeoutSec"`
 				}
 				a, err := decodeArgs[args](raw)
@@ -405,7 +409,15 @@ func (s *Server) buildTools() []toolSpec {
 				if a.Title == "" {
 					a.Title = "Agent Approval Requested"
 				}
-				res, err := s.engine.RequestApproval(ctx, a.Title, a.Detail, "mcp", time.Duration(timeoutSec*float64(time.Second)))
+				res, err := s.engine.RequestApprovalWithTool(
+					ctx,
+					a.Title,
+					a.Detail,
+					"mcp",
+					a.ToolName,
+					a.ToolArgs,
+					time.Duration(timeoutSec*float64(time.Second)),
+				)
 				if err != nil {
 					return nil, err
 				}

@@ -10,9 +10,11 @@ import (
 	"image/png"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const maxTrackedEInkFrames = 8
@@ -27,6 +29,7 @@ type EInkService struct {
 
 	mu                sync.Mutex
 	cachedKey         string
+	cachedResolvedKey string
 	cachedPNG         []byte
 	cachedImg         *image.Paletted
 	cachedETag        string
@@ -76,64 +79,99 @@ func (e *EInkService) SetFirmwareStore(fw *FirmwareStore) {
 
 // ParseEInkQuery extracts normalized width, height, theme, and layout parameters from r.
 func ParseEInkQuery(r *http.Request) (width, height int, theme, layout string) {
-	width, _ = strconv.Atoi(r.URL.Query().Get("w"))
+	if r == nil || r.URL == nil {
+		return 800, 480, "eink", "hud"
+	}
+	q := r.URL.Query()
+	width, _ = strconv.Atoi(q.Get("w"))
 	if width <= 0 {
 		width = 800
 	}
-	height, _ = strconv.Atoi(r.URL.Query().Get("h"))
+	height, _ = strconv.Atoi(q.Get("h"))
 	if height <= 0 {
 		height = 480
 	}
-	theme = r.URL.Query().Get("theme")
-	if theme == "" {
-		theme = "eink"
-	}
-	layout = NormalizeEInkLayout(r.URL.Query().Get("layout"))
+	theme = NormalizeEInkTheme(q.Get("theme"))
+	layout = NormalizeEInkLayout(q.Get("layout"))
 	return width, height, theme, layout
+}
+
+// ParseEInkPlaylistTime parses optional simulated time overrides (?at=HH:MM or ?hour=0..23)
+// against fallback's date and location.
+func ParseEInkPlaylistTime(r *http.Request, fallback time.Time) time.Time {
+	if fallback.IsZero() {
+		fallback = time.Now()
+	}
+	if r == nil || r.URL == nil {
+		return fallback
+	}
+	q := r.URL.Query()
+	if at := strings.TrimSpace(q.Get("at")); at != "" {
+		if parts := strings.Split(at, ":"); len(parts) == 2 && len(parts[0]) <= 2 && len(parts[1]) <= 2 {
+			hh, err1 := strconv.Atoi(parts[0])
+			mm, err2 := strconv.Atoi(parts[1])
+			if err1 == nil && err2 == nil && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59 {
+				return time.Date(fallback.Year(), fallback.Month(), fallback.Day(), hh, mm, 0, 0, fallback.Location())
+			}
+		}
+	}
+	if hourStr := strings.TrimSpace(q.Get("hour")); hourStr != "" {
+		if hh, err := strconv.Atoi(hourStr); err == nil && hh >= 0 && hh <= 23 {
+			return time.Date(fallback.Year(), fallback.Month(), fallback.Day(), hh, 0, 0, 0, fallback.Location())
+		}
+	}
+	return fallback
 }
 
 func einkCacheKey(opts EInkOptions) string {
 	// e-ink layouts display date and HH:MM clock granularity.
+	normTheme := NormalizeEInkTheme(opts.Theme)
+	normLayout := NormalizeEInkLayout(opts.Layout)
+	resolvedLayout, playlistSlot := resolveEffectiveEInkLayout(opts)
 	keyObj := struct {
-		Width         int
-		Height        int
-		Theme         string
-		Layout        string
-		HostState     string
-		Minute        string
-		Telemetry     any
-		AgentTile     any
-		Tiles         any
-		Approvals     any
-		Services      any
-		MediaTitle    string
-		InMeeting     bool
-		NextMeeting   string
-		Tally         any
-		ActiveGlyph   any
-		ActiveBeacon  any
-		SplitFlapRows []string
-		DailyBudget   any
+		Width          int
+		Height         int
+		Theme          string
+		Layout         string
+		ResolvedLayout string
+		PlaylistSlot   string
+		HostState      string
+		Minute         string
+		Telemetry      any
+		AgentTile      any
+		Tiles          any
+		Approvals      any
+		Services       any
+		MediaTitle     string
+		InMeeting      bool
+		NextMeeting    string
+		Tally          any
+		ActiveGlyph    any
+		ActiveBeacon   any
+		SplitFlapRows  []string
+		DailyBudget    any
 	}{
-		Width:         opts.Width,
-		Height:        opts.Height,
-		Theme:         opts.Theme,
-		Layout:        opts.Layout,
-		HostState:     opts.HostState,
-		Minute:        opts.Now.Format("2006-01-02T15:04"),
-		Telemetry:     opts.Telemetry,
-		AgentTile:     opts.AgentTile,
-		Tiles:         opts.Tiles,
-		Approvals:     opts.Approvals,
-		Services:      opts.Services,
-		MediaTitle:    opts.MediaTitle,
-		InMeeting:     opts.InMeeting,
-		NextMeeting:   opts.NextMeeting,
-		Tally:         opts.Tally,
-		ActiveGlyph:   opts.ActiveGlyph,
-		ActiveBeacon:  opts.ActiveBeacon,
-		SplitFlapRows: opts.SplitFlapRows,
-		DailyBudget:   opts.DailyBudget,
+		Width:          opts.Width,
+		Height:         opts.Height,
+		Theme:          normTheme,
+		Layout:         normLayout,
+		ResolvedLayout: resolvedLayout,
+		PlaylistSlot:   playlistSlot,
+		HostState:      opts.HostState,
+		Minute:         opts.Now.Format("2006-01-02T15:04"),
+		Telemetry:      opts.Telemetry,
+		AgentTile:      opts.AgentTile,
+		Tiles:          opts.Tiles,
+		Approvals:      opts.Approvals,
+		Services:       opts.Services,
+		MediaTitle:     opts.MediaTitle,
+		InMeeting:      opts.InMeeting,
+		NextMeeting:    opts.NextMeeting,
+		Tally:          opts.Tally,
+		ActiveGlyph:    opts.ActiveGlyph,
+		ActiveBeacon:   opts.ActiveBeacon,
+		SplitFlapRows:  opts.SplitFlapRows,
+		DailyBudget:    opts.DailyBudget,
 	}
 	raw, _ := json.Marshal(keyObj)
 	sum := sha256.Sum256(raw)
@@ -141,13 +179,32 @@ func einkCacheKey(opts EInkOptions) string {
 }
 
 func einkFrameKey(opts EInkOptions) string {
-	return fmt.Sprintf("%dx%d|%s|%s", opts.Width, opts.Height, opts.Theme, NormalizeEInkLayout(opts.Layout))
+	resolvedLayout, _ := resolveEffectiveEInkLayout(opts)
+	return fmt.Sprintf("%dx%d|%s|%s", opts.Width, opts.Height, NormalizeEInkTheme(opts.Theme), resolvedLayout)
+}
+
+func (e *EInkService) prepareRequestOpts(r *http.Request) EInkOptions {
+	opts := e.buildOpts(r)
+	baseNow := opts.Now
+	if baseNow.IsZero() {
+		baseNow = time.Now()
+	}
+	opts.Now = ParseEInkPlaylistTime(r, baseNow)
+	opts.Theme = NormalizeEInkTheme(opts.Theme)
+	return opts
 }
 
 func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, string, string, error) {
 	key := einkCacheKey(opts)
+	resolvedLayout, _ := resolveEffectiveEInkLayout(opts)
+	resolvedKey := ""
+	if resolvedLayout != NormalizeEInkLayout(opts.Layout) {
+		resolvedOpts := opts
+		resolvedOpts.Layout = resolvedLayout
+		resolvedKey = einkCacheKey(resolvedOpts)
+	}
 	e.mu.Lock()
-	if e.cachedKey == key && len(e.cachedPNG) > 0 {
+	if (e.cachedKey == key || (e.cachedResolvedKey != "" && e.cachedResolvedKey == key)) && len(e.cachedPNG) > 0 {
 		pngBytes := e.cachedPNG
 		img := e.cachedImg
 		etag := e.cachedETag
@@ -182,6 +239,7 @@ func (e *EInkService) renderCached(opts EInkOptions) ([]byte, *image.Paletted, s
 
 	e.mu.Lock()
 	e.cachedKey = key
+	e.cachedResolvedKey = resolvedKey
 	e.cachedPNG = pngBytes
 	e.cachedImg = img
 	e.cachedETag = etag
@@ -233,7 +291,7 @@ func (e *EInkService) rememberFrameLocked(frameKey string, img *image.Paletted, 
 
 // ServePNG handles GET /api/v1/render/frame.png with ETag and If-None-Match support.
 func (e *EInkService) ServePNG(w http.ResponseWriter, r *http.Request) {
-	opts := e.buildOpts(r)
+	opts := e.prepareRequestOpts(r)
 	pngBytes, _, etag, _, err := e.renderCached(opts)
 	if err != nil {
 		e.logger.Error("render e-ink failed", "error", err)
@@ -266,7 +324,7 @@ func ClientFirmwareVersion(r *http.Request) string {
 // ServeDisplayJSON handles GET /api/v1/display returning TRMNL-compatible metadata.
 // Reuses the cached rendered PNG so the subsequent /api/v1/render/frame.png fetch does not re-render.
 func (e *EInkService) ServeDisplayJSON(w http.ResponseWriter, r *http.Request) {
-	opts := e.buildOpts(r)
+	opts := e.prepareRequestOpts(r)
 	_, curImg, etag, shortHash, err := e.renderCached(opts)
 	if err != nil {
 		e.logger.Error("render e-ink failed", "error", err)
@@ -275,7 +333,7 @@ func (e *EInkService) ServeDisplayJSON(w http.ResponseWriter, r *http.Request) {
 	}
 	hostState := opts.HostState
 	refresh := ComputeRefreshRate(opts.Now, hostState)
-	layout := NormalizeEInkLayout(opts.Layout)
+	layout, playlistSlot := resolveEffectiveEInkLayout(opts)
 	frameKey := einkFrameKey(opts)
 
 	e.mu.Lock()
@@ -317,14 +375,26 @@ func (e *EInkService) ServeDisplayJSON(w http.ResponseWriter, r *http.Request) {
 	fw := e.firmwareStore
 	e.mu.Unlock()
 
+	imageURL := fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=%d&theme=%s&layout=%s", opts.Width, opts.Height, opts.Theme, layout)
+	if r != nil && r.URL != nil {
+		q := r.URL.Query()
+		if at := strings.TrimSpace(q.Get("at")); at != "" {
+			imageURL += "&at=" + url.QueryEscape(at)
+		} else if hr := strings.TrimSpace(q.Get("hour")); hr != "" {
+			imageURL += "&hour=" + url.QueryEscape(hr)
+		}
+	}
+
 	resp := DisplayResponse{
-		Filename:    "cyberdeck-" + shortHash + ".png",
-		ImageURL:    fmt.Sprintf("/api/v1/render/frame.png?w=%d&h=%d&theme=%s&layout=%s", opts.Width, opts.Height, opts.Theme, layout),
-		RefreshRate: refresh,
-		HostState:   hostState,
-		ETag:        etag,
-		FullRefresh: fullRefresh,
-		DirtyRects:  dirtyRects,
+		Filename:       "cyberdeck-" + shortHash + ".png",
+		ImageURL:       imageURL,
+		RefreshRate:    refresh,
+		HostState:      hostState,
+		ETag:           etag,
+		FullRefresh:    fullRefresh,
+		DirtyRects:     dirtyRects,
+		ResolvedLayout: layout,
+		PlaylistSlot:   playlistSlot,
 	}
 	if fw != nil {
 		fw.ApplyDisplayMetadata(&resp, ClientFirmwareVersion(r))

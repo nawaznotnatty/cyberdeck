@@ -63,14 +63,24 @@ if [[ "$PERM" != "600" ]]; then
   exit 1
 fi
 
-# 1. Admin rejects missing secret (401) and accepts valid secret (200), including /admin/v1/ui.
-CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}/admin/v1/status")"
-[[ "$CODE" == "401" ]] || { echo "FAIL: expected admin 401 without secret, got $CODE"; exit 1; }
-CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}/admin/v1/ui")"
-[[ "$CODE" == "401" ]] || { echo "FAIL: expected admin UI 401 without secret, got $CODE"; exit 1; }
-CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}/admin/v1/status")"
-[[ "$CODE" == "200" ]] || { echo "FAIL: expected admin 200 with secret, got $CODE"; exit 1; }
-curl -sf -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}/admin/v1/ui" | grep -q 'btn-dt-rotate' || { echo "FAIL: admin UI missing display token controls"; exit 1; }
+# 1. Admin serves secret-free static /admin/v1/ui shell (200) while enforcing 401 on POST /admin/v1/ui and all /admin/v1/* APIs.
+UI_HTML="$(curl -sf "${ADMIN_URL}/admin/v1/ui?bootstrap=fake-probe")"
+echo "$UI_HTML" | grep -q 'id="sec"' || { echo "FAIL: admin UI missing #sec input"; exit 1; }
+echo "$UI_HTML" | grep -q 'btn-dt-rotate' || { echo "FAIL: admin UI missing display token controls"; exit 1; }
+if echo "$UI_HTML" | grep -qF "$SECRET"; then
+  echo "FAIL: /admin/v1/ui leaked launch.secret!"
+  exit 1
+fi
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${ADMIN_URL}/admin/v1/ui")"
+[[ "$CODE" == "401" ]] || { echo "FAIL: expected POST /admin/v1/ui 401 without secret, got $CODE"; exit 1; }
+for ep in "/admin/v1/status" "/admin/v1/status?bootstrap=fake-probe" "/admin/v1/doctor" "/admin/v1/logs"; do
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}${ep}")"
+  [[ "$CODE" == "401" ]] || { echo "FAIL: expected admin ${ep} 401 without secret, got $CODE"; exit 1; }
+done
+for ep in "/admin/v1/status" "/admin/v1/doctor" "/admin/v1/logs"; do
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}${ep}")"
+  [[ "$CODE" == "200" ]] || { echo "FAIL: expected admin ${ep} 200 with secret, got $CODE"; exit 1; }
+done
 
 # 2. Public listener blocks unpaired requests (401) and never exposes admin/mcp (404).
 for p in /admin/v1/status /admin/v1/ui /mcp; do

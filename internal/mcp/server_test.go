@@ -378,3 +378,100 @@ func TestMCPExpansionTools(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPRequestApprovalToolMetadataAndArgsCap(t *testing.T) {
+	t.Parallel()
+	st, err := store.New(t.TempDir(), 2)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	hub := transport.NewHub(32)
+	eng := app.NewEngine(st, nil, hub, providers.Bundle{}, nil)
+	h := NewServer(eng, st).Handler()
+
+	waitAndInspect := func(wantTool string, check func(domain.ApprovalPrompt)) {
+		t.Helper()
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, p := range eng.ListApprovals() {
+				if p.Status == "pending" && p.ToolName == wantTool {
+					check(p)
+					if _, err := eng.RespondApproval(p.ID, "dev-owner", true, "ok"); err != nil {
+						t.Fatalf("RespondApproval: %v", err)
+					}
+					return
+				}
+			}
+			<-ticker.C
+		}
+		t.Fatalf("timed out waiting for pending approval with toolName=%q", wantTool)
+	}
+
+	// 1. Normal toolName + toolArgs captured in ListApprovals().
+	doneNormal := make(chan rpcResponse, 1)
+	go func() {
+		doneNormal <- callMCP(t, h, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      201,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "cyberdeck_request_approval",
+				"arguments": map[string]any{
+					"title":      "Deploy service?",
+					"detail":     "Promote staging build",
+					"toolName":   "deploy_ctl",
+					"toolArgs":   map[string]any{"env": "staging", "replicas": 2},
+					"timeoutSec": 3,
+				},
+			},
+		})
+	}()
+	waitAndInspect("deploy_ctl", func(p domain.ApprovalPrompt) {
+		args, ok := p.ToolArgs.(map[string]any)
+		if !ok || args["env"] != "staging" {
+			t.Fatalf("expected deploy_ctl toolArgs in ListApprovals(), got %#v", p.ToolArgs)
+		}
+	})
+	resNormal := <-doneNormal
+	if !strings.Contains(string(mustJSON(resNormal.Result)), `"approved":true`) {
+		t.Fatalf("expected approved=true for normal tool approval, got %+v", resNormal.Result)
+	}
+
+	// 2. Oversized (> 8 KiB) escape-heavy toolArgs capped to <= 8192 bytes in ListApprovals().
+	doneBig := make(chan rpcResponse, 1)
+	go func() {
+		doneBig <- callMCP(t, h, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      202,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "cyberdeck_request_approval",
+				"arguments": map[string]any{
+					"title":      "Apply large patch?",
+					"toolName":   "apply_patch",
+					"toolArgs":   map[string]any{"patch": strings.Repeat("\"\\\n", 5000)},
+					"timeoutSec": 3,
+				},
+			},
+		})
+	}()
+	waitAndInspect("apply_patch", func(p domain.ApprovalPrompt) {
+		rawArgs, err := json.Marshal(p.ToolArgs)
+		if err != nil {
+			t.Fatalf("marshal p.ToolArgs: %v", err)
+		}
+		if len(rawArgs) > 8192 {
+			t.Fatalf("expected capped ToolArgs <= 8192 bytes, got %d", len(rawArgs))
+		}
+		args, ok := p.ToolArgs.(map[string]any)
+		if !ok || args["_truncated"] != true {
+			t.Fatalf("expected _truncated=true for oversized toolArgs, got %#v", p.ToolArgs)
+		}
+	})
+	resBig := <-doneBig
+	if !strings.Contains(string(mustJSON(resBig.Result)), `"approved":true`) {
+		t.Fatalf("expected approved=true for oversized tool approval, got %+v", resBig.Result)
+	}
+}

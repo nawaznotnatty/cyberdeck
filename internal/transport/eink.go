@@ -27,8 +27,8 @@ type EInkServiceStatus struct {
 type EInkOptions struct {
 	Width         int
 	Height        int
-	Theme         string // eink | light | dark
-	Layout        string // hud (default) | focus | agent | radar
+	Theme         string // eink | 6color | bw | light | dark
+	Layout        string // hud (default) | focus | agent | radar | quad | playlist | auto
 	HostState     string // active | locked | sleeping
 	Now           time.Time
 	Telemetry     domain.TelemetrySnapshot
@@ -64,6 +64,8 @@ type DisplayResponse struct {
 	ETag            string      `json:"etag"`
 	FullRefresh     bool        `json:"full_refresh"`
 	DirtyRects      []DirtyRect `json:"dirty_rects"`
+	ResolvedLayout  string      `json:"resolved_layout,omitempty"`
+	PlaylistSlot    string      `json:"playlist_slot,omitempty"`
 	ResetFirmware   bool        `json:"reset_firmware"`
 	UpdateFirmware  bool        `json:"update_firmware"`
 	FirmwareURL     string      `json:"firmware_url,omitempty"`
@@ -75,11 +77,81 @@ type DisplayResponse struct {
 // NormalizeEInkLayout returns a valid layout mode, defaulting unknown values to "hud".
 func NormalizeEInkLayout(layout string) string {
 	switch strings.ToLower(strings.TrimSpace(layout)) {
-	case "focus", "agent", "radar":
+	case "focus", "agent", "radar", "quad":
 		return strings.ToLower(strings.TrimSpace(layout))
+	case "playlist", "auto":
+		return "playlist"
 	default:
 		return "hud"
 	}
+}
+
+// NormalizeEInkTheme returns a valid e-ink theme ("eink", "bw", "light", "dark"),
+// mapping "6color" and unknown values to "eink".
+func NormalizeEInkTheme(theme string) string {
+	switch strings.ToLower(strings.TrimSpace(theme)) {
+	case "bw":
+		return "bw"
+	case "light":
+		return "light"
+	case "dark":
+		return "dark"
+	case "6color", "eink", "":
+		return "eink"
+	default:
+		return "eink"
+	}
+}
+
+func isCriticalAgentState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "blocked", "error":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveEInkPlaylistLayout deterministically chooses a layout and playlist slot
+// based on urgent overrides (pending approvals / critical agents), meetings, and local hour.
+func ResolveEInkPlaylistLayout(now time.Time, opts EInkOptions) (layout string, slot string) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if countPendingApprovals(opts.Approvals) > 0 || isCriticalAgentState(opts.AgentTile.State) {
+		return "agent", "urgent"
+	}
+	for _, t := range opts.Tiles {
+		if isCriticalAgentState(t.State) {
+			return "agent", "urgent"
+		}
+	}
+	if opts.InMeeting {
+		return "focus", "meeting"
+	}
+	h := now.Hour()
+	switch {
+	case h >= 5 && h <= 9:
+		return "quad", "morning"
+	case h >= 10 && h <= 17:
+		return "hud", "workday"
+	case h >= 18 && h <= 21:
+		return "radar", "evening"
+	default:
+		return "focus", "night"
+	}
+}
+
+func resolveEffectiveEInkLayout(opts EInkOptions) (resolvedLayout, playlistSlot string) {
+	norm := NormalizeEInkLayout(opts.Layout)
+	if norm == "playlist" {
+		now := opts.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		return ResolveEInkPlaylistLayout(now, opts)
+	}
+	return norm, ""
 }
 
 // ETagMatches reports whether an HTTP If-None-Match header matches etag (handling weak W/ prefixes and lists).
@@ -197,10 +269,14 @@ func renderEInkPaletted(opts EInkOptions) (*image.Paletted, error) {
 
 	var pal color.Palette
 	bgIdx, fgIdx, trackIdx, borderIdx, accentIdx, mutedIdx := uint8(0), uint8(1), uint8(4), uint8(3), uint8(5), uint8(2)
-	if opts.Theme == "dark" {
+	switch NormalizeEInkTheme(opts.Theme) {
+	case "dark":
 		pal = color.Palette{fgInk, bgPaper, midGray, color.RGBA{42, 42, 42, 255}, midDark, crimson}
 		bgIdx, fgIdx, borderIdx, trackIdx, accentIdx, mutedIdx = 0, 1, 3, 4, 5, 2
-	} else {
+	case "bw":
+		pal = color.Palette{bgPaper, fgInk}
+		bgIdx, fgIdx, borderIdx, trackIdx, accentIdx, mutedIdx = 0, 1, 1, 0, 1, 1
+	default:
 		pal = color.Palette{bgPaper, fgInk, midGray, midDark, hairline, crimson}
 		bgIdx, fgIdx, borderIdx, trackIdx, accentIdx, mutedIdx = 0, 1, 1, 4, 5, 2
 	}
@@ -213,15 +289,20 @@ func renderEInkPaletted(opts EInkOptions) (*image.Paletted, error) {
 	fillCircle(img, w-24, h-24, 3, borderIdx)
 
 	// Header band with circular crimson status indicator.
-	layout := NormalizeEInkLayout(opts.Layout)
+	opts.Now = now
+	layout, _ := resolveEffectiveEInkLayout(opts)
 	headerH := 50
 	headerLeft := 14
 	headerRight := w - 14
 	fillRect(img, headerLeft, 14, w-28, headerH, fgIdx)
-	fillCircle(img, 34, 39, 6, accentIdx)
+	headerAccentIdx := accentIdx
+	if headerAccentIdx == fgIdx {
+		headerAccentIdx = bgIdx
+	}
+	fillCircle(img, 34, 39, 6, headerAccentIdx)
 	badgeColor := bgIdx
 	if hostState == "LOCKED" || hostState == "SLEEPING" {
-		badgeColor = accentIdx
+		badgeColor = headerAccentIdx
 	}
 	rightLabel := hostState
 	if w >= 420 {
@@ -238,7 +319,7 @@ func renderEInkPaletted(opts EInkOptions) (*image.Paletted, error) {
 	}
 	titleStr := "CYBERDECK // " + strings.ToUpper(layout)
 	drawText5x7Bounded(img, 50, 32, titleStr, 2, bgIdx, headerLeft, leftMaxX)
-	renderEInkHeaderBadges(img, w, opts, 50+len(titleStr)*12, leftMaxX, accentIdx)
+	renderEInkHeaderBadges(img, w, opts, 50+len(titleStr)*12, leftMaxX, headerAccentIdx)
 	drawText5x7Bounded(img, rightX, 32, rightLabel, 2, badgeColor, headerLeft, headerRight)
 
 	primaryTile := resolvePrimaryAgentTile(opts)
@@ -251,6 +332,8 @@ func renderEInkPaletted(opts EInkOptions) (*image.Paletted, error) {
 		renderEInkAgent(img, w, h, opts, primaryTile, pendingApprovals, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
 	case "radar":
 		renderEInkRadar(img, w, h, opts, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
+	case "quad":
+		renderEInkQuad(img, w, h, now, opts, primaryTile, pendingApprovals, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
 	default:
 		renderEInkHUD(img, w, h, now, opts, primaryTile, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
 	}
@@ -295,6 +378,15 @@ func einkLayoutRegions(w, h int, layout string) []einkRegion {
 			{name: "header", rect: image.Rect(14, 14, w-14, 64)},
 			{name: "telemetry", rect: image.Rect(14, 64, divX, h-14)},
 			{name: "services", rect: image.Rect(divX, 64, w-14, h-14)},
+		}
+	case "quad":
+		q1, q2, q3, q4 := quadBoxes(w, h)
+		return []einkRegion{
+			{name: "header", rect: image.Rect(14, 14, w-14, 64)},
+			{name: "q1", rect: q1},
+			{name: "q2", rect: q2},
+			{name: "q3", rect: q3},
+			{name: "q4", rect: q4},
 		}
 	default:
 		footY := h - 108

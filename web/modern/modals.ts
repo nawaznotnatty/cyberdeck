@@ -58,6 +58,8 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
   let ambientCtrl: AmbientController | null = null;
   let onArmChangedCb: (() => void) | null = null;
   let onOpenThemeStudioCb: (() => void) | null = null;
+  let lastPayloadApprovalId = "";
+  let payloadExpanded = false;
 
   const setAmbient = (amb: AmbientController): void => {
     ambientCtrl = amb;
@@ -78,7 +80,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       applyThemePackVars(store.state.activeThemePack);
       persistThemePack(store.state.activeThemePack);
     }
-    setBtnContent(el("btn-theme"), themeIconName(next), next.toUpperCase());
+    setBtnContent(el("btn-theme"), themeIconName(next), next.toUpperCase(), true);
     invalidateClockCache();
     renderClocks(true);
     updateLiveMeters(store);
@@ -272,6 +274,34 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     cd.classList.remove("hidden");
   };
 
+  const formatApprovalPayloadText = (head: { toolName?: string; toolArgs?: unknown; detail?: string }): string => {
+    const hasTool = Boolean(head.toolName) || head.toolArgs !== undefined;
+    if (hasTool) {
+      const obj: Record<string, unknown> = {};
+      if (head.toolName) obj.toolName = head.toolName;
+      if (head.toolArgs !== undefined) obj.toolArgs = head.toolArgs;
+      try {
+        return JSON.stringify(obj, null, 2);
+      } catch (_e) {
+        return String(head.toolName || "") + " " + String(head.toolArgs || "");
+      }
+    }
+    return String(head.detail || "");
+  };
+
+  const syncPayloadVisibility = (hasPayload: boolean): void => {
+    const wrap = document.getElementById("approval-payload-wrap");
+    const toggleBtn = document.getElementById("approval-payload-toggle");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("hidden", !hasPayload);
+      toggleBtn.setAttribute("aria-expanded", hasPayload && payloadExpanded ? "true" : "false");
+      toggleBtn.classList.toggle("btn-inverted", hasPayload && payloadExpanded);
+    }
+    if (wrap) {
+      wrap.classList.toggle("hidden", !hasPayload || !payloadExpanded);
+    }
+  };
+
   const renderApproval = (): void => {
     const banner = el("approval-banner");
     store.state.approvalQueue = store.state.approvalQueue.filter((a) => a && a.status === "pending");
@@ -280,6 +310,9 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
 
     const applyDom = () => {
       if (shouldHide) {
+        lastPayloadApprovalId = "";
+        payloadExpanded = false;
+        syncPayloadVisibility(false);
         banner.classList.add("hidden");
         return;
       }
@@ -288,6 +321,30 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         store.state.approvalQueue.length > 1 ? `1 / ${store.state.approvalQueue.length} PENDING` : "MCP APPROVAL";
       el("approval-title").textContent = head.title;
       el("approval-detail").textContent = (head.source ? `[${head.source}] ` : "") + (head.detail || "");
+
+      const toolBadge = document.getElementById("approval-tool-badge");
+      if (toolBadge) {
+        if (head.toolName) {
+          toolBadge.textContent = head.toolName;
+          toolBadge.classList.remove("hidden");
+        } else {
+          toolBadge.textContent = "";
+          toolBadge.classList.add("hidden");
+        }
+      }
+
+      const payloadPre = document.getElementById("approval-payload-pre");
+      const hasTool = Boolean(head.toolName) || head.toolArgs !== undefined;
+      const hasPayload = hasTool || Boolean(head.detail);
+      if (head.id !== lastPayloadApprovalId) {
+        lastPayloadApprovalId = head.id;
+        payloadExpanded = hasTool && (window.innerWidth || 1280) > 640;
+      }
+      if (payloadPre) {
+        payloadPre.textContent = hasPayload ? formatApprovalPayloadText(head) : "";
+      }
+      syncPayloadVisibility(hasPayload);
+
       updateApprovalCountdown();
       banner.classList.remove("hidden");
     };
@@ -323,7 +380,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       store.state.armTimer = null;
     }
     const btn = el("btn-arm");
-    setBtnContent(btn, "lock", "LOCKED");
+    setBtnContent(btn, "lock", "LOCKED", true);
     btn.setAttribute("aria-pressed", "false");
     btn.classList.remove("armed");
     if (onArmChangedCb) onArmChangedCb();
@@ -342,7 +399,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     const applyArmed = (armToken: string): void => {
       playSound("arm");
       store.state.armToken = armToken;
-      setBtnContent(btn, "unlock", "ARMED");
+      setBtnContent(btn, "unlock", "ARMED", true);
       btn.setAttribute("aria-pressed", "true");
       btn.classList.add("armed");
       if (onArmChangedCb) onArmChangedCb();
@@ -353,9 +410,9 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     };
     const showDenied = (): void => {
       playSound("alert");
-      setBtnContent(btn, "lock", "DENIED");
+      setBtnContent(btn, "lock", "DENIED", true);
       window.setTimeout(() => {
-        if (!store.state.armToken) setBtnContent(btn, "lock", "LOCKED");
+        if (!store.state.armToken) setBtnContent(btn, "lock", "LOCKED", true);
       }, 1200);
     };
     client.requestJSON("POST", "/api/v1/interlock/arm", { scope: "ops:admin" }, (err, st, data) => {
@@ -497,6 +554,38 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     el("btn-arm").onclick = toggleArm;
     el("btn-approve").onclick = () => respondApproval(true);
     el("btn-deny").onclick = () => respondApproval(false);
+    const payloadToggle = document.getElementById("approval-payload-toggle");
+    if (payloadToggle) {
+      setBtnContent(payloadToggle, "terminal", "PAYLOAD", true);
+      payloadToggle.onclick = () => {
+        payloadExpanded = !payloadExpanded;
+        syncPayloadVisibility(true);
+      };
+    }
+    const copyPayloadBtn = document.getElementById("approval-copy-payload");
+    if (copyPayloadBtn) {
+      setBtnContent(copyPayloadBtn, "copy", "COPY");
+      copyPayloadBtn.onclick = () => {
+        const pre = document.getElementById("approval-payload-pre");
+        const txt = pre ? pre.textContent || "" : "";
+        if (!txt) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).catch(() => {});
+        } else {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = txt;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            document.body.removeChild(ta);
+          } catch (_e) {}
+        }
+        showToast("Copied approval payload", "ok");
+      };
+    }
     el("btn-oled").innerHTML = "";
     el("btn-oled").appendChild(createIcon("clock", 18));
   };

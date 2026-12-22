@@ -348,3 +348,154 @@ func TestEInkServiceAlternatingLayoutsNoSpuriousFullRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestParseEInkPlaylistTimeAndQuery(t *testing.T) {
+	t.Parallel()
+	fallback := time.Date(2026, 12, 20, 14, 15, 0, 0, time.UTC)
+
+	if got := ParseEInkPlaylistTime(nil, fallback); !got.Equal(fallback) {
+		t.Fatalf("nil req: got %v want %v", got, fallback)
+	}
+	if got := ParseEInkPlaylistTime(httptest.NewRequest("GET", "/api/v1/display", nil), fallback); !got.Equal(fallback) {
+		t.Fatalf("no params: got %v want %v", got, fallback)
+	}
+	if got := ParseEInkPlaylistTime(httptest.NewRequest("GET", "/api/v1/display?at=07:30", nil), fallback); got.Hour() != 7 || got.Minute() != 30 {
+		t.Fatalf("at=07:30: got %v", got)
+	}
+	if got := ParseEInkPlaylistTime(httptest.NewRequest("GET", "/api/v1/display?at=7:05", nil), fallback); got.Hour() != 7 || got.Minute() != 5 {
+		t.Fatalf("at=7:05: got %v", got)
+	}
+	if got := ParseEInkPlaylistTime(httptest.NewRequest("GET", "/api/v1/display?hour=19", nil), fallback); got.Hour() != 19 || got.Minute() != 0 {
+		t.Fatalf("hour=19: got %v", got)
+	}
+	if got := ParseEInkPlaylistTime(httptest.NewRequest("GET", "/api/v1/display?at=25:99", nil), fallback); !got.Equal(fallback) {
+		t.Fatalf("invalid at: got %v want %v", got, fallback)
+	}
+	if got := ParseEInkPlaylistTime(httptest.NewRequest("GET", "/api/v1/display?hour=24", nil), fallback); !got.Equal(fallback) {
+		t.Fatalf("invalid hour: got %v want %v", got, fallback)
+	}
+
+	w, h, theme, layout := ParseEInkQuery(httptest.NewRequest("GET", "/api/v1/display?w=400&h=300&theme=bw&layout=quad", nil))
+	if w != 400 || h != 300 || theme != "bw" || layout != "quad" {
+		t.Fatalf("ParseEInkQuery bw/quad got (%d, %d, %q, %q)", w, h, theme, layout)
+	}
+	_, _, theme6, layoutAuto := ParseEInkQuery(httptest.NewRequest("GET", "/api/v1/display?theme=6color&layout=auto", nil))
+	if theme6 != "eink" || layoutAuto != "playlist" {
+		t.Fatalf("ParseEInkQuery 6color/auto got (%q, %q)", theme6, layoutAuto)
+	}
+}
+
+func TestEInkServicePlaylistQuadAndCacheConsistency(t *testing.T) {
+	t.Parallel()
+	var renders atomic.Int32
+	svc := NewEInkService(
+		func(r *http.Request) EInkOptions {
+			w, h, theme, layout := ParseEInkQuery(r)
+			// Simulate cmd/cyberdeck/main.go passing time.Now() even when ?at= or ?hour= is set.
+			return EInkOptions{
+				Width:     w,
+				Height:    h,
+				Theme:     theme,
+				Layout:    layout,
+				HostState: "active",
+				Now:       time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC),
+				Telemetry: domain.TelemetrySnapshot{CPUPercent: 44, MemPercent: 58, DiskPercent: 31},
+				Services:  []EInkServiceStatus{{Name: "API", Up: true, LatencyMs: 5}},
+			}
+		},
+		func(opts EInkOptions) ([]byte, string, string, error) {
+			renders.Add(1)
+			return RenderEInkFrameWithMeta(opts)
+		},
+		nil,
+	)
+
+	slots := []struct {
+		query      string
+		wantLayout string
+		wantSlot   string
+		wantParam  string
+	}{
+		{"layout=playlist&at=07:00", "quad", "morning", "at=07%3A00"},
+		{"layout=auto&hour=13", "hud", "workday", "hour=13"},
+		{"layout=playlist&at=19:30", "radar", "evening", "at=19%3A30"},
+		{"layout=playlist&hour=23", "focus", "night", "hour=23"},
+	}
+
+	for _, s := range slots {
+		before := renders.Load()
+		recDisp := httptest.NewRecorder()
+		svc.ServeDisplayJSON(recDisp, httptest.NewRequest("GET", "/api/v1/display?"+s.query, nil))
+		if recDisp.Code != http.StatusOK {
+			t.Fatalf("%s display status=%d", s.query, recDisp.Code)
+		}
+		var disp DisplayResponse
+		if err := json.Unmarshal(recDisp.Body.Bytes(), &disp); err != nil {
+			t.Fatalf("%s decode: %v", s.query, err)
+		}
+		if disp.ResolvedLayout != s.wantLayout || disp.PlaylistSlot != s.wantSlot {
+			t.Fatalf("%s got resolved=(%q, %q), want (%q, %q)", s.query, disp.ResolvedLayout, disp.PlaylistSlot, s.wantLayout, s.wantSlot)
+		}
+		if !strings.Contains(disp.ImageURL, "layout="+s.wantLayout) || !strings.Contains(disp.ImageURL, s.wantParam) {
+			t.Fatalf("%s unexpected image_url=%q", s.query, disp.ImageURL)
+		}
+		if renders.Load() != before+1 {
+			t.Fatalf("%s expected 1 render on display, got %d", s.query, renders.Load()-before)
+		}
+
+		// Following ImageURL must reuse the cached PNG (zero re-render) and match ETag.
+		recPNG := httptest.NewRecorder()
+		svc.ServePNG(recPNG, httptest.NewRequest("GET", disp.ImageURL, nil))
+		if recPNG.Code != http.StatusOK {
+			t.Fatalf("%s image_url status=%d", s.query, recPNG.Code)
+		}
+		if renders.Load() != before+1 {
+			t.Fatalf("%s expected cached hit on image_url, renders=%d want=%d", s.query, renders.Load(), before+1)
+		}
+		if recPNG.Header().Get("ETag") != disp.ETag {
+			t.Fatalf("%s PNG ETag %q != Display ETag %q", s.query, recPNG.Header().Get("ETag"), disp.ETag)
+		}
+		if recPNG.Body.Len() > 90*1024 {
+			t.Fatalf("%s PNG size %d > 90KB", s.query, recPNG.Body.Len())
+		}
+	}
+
+	// Verify explicit layout=quad&theme=bw end-to-end.
+	recBW := httptest.NewRecorder()
+	svc.ServeDisplayJSON(recBW, httptest.NewRequest("GET", "/api/v1/display?w=400&h=300&theme=bw&layout=quad", nil))
+	if recBW.Code != http.StatusOK {
+		t.Fatalf("bw quad status=%d", recBW.Code)
+	}
+	var dispBW DisplayResponse
+	if err := json.Unmarshal(recBW.Body.Bytes(), &dispBW); err != nil {
+		t.Fatalf("bw quad decode: %v", err)
+	}
+	if dispBW.ResolvedLayout != "quad" || dispBW.PlaylistSlot != "" {
+		t.Fatalf("bw quad unexpected resolved/slot: %+v", dispBW)
+	}
+	recBWPNG := httptest.NewRecorder()
+	svc.ServePNG(recBWPNG, httptest.NewRequest("GET", dispBW.ImageURL, nil))
+	img, err := png.Decode(bytes.NewReader(recBWPNG.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("bw quad png decode: %v", err)
+	}
+	if pal, ok := img.ColorModel().(color.Palette); !ok || len(pal) != 2 {
+		t.Fatalf("bw quad expected 2-color palette, ok=%v len=%d", ok, len(pal))
+	}
+
+	// Frame cache remains bounded by maxTrackedEInkFrames = 8.
+	for i := 0; i < 10; i++ {
+		w := 400 + i*20
+		rec := httptest.NewRecorder()
+		svc.ServeDisplayJSON(rec, httptest.NewRequest("GET", fmt.Sprintf("/api/v1/display?w=%d&h=300&layout=playlist&at=07:00", w), nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("cap loop %d status=%d", i, rec.Code)
+		}
+	}
+	svc.mu.Lock()
+	frameCount := len(svc.lastFrames)
+	svc.mu.Unlock()
+	if frameCount != maxTrackedEInkFrames {
+		t.Fatalf("expected lastFrames capped at %d, got %d", maxTrackedEInkFrames, frameCount)
+	}
+}

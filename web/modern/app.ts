@@ -1,17 +1,21 @@
 import { CyberdeckClient } from "../runtime/client";
 import { createAmbientController } from "./ambient";
+import { createCommandPaletteController } from "./command-palette";
 import { createEditorController } from "./editor";
+import { initFileDropOverlay } from "./filedrop-overlay";
 import { createFleetController } from "./fleet";
 import { createDotWordmark, createIcon, setBtnContent } from "./icons";
 import { createModalsController, initSavedTheme, themeIconName } from "./modals";
 import { nativeVibrate, refreshNativeBadges } from "./native-bridge";
+import { createNotificationsController } from "./notifications";
 import { createPairingController, getStoredToken } from "./pairing";
 import { isSoundpackEnabled, toggleSoundpack } from "./soundpack";
+import { createSplitPaneController } from "./split-pane";
 import { createAppStore, getTheme, getViewportProfile, setRuntimeThemePack } from "./store";
 import { createThemeStudioController } from "./theme-studio";
 import { renderClocks, updateLiveMeters } from "./tiles/telemetry-tiles";
 import { createTransportController, TransportController } from "./transport";
-import { el, showToast } from "./ui";
+import { el, notifyAppRuntimeReady, openOpsTab, showToast } from "./ui";
 
 function mountWordmarks(): void {
   const brand = el("brand-wordmark");
@@ -25,7 +29,7 @@ function mountWordmarks(): void {
 function syncSoundButton(btn: HTMLElement | null): void {
   if (!btn) return;
   const on = isSoundpackEnabled();
-  setBtnContent(btn, on ? "volume" : "mute", on ? "SFX: ON" : "SFX");
+  setBtnContent(btn, on ? "volume" : "mute", on ? "SFX: ON" : "SFX", true);
   btn.setAttribute("aria-pressed", on ? "true" : "false");
   btn.classList.toggle("btn-inverted", on);
 }
@@ -87,15 +91,53 @@ function bootstrap(): void {
     transport.patchTilesByType("snippet_vault");
   });
   modals.setOnOpenThemeStudio(() => themeStudio.open());
+  const notifications = createNotificationsController(store);
+  const splitPane = createSplitPaneController(store, client, {
+    onResetArmUI: () => modals.resetArmUI(),
+  });
+  const commandPalette = createCommandPaletteController(store, {
+    switchPage: (pageId) => transport.switchPage(pageId, true),
+    applyTheme: (themeId) => modals.applyTheme(themeId),
+    openEditor: () => editor.toggleEditor(),
+    openNotifications: () => notifications.open(),
+    toggleSplitPane: () => splitPane.toggle(),
+    openQRShare: () => modals.openQRShareModal(),
+    openAOD: () => modals.openAOD(),
+    openThemeStudio: () => themeStudio.open(),
+    openLegacyHUD: () => {
+      window.location.href = "/legacy/";
+    },
+    dispatchWidget: (w) => transport.dispatchWidgetAction(w),
+    toggleArm: (desiredArm) => {
+      const armed = Boolean(store.state.armToken);
+      if (desiredArm !== armed) modals.toggleArm();
+    },
+    reconnectStream: () => client.start(),
+    toggleSoundpack: () => {
+      toggleSoundpack();
+      syncSoundButton(document.getElementById("btn-sound"));
+    },
+  });
+
   transport.setFleet(fleet);
   transport.setAmbient(ambient);
+  transport.setNotifications(notifications);
+  transport.setSplitPane(splitPane);
 
   mountWordmarks();
   refreshNativeBadges();
 
   const initialTheme = getTheme();
-  setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase());
-  setBtnContent(el("btn-arm"), "lock", "LOCKED");
+  setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase(), true);
+  setBtnContent(el("btn-arm"), "lock", "LOCKED", true);
+  const opsBtn = document.getElementById("btn-ops");
+  if (opsBtn) {
+    setBtnContent(opsBtn, "activity", "OPS", true);
+    opsBtn.onclick = () => {
+      nativeVibrate(12);
+      openOpsTab("doctor");
+    };
+  }
   el("btn-edit").innerHTML = "";
   el("btn-edit").appendChild(createIcon("edit", 18));
   el("btn-legacy").innerHTML = "";
@@ -121,7 +163,7 @@ function bootstrap(): void {
     };
   }
 
-  setBtnContent(el("btn-sync-host"), "sync", "SYNC HOST");
+  setBtnContent(el("btn-sync-host"), "sync", "SYNC HOST", true);
   setBtnContent(el("btn-add-widget"), "plus", "TILE");
   setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
   setBtnContent(el("btn-close-editor"), "close", "CLOSE");
@@ -133,6 +175,12 @@ function bootstrap(): void {
   setRuntimeThemePack(store.state.activeThemePack);
   editor.initListeners();
   transport.initListeners();
+  notifications.initListeners();
+  splitPane.initListeners();
+  commandPalette.initListeners();
+  initFileDropOverlay(store, client, {
+    onFilesChanged: () => transport.patchTilesByType("files"),
+  });
 
   el("btn-legacy").onclick = () => {
     window.location.href = "/legacy/";
@@ -202,6 +250,7 @@ function bootstrap(): void {
     transport.cleanupMirror();
   });
 
+  notifyAppRuntimeReady({ store, client });
   transport.loadInitialState();
 }
 

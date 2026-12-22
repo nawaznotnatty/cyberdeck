@@ -4,6 +4,11 @@ import { MirrorChunkAssembly } from "../store";
 import { createEmptyState } from "../ui";
 import { TileContext, TileRenderer } from "./context";
 
+const mirrorTopologySyncMap = new WeakMap<
+  HTMLElement,
+  { syncTopo: () => void; selectDisplay: (nextDisp: string) => void }
+>();
+
 function assembleCMChunk(
   current: MirrorChunkAssembly | null,
   buf: ArrayBuffer
@@ -112,7 +117,10 @@ export const contentTilesRenderer: TileRenderer = {
 
       const updateBadge = () => {
         const cur = ctx.state.mirror;
-        if (cur.streaming && cur.activeTransport === "webrtc") {
+        if (cur.zeroVideo) {
+          transportBadge.textContent = "ZERO-VIDEO";
+          transportBadge.className = "tag tag-accent mono";
+        } else if (cur.streaming && cur.activeTransport === "webrtc") {
           transportBadge.textContent = "WEBRTC";
           transportBadge.className = "tag tag-accent mono";
         } else if (cur.streaming && cur.activeTransport === "mjpeg") {
@@ -130,29 +138,48 @@ export const contentTilesRenderer: TileRenderer = {
       statusRow.appendChild(transportBadge);
 
       const placeholder = document.createElement("div");
-      placeholder.className = "touchpad-box" + (m.streaming || m.snapshotUrl ? " hidden" : "");
+      const showVideo = !m.zeroVideo && Boolean(m.streaming || m.snapshotUrl);
+      placeholder.className = "touchpad-box" + (showVideo ? " hidden" : "");
       placeholder.style.minHeight = "128px";
-      placeholder.appendChild(createIcon("mirror", 28));
+      placeholder.appendChild(createIcon(m.zeroVideo ? "eye-off" : "mirror", 28));
       const pTxt = document.createElement("span");
-      pTxt.textContent = m.error || "MIRROR STANDBY // PRESS START OR SNAPSHOT";
+      pTxt.textContent = m.zeroVideo
+        ? "VIDEO PAUSED // INPUT ACTIVE"
+        : m.error || "MIRROR STANDBY // PRESS START OR SNAPSHOT";
       placeholder.appendChild(pTxt);
 
       const img = document.createElement("img");
       img.className =
-        "mirror-img" + (m.flipH ? " is-flipped" : "") + (m.streaming || m.snapshotUrl ? "" : " hidden");
+        "mirror-img" + (m.flipH ? " is-flipped" : "") + (showVideo ? "" : " hidden");
       img.alt = "Desktop mirror";
-      if (m.streaming && m.activeTransport === "mjpeg") {
-        img.src = mirrorStreamURL();
-      } else if (m.streaming && m.activeTransport === "webrtc" && m.objectUrl) {
-        img.src = m.objectUrl;
-      } else if (m.snapshotUrl) {
-        img.src = m.snapshotUrl;
+      if (!m.zeroVideo) {
+        if (m.streaming && m.activeTransport === "mjpeg") {
+          img.src = mirrorStreamURL();
+        } else if (m.streaming && m.activeTransport === "webrtc" && m.objectUrl) {
+          img.src = m.objectUrl;
+        } else if (m.snapshotUrl) {
+          img.src = m.snapshotUrl;
+        }
       }
 
       const ctrl = document.createElement("button");
       ctrl.type = "button";
-      ctrl.className = "btn btn-pill btn-rect" + (m.streaming ? " btn-crimson" : "");
-      ctrl.textContent = m.streaming ? "STOP STREAM" : "START STREAM";
+      ctrl.className = "btn btn-pill btn-rect" + (m.streaming && !m.zeroVideo ? " btn-crimson" : "");
+      ctrl.textContent = m.streaming && !m.zeroVideo ? "STOP STREAM" : "START STREAM";
+
+      const zeroBtn = document.createElement("button");
+      zeroBtn.type = "button";
+      zeroBtn.className = "btn btn-pill" + (m.zeroVideo ? " btn-crimson" : "");
+      zeroBtn.setAttribute("aria-pressed", m.zeroVideo ? "true" : "false");
+      zeroBtn.dataset.role = "mirror-zero-btn";
+      setBtnContent(zeroBtn, m.zeroVideo ? "eye-off" : "mirror", "ZERO-VIDEO");
+
+      const syncZeroBtn = () => {
+        const isZero = ctx.state.mirror.zeroVideo;
+        zeroBtn.className = "btn btn-pill" + (isZero ? " btn-crimson" : "");
+        zeroBtn.setAttribute("aria-pressed", isZero ? "true" : "false");
+        setBtnContent(zeroBtn, isZero ? "eye-off" : "mirror", "ZERO-VIDEO");
+      };
 
       const stopMirrorStream = (standbyText = "MIRROR STANDBY // PRESS START OR SNAPSHOT", errText = "") => {
         ctx.actions.cleanupMirror();
@@ -165,7 +192,7 @@ export const contentTilesRenderer: TileRenderer = {
         img.removeAttribute("src");
         img.className = "mirror-img hidden" + (ctx.state.mirror.flipH ? " is-flipped" : "");
         placeholder.classList.remove("hidden");
-        pTxt.textContent = errText || standbyText;
+        pTxt.textContent = ctx.state.mirror.zeroVideo ? "VIDEO PAUSED // INPUT ACTIVE" : errText || standbyText;
         ctrl.className = "btn btn-pill btn-rect";
         ctrl.textContent = "START STREAM";
         updateBadge();
@@ -357,6 +384,100 @@ export const contentTilesRenderer: TileRenderer = {
       const optBar = document.createElement("div");
       optBar.className = "mirror-opts-bar";
 
+      const topoStrip = document.createElement("div");
+      topoStrip.className = "mirror-topology-strip";
+      topoStrip.dataset.role = "mirror-topology";
+      topoStrip.setAttribute("role", "group");
+      topoStrip.setAttribute("aria-label", "Display topology picker");
+
+      const createTopoWireframe = (): HTMLElement => {
+        const box = document.createElement("div");
+        box.style.width = "72px";
+        box.style.height = "42px";
+        box.style.border = "1px dashed var(--border-strong)";
+        box.style.borderRadius = "6px";
+        box.style.display = "flex";
+        box.style.alignItems = "center";
+        box.style.justifyContent = "center";
+        box.appendChild(createIcon("mirror", 16));
+        return box;
+      };
+
+      const selectDisplay = (nextDisp: string) => {
+        ctx.actions.updateMirror({ display: nextDisp });
+        const dispSel = optBar.querySelector<HTMLSelectElement>('select[aria-label="Display selector"]');
+        if (dispSel) dispSel.value = nextDisp;
+        renderTopologyStrip();
+        if (ctx.state.mirror.streaming && !ctx.state.mirror.zeroVideo) {
+          if (ctx.state.mirror.activeTransport === "webrtc") startMirrorStream();
+          else img.src = mirrorStreamURL();
+        } else if (ctx.state.mirror.snapshotUrl && !ctx.state.mirror.zeroVideo) {
+          const snapUrl = mirrorFrameURL();
+          ctx.actions.updateMirror({ snapshotUrl: snapUrl });
+          img.src = snapUrl;
+        }
+      };
+
+      const renderTopologyStrip = () => {
+        const cur = ctx.state.mirror;
+        topoStrip.innerHTML = "";
+        if (!cur.displays || cur.displays.length === 0) {
+          topoStrip.classList.add("hidden");
+          return;
+        }
+        topoStrip.classList.remove("hidden");
+        const activeDisp = cur.display || cur.displays[0];
+        const canFetchThumbs = !cur.zeroVideo && ctx.state.capabilities.mirror?.available !== false;
+        const q = ctx.actions.authQuery();
+        const sep = q ? "&" : "?";
+
+        for (let i = 0; i < cur.displays.length; i++) {
+          const d = cur.displays[i];
+          const isActive = d === activeDisp;
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = "mirror-topo-card" + (isActive ? " is-active" : "");
+          card.setAttribute("aria-pressed", isActive ? "true" : "false");
+          card.setAttribute("aria-label", `Display ${d}`);
+          card.title = `Switch to display ${d}`;
+
+          if (canFetchThumbs) {
+            const thumb = document.createElement("img");
+            thumb.width = 72;
+            thumb.height = 42;
+            thumb.alt = "";
+            thumb.setAttribute("aria-hidden", "true");
+            thumb.style.width = "72px";
+            thumb.style.height = "42px";
+            thumb.style.objectFit = "cover";
+            thumb.style.borderRadius = "6px";
+            thumb.style.display = "block";
+            thumb.style.background = "#0A0A0A";
+            thumb.src = `/api/v1/mirror/frame.jpg${q}${sep}display=${encodeURIComponent(d)}&w=240&q=45`;
+            thumb.onerror = () => {
+              if (thumb.parentNode) {
+                thumb.parentNode.replaceChild(createTopoWireframe(), thumb);
+              }
+            };
+            card.appendChild(thumb);
+          } else {
+            card.appendChild(createTopoWireframe());
+          }
+
+          const lbl = document.createElement("span");
+          lbl.className = "mono tiny";
+          lbl.textContent = d || `DISP ${i + 1}`;
+          card.appendChild(lbl);
+          card.onclick = () => {
+            ctx.actions.vibrate(10);
+            selectDisplay(d);
+          };
+          topoStrip.appendChild(card);
+        }
+      };
+      renderTopologyStrip();
+      mirrorTopologySyncMap.set(body, { syncTopo: renderTopologyStrip, selectDisplay });
+
       const modeSel = document.createElement("select");
       modeSel.className = "select-ctrl mono";
       modeSel.setAttribute("aria-label", "Mirror transport mode");
@@ -394,11 +515,7 @@ export const contentTilesRenderer: TileRenderer = {
           dispSel.appendChild(opt);
         }
         dispSel.onchange = () => {
-          ctx.actions.updateMirror({ display: dispSel.value });
-          if (ctx.state.mirror.streaming) {
-            if (ctx.state.mirror.activeTransport === "webrtc") startMirrorStream();
-            else img.src = mirrorStreamURL();
-          }
+          selectDisplay(dispSel.value);
         };
         optBar.appendChild(dispSel);
       }
@@ -444,6 +561,11 @@ export const contentTilesRenderer: TileRenderer = {
 
       ctrl.onclick = () => {
         ctx.actions.vibrate(15);
+        if (ctx.state.mirror.zeroVideo) {
+          ctx.actions.updateMirror({ zeroVideo: false, error: "" });
+          syncZeroBtn();
+          renderTopologyStrip();
+        }
         if (!ctx.state.mirror.streaming) {
           startMirrorStream();
         } else {
@@ -460,17 +582,35 @@ export const contentTilesRenderer: TileRenderer = {
         ctx.actions.cleanupMirror();
         const snapUrl = mirrorFrameURL();
         ctx.actions.updateMirror({
+          zeroVideo: false,
           streaming: false,
           activeTransport: "none",
           error: "",
           snapshotUrl: snapUrl,
         });
+        syncZeroBtn();
+        renderTopologyStrip();
         placeholder.classList.add("hidden");
         img.className = "mirror-img" + (ctx.state.mirror.flipH ? " is-flipped" : "");
         img.src = snapUrl;
         ctrl.className = "btn btn-pill btn-rect";
         ctrl.textContent = "START STREAM";
         updateBadge();
+      };
+
+      zeroBtn.onclick = () => {
+        ctx.actions.vibrate(12);
+        const nextZero = !ctx.state.mirror.zeroVideo;
+        if (nextZero) {
+          ctx.actions.updateMirror({ zeroVideo: true });
+          stopMirrorStream("VIDEO PAUSED // INPUT ACTIVE");
+        } else {
+          ctx.actions.updateMirror({ zeroVideo: false, error: "" });
+          pTxt.textContent = "MIRROR STANDBY // PRESS START OR SNAPSHOT";
+          updateBadge();
+        }
+        syncZeroBtn();
+        renderTopologyStrip();
       };
 
       const flipBtn = document.createElement("button");
@@ -488,9 +628,11 @@ export const contentTilesRenderer: TileRenderer = {
 
       ctrlBar.appendChild(ctrl);
       ctrlBar.appendChild(snapBtn);
+      ctrlBar.appendChild(zeroBtn);
       ctrlBar.appendChild(flipBtn);
 
       body.appendChild(statusRow);
+      body.appendChild(topoStrip);
       body.appendChild(placeholder);
       body.appendChild(img);
       body.appendChild(optBar);
@@ -689,6 +831,8 @@ export const contentTilesRenderer: TileRenderer = {
     const m = ctx.state.mirror;
     const optBar = elNode.querySelector<HTMLElement>(".mirror-opts-bar");
     if (!optBar) return false;
+    const bodyEl = elNode.querySelector<HTMLElement>(".tile-body");
+    const mirrorHandlers = bodyEl ? mirrorTopologySyncMap.get(bodyEl) : undefined;
     let dispSel = optBar.querySelector<HTMLSelectElement>('select[aria-label="Display selector"]');
     if (m.displays.length > 0) {
       if (!dispSel) {
@@ -703,7 +847,11 @@ export const contentTilesRenderer: TileRenderer = {
           optBar.appendChild(dispSel);
         }
         dispSel.onchange = () => {
-          ctx.actions.updateMirror({ display: dispSel!.value });
+          if (mirrorHandlers) {
+            mirrorHandlers.selectDisplay(dispSel!.value);
+          } else {
+            ctx.actions.updateMirror({ display: dispSel!.value });
+          }
         };
       }
       dispSel.innerHTML = "";
@@ -721,6 +869,7 @@ export const contentTilesRenderer: TileRenderer = {
     if (img) {
       img.classList.toggle("is-flipped", m.flipH);
     }
+    if (mirrorHandlers) mirrorHandlers.syncTopo();
     return true;
   },
 };

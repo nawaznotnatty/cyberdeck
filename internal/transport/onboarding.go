@@ -151,8 +151,9 @@ func evictOldestIfFull(m map[string]onboardTokenEntry, max int) {
 	}
 }
 
-// Middleware wraps launchSecretMiddleware ONLY for /admin/v1/onboard* paths.
-// All other paths unconditionally enforce launchSecretMiddleware.
+// Middleware wraps launchSecretMiddleware ONLY for /admin/v1/onboard* paths
+// and the secret-free static HTML shell at GET/HEAD /admin/v1/ui.
+// All other paths and methods unconditionally enforce launchSecretMiddleware.
 func (m *OnboardingManager) Middleware(launchSecretMiddleware func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		protected := launchSecretMiddleware(next)
@@ -165,6 +166,10 @@ func (m *OnboardingManager) Middleware(launchSecretMiddleware func(http.Handler)
 				}
 			}
 			cleanPath := path.Clean(rawPath)
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && cleanPath == "/admin/v1/ui" {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if cleanPath != "/admin/v1/onboard" && !strings.HasPrefix(cleanPath, "/admin/v1/onboard/") {
 				protected.ServeHTTP(w, r)
 				return

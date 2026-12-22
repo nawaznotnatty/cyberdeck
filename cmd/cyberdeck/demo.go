@@ -256,11 +256,20 @@ func startDemoLoopWithTiming(ctx context.Context, engine *app.Engine, logger *sl
 				go func(seq uint64) {
 					defer wg.Done()
 					defer approvalInFlight.Store(false)
-					res, err := engine.RequestApproval(
+					res, err := engine.RequestApprovalWithTool(
 						ctx,
 						"Demo: Approve staging push?",
 						fmt.Sprintf("Claude agent requested approval (#%d) to push feat/hud-v2", seq),
 						"demo-agent",
+						"bash",
+						map[string]any{
+							"command": "git push origin feat/hud-v2",
+							"cwd":     "/workspace/cyberdeck",
+							"remote":  "origin",
+							"branch":  "feat/hud-v2",
+							"dryRun":  false,
+							"attempt": seq,
+						},
 						timing.approvalTimeout,
 					)
 					if err == nil && logger != nil {

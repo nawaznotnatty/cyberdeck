@@ -147,7 +147,13 @@ func runDaemonMain() int {
 		defer func() { _ = os.RemoveAll(tmpDir) }()
 	}
 
-	logger := slog.New(security.NewRedactingHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	logRing := security.NewLogRing(500)
+	logger := slog.New(security.NewRedactingHandler(
+		security.NewTeeHandler(
+			slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}),
+			logRing,
+		),
+	))
 	slog.SetDefault(logger)
 
 	var bundle providers.Bundle
@@ -288,6 +294,10 @@ func runDaemonMain() int {
 	srv.OnCommand = engine.HandleCommand
 	engine.SetArmVerifier(srv.ConsumeArmToken)
 	srv.SetFirmwareStore(fwStore)
+	srv.SetLogRing(logRing)
+	srv.OnDoctor = func(_ context.Context) transport.DoctorReport {
+		return buildHostDoctorReport(effectiveConfigDir, *allowLegacyHTTP, *safeMode, bundle, sdMgr.Capability())
+	}
 	srv.OnTelemetry = func(ctx context.Context) domain.TelemetrySnapshot { return engine.LatestTelemetry() }
 	srv.OnHostState = engine.HostState
 	srv.OnSummary = func(ctx context.Context) map[string]any { return engine.SummarySnapshot() }
@@ -805,36 +815,50 @@ func capOrNA(f providers.FeedsProvider) providers.CapabilityInfo {
 	return f.Capability()
 }
 
-func runDoctor(configDir string, legacyHTTP, safe bool, b providers.Bundle) {
+func buildHostDoctorReport(configDir string, legacyHTTP, safe bool, b providers.Bundle, sdCap providers.CapabilityInfo) app.DoctorReport {
 	netInfo := discovery.DetectNetworks()
-	fmt.Printf("Cyberdeck Doctor v%s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
-	fmt.Printf("  Config Dir     : %s\n", configDir)
-	fmt.Printf("  Safe Mode      : %v\n", safe)
-	fmt.Printf("  Legacy HTTP    : %v\n", legacyHTTP)
-	fmt.Printf("  LAN IPv4       : %v\n", netInfo.LANIPs)
-	fmt.Printf("  Tailscale IPv4 : %v\n", netInfo.TailscaleIPs)
-	printCap := func(name string, c providers.CapabilityInfo) {
+	lan := make([]string, 0, len(netInfo.LANIPs))
+	for _, ip := range netInfo.LANIPs {
+		if ip != nil {
+			lan = append(lan, ip.String())
+		}
+	}
+	ts := make([]string, 0, len(netInfo.TailscaleIPs))
+	for _, ip := range netInfo.TailscaleIPs {
+		if ip != nil {
+			ts = append(ts, ip.String())
+		}
+	}
+	return app.BuildDoctorReport(app.DoctorInput{
+		Version:           version,
+		ConfigDir:         configDir,
+		SafeMode:          safe,
+		LegacyHTTPEnabled: legacyHTTP,
+		LANIPs:            lan,
+		TailscaleIPs:      ts,
+		Capabilities:      app.CapabilitiesFromBundle(b, sdCap),
+	})
+}
+
+func runDoctor(configDir string, legacyHTTP, safe bool, b providers.Bundle) {
+	rep := buildHostDoctorReport(configDir, legacyHTTP, safe, b, streamdeck.NewManager(nil, nil).Capability())
+	fmt.Printf("Cyberdeck Doctor v%s (%s/%s)\n", rep.Version, rep.OS, rep.Arch)
+	fmt.Printf("  Config Dir     : %s\n", rep.ConfigDir)
+	fmt.Printf("  Safe Mode      : %v\n", rep.SafeMode)
+	fmt.Printf("  Legacy HTTP    : %v\n", rep.LegacyHTTPEnabled)
+	fmt.Printf("  LAN IPv4       : %v\n", rep.LANIPs)
+	fmt.Printf("  Tailscale IPv4 : %v\n", rep.TailscaleIPs)
+	for _, c := range rep.Capabilities {
 		status := "UNAVAILABLE"
 		if c.Available {
 			status = "OK"
 		}
-		fmt.Printf("  %-14s : [%s] %s", name, status, c.Backend)
+		fmt.Printf("  %-14s : [%s] %s", c.Name, status, c.Backend)
 		if c.Detail != "" {
 			fmt.Printf(" (%s)", c.Detail)
 		}
 		fmt.Println()
 	}
-	printCap("Telemetry", b.Telemetry.Capability())
-	printCap("Audio", b.Audio.Capability())
-	printCap("Media", b.Media.Capability())
-	printCap("Input", b.Input.Capability())
-	printCap("Mirror", b.Mirror.Capability())
-	printCap("PTY", b.PTY.Capability())
-	printCap("Window", b.Window.Capability())
-	printCap("Feeds", capOrNA(b.Feeds))
-	printCap("Tray", b.Tray.Capability())
-	printCap("WebRTC", providers.CapabilityInfo{Available: true, Backend: "pion-webrtc-v4", Detail: "Pure-Go WebRTC DataChannel"})
-	printCap("StreamDeck", streamdeck.NewManager(nil, nil).Capability())
 }
 
 func makeStreamDeckIconResolver(stateDir string) streamdeck.IconResolver {

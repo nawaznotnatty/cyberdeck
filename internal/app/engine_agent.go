@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -188,8 +190,68 @@ func (e *Engine) AgentTiles() map[string]domain.AgentTileStatus {
 	return out
 }
 
+const (
+	maxApprovalToolNameBytes = 256
+	maxApprovalToolArgsBytes = 8 * 1024
+)
+
+func sanitizeApprovalToolArgs(toolArgs any) any {
+	if toolArgs == nil {
+		return nil
+	}
+	raw, err := json.Marshal(toolArgs)
+	if err != nil {
+		return map[string]any{
+			"_unserializable": true,
+			"preview":         TruncateUTF8(fmt.Sprintf("%v", toolArgs), 1024),
+		}
+	}
+	if string(raw) == "null" {
+		return nil
+	}
+	if len(raw) <= maxApprovalToolArgsBytes {
+		var cloned any
+		if err := json.Unmarshal(raw, &cloned); err == nil {
+			return cloned
+		}
+		return string(raw)
+	}
+	// Cap serialized ToolArgs strictly at <= 8 KiB so oversized payloads cannot bloat Hub or clients.
+	const overheadBudget = 256
+	previewBytes := maxApprovalToolArgsBytes - overheadBudget
+	for previewBytes >= 0 {
+		truncated := map[string]any{
+			"_truncated":    true,
+			"originalBytes": len(raw),
+			"preview":       TruncateUTF8(string(raw), previewBytes),
+		}
+		if enc, encErr := json.Marshal(truncated); encErr == nil && len(enc) <= maxApprovalToolArgsBytes {
+			return truncated
+		}
+		if previewBytes == 0 {
+			break
+		}
+		previewBytes -= 512
+		if previewBytes < 0 {
+			previewBytes = 0
+		}
+	}
+	return map[string]any{
+		"_truncated":    true,
+		"originalBytes": len(raw),
+	}
+}
+
 // RequestApproval pushes an Approve/Deny prompt to paired decks and waits up to timeout.
 func (e *Engine) RequestApproval(ctx context.Context, title, detail, source string, timeout time.Duration) (domain.ApprovalPrompt, error) {
+	return e.RequestApprovalWithTool(ctx, title, detail, source, "", nil, timeout)
+}
+
+// RequestApprovalWithTool pushes an Approve/Deny prompt with optional tool metadata to paired decks and waits up to timeout.
+func (e *Engine) RequestApprovalWithTool(ctx context.Context, title, detail, source, toolName string, toolArgs any, timeout time.Duration) (domain.ApprovalPrompt, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
@@ -200,6 +262,8 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 	if err != nil {
 		return domain.ApprovalPrompt{}, err
 	}
+	toolName = TruncateUTF8(strings.TrimSpace(toolName), maxApprovalToolNameBytes)
+	sanitizedArgs := sanitizeApprovalToolArgs(toolArgs)
 	now := time.Now().UTC()
 	w := &approvalWaiter{
 		prompt: domain.ApprovalPrompt{
@@ -207,6 +271,8 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 			Title:     title,
 			Detail:    detail,
 			Source:    source,
+			ToolName:  toolName,
+			ToolArgs:  sanitizedArgs,
 			CreatedAt: now,
 			ExpiresAt: now.Add(timeout),
 			Status:    "pending",

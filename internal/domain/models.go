@@ -101,6 +101,7 @@ type Deck struct {
 	Columns        int                   `json:"columns"`
 	Rows           int                   `json:"rows"`
 	ActivePageID   string                `json:"activePageId"`
+	Folders        []PageFolder          `json:"folders,omitempty"`
 	StickyWidgets  []MultiSpanWidget     `json:"stickyWidgets"`
 	Pages          []Page                `json:"pages"`
 	Expressions    []ExpressionVar       `json:"expressions"`
@@ -168,10 +169,20 @@ type ServiceProbe struct {
 	Target string `json:"target"` // http(s)://... or tcp://host:port
 }
 
+// PageFolder organizes pages into an optional nested folder hierarchy.
+type PageFolder struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	ParentID string `json:"parentId,omitempty"`
+	Order    int    `json:"order,omitempty"`
+}
+
 // Page groups multi-span widgets and optional profile overrides.
 type Page struct {
 	ID            string            `json:"id"`
 	Title         string            `json:"title"`
+	FolderID      string            `json:"folderId,omitempty"`
+	Order         int               `json:"order,omitempty"`
 	Columns       int               `json:"columns,omitempty"`
 	Rows          int               `json:"rows,omitempty"`
 	Profile       string            `json:"profile,omitempty"` // default | phone | tablet | desktop
@@ -360,6 +371,8 @@ type ApprovalPrompt struct {
 	Title     string    `json:"title"`
 	Detail    string    `json:"detail"`
 	Source    string    `json:"source"`
+	ToolName  string    `json:"toolName,omitempty"`
+	ToolArgs  any       `json:"toolArgs,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	Status    string    `json:"status"` // pending | approved | denied | timeout
@@ -437,6 +450,10 @@ func (d *Deck) Validate() error {
 	if len(d.Pages) == 0 {
 		return errors.New("deck must contain at least one page")
 	}
+	folderParents, err := validateFolders(d.Folders)
+	if err != nil {
+		return err
+	}
 	pageIDs := make(map[string]bool, len(d.Pages))
 	widgetIDs := make(map[string]bool)
 	for _, w := range d.StickyWidgets {
@@ -453,6 +470,11 @@ func (d *Deck) Validate() error {
 			return fmt.Errorf("duplicate page id: %q", p.ID)
 		}
 		pageIDs[p.ID] = true
+		if p.FolderID != "" {
+			if _, ok := folderParents[p.FolderID]; !ok {
+				return fmt.Errorf("page %q references unknown folderId %q", p.ID, p.FolderID)
+			}
+		}
 		if p.ID == d.ActivePageID {
 			activeFound = true
 		}
@@ -580,6 +602,51 @@ func (d *Deck) Validate() error {
 		return err
 	}
 	return nil
+}
+
+func validateFolders(folders []PageFolder) (map[string]string, error) {
+	if len(folders) == 0 {
+		return nil, nil
+	}
+	parents := make(map[string]string, len(folders))
+	for i, f := range folders {
+		if strings.TrimSpace(f.ID) == "" {
+			return nil, fmt.Errorf("folder[%d] id is required", i)
+		}
+		if _, dup := parents[f.ID]; dup {
+			return nil, fmt.Errorf("duplicate folder id: %q", f.ID)
+		}
+		if strings.TrimSpace(f.Title) == "" {
+			return nil, fmt.Errorf("folder %q title is required", f.ID)
+		}
+		parents[f.ID] = f.ParentID
+	}
+	for _, f := range folders {
+		if f.ParentID == "" {
+			continue
+		}
+		if f.ParentID == f.ID {
+			return nil, fmt.Errorf("folder %q cannot reference itself as parent", f.ID)
+		}
+		if _, ok := parents[f.ParentID]; !ok {
+			return nil, fmt.Errorf("folder %q references unknown parentId %q", f.ID, f.ParentID)
+		}
+		curr := f.ParentID
+		for steps := 0; curr != ""; steps++ {
+			if steps >= len(folders) {
+				return nil, fmt.Errorf("folder parent cycle detected at %q", f.ID)
+			}
+			if curr == f.ID {
+				return nil, fmt.Errorf("folder parent cycle detected at %q", f.ID)
+			}
+			next, ok := parents[curr]
+			if !ok {
+				return nil, fmt.Errorf("folder %q references unknown parentId %q", curr, next)
+			}
+			curr = next
+		}
+	}
+	return parents, nil
 }
 
 func isValidAudioVolume(v float64) bool {

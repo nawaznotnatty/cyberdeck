@@ -12,8 +12,11 @@ import { EditorController } from "./editor";
 import { FleetController } from "./fleet";
 import { ModalsController } from "./modals";
 import { nativeVibrate } from "./native-bridge";
+import { NotificationsController } from "./notifications";
+import { PageTabsDeps, movePageByDelta, renderPageTabsWithFolders } from "./page-folders";
 import { PairingController } from "./pairing";
 import { playSound } from "./soundpack";
+import { SplitPaneController } from "./split-pane";
 import {
   AppStore,
   DEFAULT_AUDIO_PROFILES,
@@ -48,10 +51,14 @@ export interface TransportDeps {
 export interface TransportController {
   setFleet(fleet: FleetController): void;
   setAmbient(ambient: AmbientController): void;
+  setNotifications(notifications: NotificationsController): void;
+  setSplitPane(splitPane: SplitPaneController): void;
   syncTopbarTallyAndPulse(): void;
   loadInitialState(): void;
   handleEnvelope(env: WireEnvelope): void;
   handleTransport(kind: TransportKind): void;
+  switchPage(pageId: string, focusTab?: boolean): void;
+  dispatchWidgetAction(w: MultiSpanWidget): void;
   renderDeck(): void;
   scheduleRenderDeck(): void;
   syncRenderedDeckFromCanonical(): void;
@@ -73,12 +80,20 @@ export function createTransportController(
   let pendingLiveMeters = false;
   let fleetCtrl: FleetController | null = null;
   let ambientCtrl: AmbientController | null = null;
+  let notificationsCtrl: NotificationsController | null = null;
+  let splitPaneCtrl: SplitPaneController | null = null;
 
   const setFleet = (fleet: FleetController): void => {
     fleetCtrl = fleet;
   };
   const setAmbient = (ambient: AmbientController): void => {
     ambientCtrl = ambient;
+  };
+  const setNotifications = (notifications: NotificationsController): void => {
+    notificationsCtrl = notifications;
+  };
+  const setSplitPane = (splitPane: SplitPaneController): void => {
+    splitPaneCtrl = splitPane;
   };
 
   const syncTopbarTallyAndPulse = (): void => {
@@ -136,6 +151,7 @@ export function createTransportController(
       store.state.ptyWS = null;
     }
     patchTilesByType("terminal");
+    if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
   };
 
   const connectPty = (out: HTMLElement, conn: HTMLButtonElement): void => {
@@ -171,6 +187,11 @@ export function createTransportController(
             store.state.ptyBuffer = (store.state.ptyBuffer + String(msg.payload)).slice(-8000);
             out.textContent = store.state.ptyBuffer;
             out.scrollTop = out.scrollHeight;
+            const splitOut = document.getElementById("split-pty-out");
+            if (splitOut) {
+              splitOut.textContent = store.state.ptyBuffer;
+              splitOut.scrollTop = splitOut.scrollHeight;
+            }
           }
         } catch (_e) {}
       };
@@ -181,9 +202,11 @@ export function createTransportController(
       ws.onclose = () => {
         if (store.state.ptyWS === ws) store.state.ptyWS = null;
         patchTilesByType("terminal");
+        if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
       };
       conn.textContent = "DISCONNECT";
       patchTilesByType("terminal");
+      if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
     });
   };
 
@@ -467,6 +490,16 @@ export function createTransportController(
     }
   };
 
+  const pageTabsDeps: PageTabsDeps = {
+    onSelectPage: (pageId, focusTab) => switchPage(pageId, focusTab),
+    onDeckReordered: () => {
+      const tabs = el("page-tabs");
+      renderPageTabsWithFolders(tabs, store, client, pageTabsDeps);
+      if (store.state.editMode) deps.editor.renderEditor();
+    },
+    onResetArmUI: () => deps.modals.resetArmUI(),
+  };
+
   const renderDeck = (): void => {
     if (deckRenderRAF !== null) {
       window.cancelAnimationFrame(deckRenderRAF);
@@ -485,25 +518,7 @@ export function createTransportController(
     const focusId = activeEl && activeEl.id ? activeEl.id : "";
 
     const tabs = el("page-tabs");
-    tabs.innerHTML = "";
-    const tabsFrag = document.createDocumentFragment();
-    const pages = d.pages;
-    for (let i = 0; i < pages.length; i++) {
-      const p = pages[i];
-      const b = document.createElement("button");
-      b.type = "button";
-      b.id = "tab-" + p.id;
-      b.dataset.pageId = p.id;
-      b.dataset.idx = String(i);
-      b.setAttribute("role", "tab");
-      const isActive = p.id === store.state.activePageId;
-      b.setAttribute("aria-selected", isActive ? "true" : "false");
-      b.setAttribute("tabindex", isActive ? "0" : "-1");
-      b.className = "btn tab-btn" + (isActive ? " active" : "");
-      b.textContent = p.title;
-      tabsFrag.appendChild(b);
-    }
-    tabs.appendChild(tabsFrag);
+    renderPageTabsWithFolders(tabs, store, client, pageTabsDeps);
 
     const grid = el("deck-grid");
     grid.innerHTML = "";
@@ -900,6 +915,14 @@ export function createTransportController(
           const tid = env.payload.tileId || "default";
           s.beacons[tid] = env.payload;
           if (env.payload.state === "fail") playSound("alert");
+          if (notificationsCtrl && (env.payload.state === "fail" || env.payload.state === "pass")) {
+            notificationsCtrl.push({
+              severity: env.payload.state === "fail" ? "alert" : "ok",
+              title: `Beacon ${String(env.payload.state).toUpperCase()}: ${env.payload.command || tid}`,
+              detail: env.payload.lastLine ? String(env.payload.lastLine) : undefined,
+              source: "beacon",
+            });
+          }
           patchTilesByType("beacon");
           syncTopbarTallyAndPulse();
         }
@@ -951,6 +974,7 @@ export function createTransportController(
           patchTilesByType("fleet_swimlane");
           patchTilesByType("split_flap");
           syncTopbarTallyAndPulse();
+          if (splitPaneCtrl && s.splitPaneMode === "fleet") splitPaneCtrl.refreshIfOpen();
         }
         break;
       case "agent.cleared":
@@ -959,6 +983,7 @@ export function createTransportController(
           patchTilesByType("agent_status");
           patchTilesByType("fleet_swimlane");
           syncTopbarTallyAndPulse();
+          if (splitPaneCtrl && s.splitPaneMode === "fleet") splitPaneCtrl.refreshIfOpen();
         }
         break;
       case "feedback.update":
@@ -975,6 +1000,18 @@ export function createTransportController(
           deps.modals.renderApproval();
           syncTopbarTallyAndPulse();
           playSound("alert");
+          if (notificationsCtrl) {
+            notificationsCtrl.push({
+              severity: "alert",
+              title: "Approval Requested: " + String(env.payload.title || "MCP Action"),
+              detail: env.payload.toolName
+                ? `Tool: ${env.payload.toolName}`
+                : env.payload.detail
+                  ? String(env.payload.detail)
+                  : undefined,
+              source: "approval",
+            });
+          }
         }
         break;
       case "approval.resolved":
@@ -982,6 +1019,14 @@ export function createTransportController(
           s.approvalQueue = s.approvalQueue.filter((item) => item.id !== env.payload.id);
           deps.modals.renderApproval();
           syncTopbarTallyAndPulse();
+          if (notificationsCtrl) {
+            notificationsCtrl.push({
+              severity: env.payload.status === "approved" ? "ok" : "info",
+              title: `Approval ${String(env.payload.status || "resolved").toUpperCase()}`,
+              detail: String(env.payload.title || env.payload.id),
+              source: "approval",
+            });
+          }
         }
         break;
       case "notify":
@@ -991,13 +1036,14 @@ export function createTransportController(
           const lvl = String(env.payload.level || "info").toLowerCase();
           const toastKind =
             lvl === "alert" || lvl === "warn" || lvl === "error" ? "error" : lvl === "ok" ? "ok" : "info";
-          showToast((title ? title + ": " : "") + msg, toastKind);
+          showToast((title ? title + ": " : "") + msg, toastKind, { source: "notify" });
         }
         break;
       case "note.added":
         if (env.payload) {
           s.notes.unshift(env.payload);
           patchTilesByType("notes");
+          if (splitPaneCtrl && s.splitPaneMode === "notes") splitPaneCtrl.refreshIfOpen();
         }
         break;
     }
@@ -1031,8 +1077,16 @@ export function createTransportController(
       if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft" && ev.key !== "Home" && ev.key !== "End") return;
       const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>(".tab-btn");
       const pages = store.state.deck?.pages;
-      if (!btn || !pages || !pages.length) return;
+      if (!btn || !pages || !pages.length || !btn.dataset.pageId) return;
       ev.preventDefault();
+      if (ev.altKey && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) {
+        const pid = btn.dataset.pageId;
+        if (movePageByDelta(store, client, pid, ev.key === "ArrowLeft" ? -1 : 1, pageTabsDeps)) {
+          const nextFocus = document.getElementById("tab-" + pid);
+          if (nextFocus) nextFocus.focus();
+        }
+        return;
+      }
       const idx = Number(btn.dataset.idx) || 0;
       let nextIdx = idx;
       if (ev.key === "ArrowRight") nextIdx = (idx + 1) % pages.length;
@@ -1060,10 +1114,14 @@ export function createTransportController(
   return {
     setFleet,
     setAmbient,
+    setNotifications,
+    setSplitPane,
     syncTopbarTallyAndPulse,
     loadInitialState,
     handleEnvelope,
     handleTransport,
+    switchPage,
+    dispatchWidgetAction,
     renderDeck,
     scheduleRenderDeck,
     syncRenderedDeckFromCanonical,

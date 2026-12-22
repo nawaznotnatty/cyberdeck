@@ -645,3 +645,305 @@ func TestRenderEInkHeaderBadgesFitBothActive(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderEInkQuadAllSizesAndDirtyRects(t *testing.T) {
+	t.Parallel()
+	fixed := time.Date(2026, 12, 20, 7, 30, 0, 0, time.UTC)
+	base := EInkOptions{
+		Width:     800,
+		Height:    480,
+		Theme:     "eink",
+		Layout:    "quad",
+		HostState: "active",
+		Now:       fixed,
+		Telemetry: domain.TelemetrySnapshot{
+			CPUPercent: 42, CPUTempC: 61, MemPercent: 68, DiskPercent: 54,
+			NetRxBps: 150000, NetTxBps: 32000, UptimeSec: 9420, Load1: 1.24,
+		},
+		Tiles: map[string]domain.AgentTileStatus{
+			"a1": {TileID: "a1", AgentName: "Coder", State: "running", Progress: 60, CurrentTool: "go test"},
+			"a2": {TileID: "a2", AgentName: "Audit", State: "idle", Progress: 10},
+		},
+		Approvals: []domain.ApprovalPrompt{{ID: "ap1", Title: "Merge?", Status: "pending"}},
+		Services: []EInkServiceStatus{
+			{Name: "DNS", Up: true, LatencyMs: 2},
+			{Name: "API", Up: false, LatencyMs: 420},
+		},
+		SplitFlapRows: []string{"DEPLOY READY", "MAIN +4/-1"},
+		ActiveBeacon:  &domain.BeaconStatus{TileID: "b1", State: "running", Command: "verify.sh"},
+		NextMeeting:   "09:00 STANDUP",
+		Tally:         domain.TallyState{OnAir: true},
+		MediaTitle:    "Aphex Twin - Xtal",
+		DailyBudget:   &domain.DailyAgentBudget{TotalTokens: 45200, TotalCostUSD: 2.15},
+	}
+
+	for _, sz := range [][2]int{{400, 300}, {800, 480}, {1024, 758}, {1600, 1200}} {
+		opts := base
+		opts.Width, opts.Height = sz[0], sz[1]
+		data, etag, shortHash, err := RenderEInkFrameWithMeta(opts)
+		if err != nil {
+			t.Fatalf("quad %dx%d render failed: %v", sz[0], sz[1], err)
+		}
+		if len(data) > 90*1024 {
+			t.Fatalf("quad %dx%d PNG size %d > 90KB", sz[0], sz[1], len(data))
+		}
+		if etag == "" || len(shortHash) != 8 {
+			t.Fatalf("quad %dx%d invalid meta etag=%q hash=%q", sz[0], sz[1], etag, shortHash)
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("quad %dx%d decode failed: %v", sz[0], sz[1], err)
+		}
+		if img.Bounds().Dx() != sz[0] || img.Bounds().Dy() != sz[1] {
+			t.Fatalf("quad %dx%d got bounds %v", sz[0], sz[1], img.Bounds())
+		}
+		if pal, ok := img.ColorModel().(color.Palette); !ok || len(pal) > 16 {
+			t.Fatalf("quad %dx%d expected <=16 color palette, ok=%v len=%d", sz[0], sz[1], ok, len(pal))
+		}
+	}
+
+	for _, sz := range [][2]int{{400, 300}, {800, 480}} {
+		opts := base
+		opts.Width, opts.Height = sz[0], sz[1]
+		img0 := renderTestPaletted(t, opts)
+
+		// Q1 minute change -> q1 only.
+		q1Opts := opts
+		q1Opts.Now = fixed.Add(1 * time.Minute)
+		imgQ1 := renderTestPaletted(t, q1Opts)
+		rects := ComputeEInkDirtyRects(img0, imgQ1, "quad", false)
+		if _, ok := hasDirtyRegion(rects, "q1"); !ok || len(rects) != 1 {
+			t.Fatalf("quad %dx%d expected only q1 dirty rect, got %+v", sz[0], sz[1], rects)
+		}
+		assertAllChangedPixelsCovered(t, img0, imgQ1, rects)
+
+		// Q2 telemetry change -> q2 only.
+		q2Opts := opts
+		q2Opts.Telemetry.CPUPercent = 95
+		q2Opts.Telemetry.CPUTempC = 86
+		q2Opts.Telemetry.NetRxBps = 2 * 1024 * 1024
+		imgQ2 := renderTestPaletted(t, q2Opts)
+		rects = ComputeEInkDirtyRects(img0, imgQ2, "quad", false)
+		if _, ok := hasDirtyRegion(rects, "q2"); !ok || len(rects) != 1 {
+			t.Fatalf("quad %dx%d expected only q2 dirty rect, got %+v", sz[0], sz[1], rects)
+		}
+		assertAllChangedPixelsCovered(t, img0, imgQ2, rects)
+
+		// Q3 agent/approval change -> q3 only.
+		q3Opts := opts
+		q3Opts.Tiles = map[string]domain.AgentTileStatus{
+			"a1": {TileID: "a1", AgentName: "Coder", State: "error", Progress: 80, CurrentTool: "go vet"},
+		}
+		q3Opts.Approvals = nil
+		imgQ3 := renderTestPaletted(t, q3Opts)
+		rects = ComputeEInkDirtyRects(img0, imgQ3, "quad", false)
+		if _, ok := hasDirtyRegion(rects, "q3"); !ok || len(rects) != 1 {
+			t.Fatalf("quad %dx%d expected only q3 dirty rect, got %+v", sz[0], sz[1], rects)
+		}
+		assertAllChangedPixelsCovered(t, img0, imgQ3, rects)
+
+		// Q4 service/beacon/calendar change -> q4 only.
+		q4Opts := opts
+		q4Opts.Services = []EInkServiceStatus{{Name: "DNS", Up: true, LatencyMs: 9}, {Name: "API", Up: true, LatencyMs: 14}}
+		q4Opts.NextMeeting = "10:30 SYNC"
+		q4Opts.ActiveBeacon = &domain.BeaconStatus{TileID: "b1", State: "fail", Command: "smoke.sh"}
+		imgQ4 := renderTestPaletted(t, q4Opts)
+		rects = ComputeEInkDirtyRects(img0, imgQ4, "quad", false)
+		if _, ok := hasDirtyRegion(rects, "q4"); !ok || len(rects) != 1 {
+			t.Fatalf("quad %dx%d expected only q4 dirty rect, got %+v", sz[0], sz[1], rects)
+		}
+		assertAllChangedPixelsCovered(t, img0, imgQ4, rects)
+	}
+}
+
+func TestRenderEInkBWAnd6ColorThemes(t *testing.T) {
+	t.Parallel()
+	fixed := time.Date(2026, 12, 20, 14, 35, 0, 0, time.UTC)
+	for _, layout := range []string{"hud", "focus", "agent", "radar", "quad"} {
+		bwOpts := EInkOptions{
+			Width: 800, Height: 480, Theme: "bw", Layout: layout, HostState: "active", Now: fixed,
+			Telemetry: domain.TelemetrySnapshot{CPUPercent: 55, MemPercent: 60, DiskPercent: 40},
+			AgentTile: domain.AgentTileStatus{AgentName: "Coder", State: "running", Progress: 50},
+			Services:  []EInkServiceStatus{{Name: "DNS", Up: true, LatencyMs: 3}},
+		}
+		bwBytes, err := RenderEInkPNG(bwOpts)
+		if err != nil {
+			t.Fatalf("bw layout %s render failed: %v", layout, err)
+		}
+		if len(bwBytes) > 90*1024 {
+			t.Fatalf("bw layout %s size %d > 90KB", layout, len(bwBytes))
+		}
+		img, err := png.Decode(bytes.NewReader(bwBytes))
+		if err != nil {
+			t.Fatalf("bw layout %s decode failed: %v", layout, err)
+		}
+		pal, ok := img.ColorModel().(color.Palette)
+		if !ok || len(pal) != 2 {
+			t.Fatalf("bw layout %s expected strict 2-color palette, ok=%v len=%d", layout, ok, len(pal))
+		}
+	}
+
+	einkBytes, err := RenderEInkPNG(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "quad", Now: fixed})
+	if err != nil {
+		t.Fatalf("eink render: %v", err)
+	}
+	sixBytes, err := RenderEInkPNG(EInkOptions{Width: 800, Height: 480, Theme: "6color", Layout: "quad", Now: fixed})
+	if err != nil {
+		t.Fatalf("6color render: %v", err)
+	}
+	if !bytes.Equal(einkBytes, sixBytes) {
+		t.Fatal("expected 6color theme to map identically to eink 6-color palette")
+	}
+}
+
+func TestResolveEInkPlaylistLayout(t *testing.T) {
+	t.Parallel()
+	mkTime := func(hour, min int) time.Time {
+		return time.Date(2026, 12, 20, hour, min, 0, 0, time.UTC)
+	}
+
+	cases := []struct {
+		name       string
+		now        time.Time
+		opts       EInkOptions
+		wantLayout string
+		wantSlot   string
+	}{
+		{
+			name:       "pending_approval_overrides_morning_and_meeting",
+			now:        mkTime(7, 0),
+			opts:       EInkOptions{InMeeting: true, Approvals: []domain.ApprovalPrompt{{ID: "ap1", Status: "pending"}}},
+			wantLayout: "agent", wantSlot: "urgent",
+		},
+		{
+			name:       "empty_status_approval_is_pending",
+			now:        mkTime(14, 0),
+			opts:       EInkOptions{Approvals: []domain.ApprovalPrompt{{ID: "ap1"}}},
+			wantLayout: "agent", wantSlot: "urgent",
+		},
+		{
+			name:       "resolved_approval_not_urgent",
+			now:        mkTime(7, 0),
+			opts:       EInkOptions{Approvals: []domain.ApprovalPrompt{{ID: "ap1", Status: "approved"}}},
+			wantLayout: "quad", wantSlot: "morning",
+		},
+		{
+			name:       "critical_agent_tile_blocked",
+			now:        mkTime(13, 0),
+			opts:       EInkOptions{AgentTile: domain.AgentTileStatus{State: "blocked"}},
+			wantLayout: "agent", wantSlot: "urgent",
+		},
+		{
+			name:       "critical_fleet_tile_error",
+			now:        mkTime(20, 0),
+			opts:       EInkOptions{Tiles: map[string]domain.AgentTileStatus{"a1": {State: "running"}, "a2": {State: "error"}}},
+			wantLayout: "agent", wantSlot: "urgent",
+		},
+		{
+			name:       "in_meeting_override",
+			now:        mkTime(13, 30),
+			opts:       EInkOptions{InMeeting: true},
+			wantLayout: "focus", wantSlot: "meeting",
+		},
+		{name: "morning_05", now: mkTime(5, 0), wantLayout: "quad", wantSlot: "morning"},
+		{name: "morning_09", now: mkTime(9, 59), wantLayout: "quad", wantSlot: "morning"},
+		{name: "workday_10", now: mkTime(10, 0), wantLayout: "hud", wantSlot: "workday"},
+		{name: "workday_17", now: mkTime(17, 59), wantLayout: "hud", wantSlot: "workday"},
+		{name: "evening_18", now: mkTime(18, 0), wantLayout: "radar", wantSlot: "evening"},
+		{name: "evening_21", now: mkTime(21, 59), wantLayout: "radar", wantSlot: "evening"},
+		{name: "night_22", now: mkTime(22, 0), wantLayout: "focus", wantSlot: "night"},
+		{name: "night_04", now: mkTime(4, 59), wantLayout: "focus", wantSlot: "night"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			gotLayout, gotSlot := ResolveEInkPlaylistLayout(tc.now, tc.opts)
+			if gotLayout != tc.wantLayout || gotSlot != tc.wantSlot {
+				t.Fatalf("got (%q, %q), want (%q, %q)", gotLayout, gotSlot, tc.wantLayout, tc.wantSlot)
+			}
+		})
+	}
+
+	if NormalizeEInkLayout("quad") != "quad" {
+		t.Fatal("expected quad layout preserved")
+	}
+	if NormalizeEInkLayout("playlist") != "playlist" || NormalizeEInkLayout("auto") != "playlist" {
+		t.Fatal("expected playlist and auto layouts to normalize to playlist")
+	}
+
+	// Render with layout=playlist / auto must match resolved layout render.
+	morn := mkTime(7, 30)
+	pBytes, pETag, _, err := RenderEInkFrameWithMeta(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "playlist", Now: morn})
+	if err != nil {
+		t.Fatalf("playlist render: %v", err)
+	}
+	aBytes, aETag, _, err := RenderEInkFrameWithMeta(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "auto", Now: morn})
+	if err != nil {
+		t.Fatalf("auto render: %v", err)
+	}
+	qBytes, qETag, _, err := RenderEInkFrameWithMeta(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "quad", Now: morn})
+	if err != nil {
+		t.Fatalf("quad render: %v", err)
+	}
+	if !bytes.Equal(pBytes, qBytes) || !bytes.Equal(aBytes, qBytes) || pETag != qETag || aETag != qETag {
+		t.Fatal("expected playlist/auto morning frame to match quad frame byte-for-byte")
+	}
+
+	kMorn := einkCacheKey(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "playlist", Now: mkTime(7, 30)})
+	kWork := einkCacheKey(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "playlist", Now: mkTime(13, 30)})
+	kMeet := einkCacheKey(EInkOptions{Width: 800, Height: 480, Theme: "eink", Layout: "playlist", Now: mkTime(13, 30), InMeeting: true})
+	if kMorn == kWork || kWork == kMeet {
+		t.Fatal("expected distinct einkCacheKey across playlist slots")
+	}
+}
+
+func TestRenderEInkBWHeaderContrastAndQuadBottomMargin(t *testing.T) {
+	t.Parallel()
+	fixed := time.Date(2026, 12, 20, 14, 35, 0, 0, time.UTC)
+	img := renderTestPaletted(t, EInkOptions{
+		Width:     800,
+		Height:    480,
+		Theme:     "bw",
+		Layout:    "hud",
+		HostState: "locked",
+		Now:       fixed,
+		InMeeting: true,
+		Tally:     domain.TallyState{OnAir: true},
+	})
+
+	// In bw theme, bgIdx=0 (paper) and fgIdx=1 (ink). Header bar is filled with fgIdx=1,
+	// so status dot, header badges ([IN MEETING], ON AIR), and LOCKED right-label must render in bgIdx=0.
+	const bgIdx uint8 = 0
+	countBG := func(x0, x1, y0, y1 int) int {
+		n := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if img.ColorIndexAt(x, y) == bgIdx {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	titleEndX := 50 + len("CYBERDECK // HUD")*12
+	rightLabel := "LOCKED  " + strings.ToUpper(fixed.Format("Mon 02 Jan 2006"))
+	rightX := 800 - 28 - len(rightLabel)*12
+	leftMaxX := rightX - 8
+
+	badgeBG := countBG(titleEndX, leftMaxX, 14, 64)
+	if badgeBG == 0 {
+		t.Fatalf("expected non-zero bgIdx pixels in bw header badge region [%d,%d), got 0", titleEndX, leftMaxX)
+	}
+	rightBG := countBG(rightX, 800-14, 14, 64)
+	if rightBG == 0 {
+		t.Fatalf("expected non-zero bgIdx pixels in bw header right-label region [%d,%d), got 0", rightX, 800-14)
+	}
+
+	// Verify 400x300 quad Q3/Q4 bottom bounds clear the bottom corner registration dots at (24, h-24) and (w-24, h-24).
+	_, _, q3, q4 := quadBoxes(400, 300)
+	if q3.Max.Y > 300-27 || q4.Max.Y > 300-27 {
+		t.Fatalf("expected 400x300 quad bottom Max.Y <= %d to clear registration dots at y=%d, got q3=%v q4=%v", 300-27, 300-24, q3, q4)
+	}
+}

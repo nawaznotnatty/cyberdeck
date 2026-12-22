@@ -1,4 +1,5 @@
 import { MultiSpanWidget } from "../../runtime/types";
+import { initOpsPanel } from "../ops-panel";
 import { actionTileRenderer } from "./action-tile";
 import { agentTileRenderer, paintAgentTileCanvas } from "./agent-tile";
 import { beaconTileRenderer } from "./beacon-tile";
@@ -41,6 +42,7 @@ registerRenderer(snippetTileRenderer);
 registerRenderer(beaconTileRenderer);
 registerRenderer(visualMatrixTilesRenderer);
 registerRenderer(integrationTilesRenderer);
+initOpsPanel();
 
 export function paintTileCanvases(
   node: HTMLElement,

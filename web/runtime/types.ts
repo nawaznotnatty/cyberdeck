@@ -166,6 +166,27 @@ export interface MultiSpanWidget {
   profileOverrides?: Record<string, GridPlacement>;
 }
 
+export type SparkTimeframe = "1M" | "5M" | "15M" | "1H";
+export type FleetDensity = "detailed" | "compact";
+export type NotificationSeverity = "info" | "ok" | "error" | "alert";
+
+export interface PageFolder {
+  id: string;
+  title: string;
+  parentId?: string;
+  order?: number;
+}
+
+export interface NotificationItem {
+  id: string;
+  at: string;
+  severity: NotificationSeverity;
+  title: string;
+  detail?: string;
+  read: boolean;
+  source?: string;
+}
+
 export interface PageDef {
   id: string;
   title: string;
@@ -173,6 +194,8 @@ export interface PageDef {
   rows?: number;
   profile?: string;
   activeAppRule?: string;
+  folderId?: string;
+  order?: number;
   widgets: MultiSpanWidget[];
 }
 
@@ -466,6 +489,7 @@ export interface DeckDef {
   columns: number;
   rows: number;
   activePageId: string;
+  folders?: PageFolder[];
   stickyWidgets: MultiSpanWidget[];
   pages: PageDef[];
   expressions?: Array<{ name: string; expression: string }>;
@@ -509,6 +533,8 @@ export interface ApprovalPrompt {
   status: ApprovalStatus | string;
   deviceId?: string;
   reason?: string;
+  toolName?: string;
+  toolArgs?: unknown;
 }
 
 export interface WireEnvelope {

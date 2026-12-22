@@ -1,4 +1,4 @@
-import { createIcon } from "../icons";
+import { ICON_NAMES, createIcon } from "../icons";
 import { MultiSpanWidget } from "../../runtime/types";
 import { TileContext, TileRenderer, applyProfilePlacementAttrs } from "./context";
 
@@ -36,6 +36,8 @@ function computeActionTileView(w: MultiSpanWidget, ctx: TileContext) {
   const latched = isMuteToggle ? Boolean(ctx.state.audioState.masterMuted) : Boolean(ctx.state.toggleStates[w.id]);
   const isPlayAction = Boolean(w.action && w.action.target === "media_play_pause");
   const isPlayingNow = Boolean(isPlayAction && String(ctx.state.mediaState?.status || "").toLowerCase() === "playing");
+  const rawIcon = w.config && typeof w.config.icon === "string" ? w.config.icon.trim() : "";
+  const configuredIcon = rawIcon && ICON_NAMES.indexOf(rawIcon) >= 0 ? rawIcon : "";
   const iconName = isMuteToggle
     ? ctx.state.audioState.masterMuted
       ? "mute"
@@ -44,7 +46,7 @@ function computeActionTileView(w: MultiSpanWidget, ctx: TileContext) {
       ? isPlayingNow
         ? "pause"
         : "play"
-      : "play";
+      : configuredIcon || "play";
   const iconUrl = resolveActionIconUrl(w, ctx);
 
   let qsStyleClass = "";

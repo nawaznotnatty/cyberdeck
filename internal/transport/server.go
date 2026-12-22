@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,6 +97,28 @@ type StreamDeckImportResponse struct {
 	Report streamdeck.ImportReport `json:"report"`
 }
 
+// DoctorCapability describes a single host provider capability in diagnostics reports.
+type DoctorCapability struct {
+	Name      string `json:"name"`
+	Available bool   `json:"available"`
+	Backend   string `json:"backend"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// DoctorReport summarizes host diagnostics for CLI --doctor, /admin/v1/doctor, and /api/v1/ops/doctor.
+type DoctorReport struct {
+	Version           string             `json:"version"`
+	OS                string             `json:"os"`
+	Arch              string             `json:"arch"`
+	ConfigDir         string             `json:"configDir,omitempty"`
+	SafeMode          bool               `json:"safeMode"`
+	LegacyHTTPEnabled bool               `json:"legacyHttpEnabled"`
+	LANIPs            []string           `json:"lanIPs"`
+	TailscaleIPs      []string           `json:"tailscaleIPs"`
+	Capabilities      []DoctorCapability `json:"capabilities"`
+	GeneratedAt       time.Time          `json:"generatedAt"`
+}
+
 // Server owns the isolated Loopback Admin and Public Network HTTP servers.
 type Server struct {
 	cfg      Config
@@ -109,6 +133,7 @@ type Server struct {
 	arm      *security.ArmManager
 	hub      *Hub
 	firmware *FirmwareStore
+	logRing  *security.LogRing
 
 	adminMux  *http.ServeMux
 	publicMux *http.ServeMux
@@ -172,6 +197,7 @@ type Server struct {
 	OnRefreshCalendar  func(ctx context.Context) error
 	OnInjectInput      func(ctx context.Context, text string) error
 	OnOpenShareFile    func(name string) (string, error)
+	OnDoctor           func(ctx context.Context) DoctorReport
 }
 
 // NewServer constructs the isolated dual-listener Server.
@@ -301,6 +327,111 @@ func (s *Server) FirmwareStore() *FirmwareStore {
 	return s.firmware
 }
 
+// SetLogRing attaches a bounded redacted audit LogRing to the server.
+func (s *Server) SetLogRing(ring *security.LogRing) {
+	s.mu.Lock()
+	s.logRing = ring
+	s.mu.Unlock()
+}
+
+// LogRing returns the configured LogRing, if any.
+func (s *Server) LogRing() *security.LogRing {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.logRing
+}
+
+func (s *Server) buildDoctorReport(ctx context.Context, includeConfigDir bool) DoctorReport {
+	var rep DoctorReport
+	if s.OnDoctor != nil {
+		rep = s.OnDoctor(ctx)
+	} else {
+		netInfo := discovery.DetectNetworks()
+		lan := make([]string, 0, len(netInfo.LANIPs))
+		for _, ip := range netInfo.LANIPs {
+			if ip != nil {
+				lan = append(lan, ip.String())
+			}
+		}
+		ts := make([]string, 0, len(netInfo.TailscaleIPs))
+		for _, ip := range netInfo.TailscaleIPs {
+			if ip != nil {
+				ts = append(ts, ip.String())
+			}
+		}
+		var caps []DoctorCapability
+		if s.OnCapabilities != nil {
+			manifest := s.OnCapabilities(ctx)
+			keys := make([]string, 0, len(manifest.Providers))
+			for k := range manifest.Providers {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			caps = make([]DoctorCapability, 0, len(keys))
+			for _, k := range keys {
+				dc := DoctorCapability{Name: k}
+				switch v := manifest.Providers[k].(type) {
+				case providers.CapabilityInfo:
+					dc.Available = v.Available
+					dc.Backend = v.Backend
+					dc.Detail = v.Detail
+				case *providers.CapabilityInfo:
+					if v != nil {
+						dc.Available = v.Available
+						dc.Backend = v.Backend
+						dc.Detail = v.Detail
+					}
+				case map[string]any:
+					if av, ok := v["available"].(bool); ok {
+						dc.Available = av
+					}
+					if b, ok := v["backend"].(string); ok {
+						dc.Backend = b
+					}
+					if d, ok := v["detail"].(string); ok {
+						dc.Detail = d
+					}
+				}
+				caps = append(caps, dc)
+			}
+		}
+		rep = DoctorReport{
+			Version:           s.cfg.Version,
+			OS:                runtime.GOOS,
+			Arch:              runtime.GOARCH,
+			ConfigDir:         s.store.Dir(),
+			SafeMode:          s.cfg.SafeMode,
+			LegacyHTTPEnabled: s.cfg.AllowLegacyHTTP,
+			LANIPs:            lan,
+			TailscaleIPs:      ts,
+			Capabilities:      caps,
+			GeneratedAt:       time.Now().UTC(),
+		}
+	}
+	if rep.OS == "" {
+		rep.OS = runtime.GOOS
+	}
+	if rep.Arch == "" {
+		rep.Arch = runtime.GOARCH
+	}
+	if rep.GeneratedAt.IsZero() {
+		rep.GeneratedAt = time.Now().UTC()
+	}
+	if rep.LANIPs == nil {
+		rep.LANIPs = []string{}
+	}
+	if rep.TailscaleIPs == nil {
+		rep.TailscaleIPs = []string{}
+	}
+	if rep.Capabilities == nil {
+		rep.Capabilities = []DoctorCapability{}
+	}
+	if !includeConfigDir {
+		rep.ConfigDir = ""
+	}
+	return rep
+}
+
 func (s *Server) iconsBaseDir() string {
 	if s.OnIconsDir != nil {
 		if dir := strings.TrimSpace(s.OnIconsDir()); dir != "" {
@@ -326,7 +457,7 @@ func (s *Server) ConsumeArmToken(token, deviceID string, scope domain.Scope) boo
 
 const (
 	publicCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws: wss:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
-	adminCSP  = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+	adminCSP  = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 )
 
 func securityHeaders(csp string, next http.Handler) http.Handler {

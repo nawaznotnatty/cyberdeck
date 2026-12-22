@@ -89,7 +89,7 @@ func (s *Server) registerPublicRoutes() {
 	})))
 	m.Handle("GET /api/v1/telemetry/history", s.requireScope(domain.ScopeTelemetryRead, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		if limit <= 0 || limit > 300 {
+		if limit <= 0 || limit > 600 {
 			limit = 60
 		}
 		since := time.Now().Add(-1 * time.Hour)

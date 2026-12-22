@@ -128,10 +128,13 @@ export const dialTileRenderer: TileRenderer = {
     modeBtn.title = "Cycle dial mode";
     top.appendChild(modeBtn);
 
+    const canvasWrap = document.createElement("div");
+    canvasWrap.className = "dial-canvas-wrap";
+
     const cv = document.createElement("canvas");
     cv.className = "dial-canvas";
-    cv.width = 160;
-    cv.height = 148;
+    cv.width = 136;
+    cv.height = 126;
     cv.dataset.role = "dial-canvas";
     cv.tabIndex = 0;
     cv.setAttribute("role", "slider");
@@ -139,6 +142,7 @@ export const dialTileRenderer: TileRenderer = {
     cv.setAttribute("aria-valuemin", "0");
     cv.setAttribute("aria-valuemax", "100");
     cv.setAttribute("aria-valuenow", String(Math.round(val01 * 100)));
+    canvasWrap.appendChild(cv);
 
     const ctrlRow = document.createElement("div");
     ctrlRow.className = "dial-step-row";
@@ -265,10 +269,10 @@ export const dialTileRenderer: TileRenderer = {
     };
 
     ctrlRow.appendChild(decBtn);
-    ctrlRow.appendChild(cv);
     ctrlRow.appendChild(incBtn);
 
     body.appendChild(top);
+    body.appendChild(canvasWrap);
     body.appendChild(ctrlRow);
     repaint(false);
     return body;

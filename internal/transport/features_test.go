@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -439,12 +441,72 @@ func TestOnboardingDualListenerIsolationAndSingleUseBootstrap(t *testing.T) {
 		}
 	}
 
-	// Admin /admin/v1/status & /admin/v1/ui with ?bootstrap= MUST return 401.
-	for _, p := range []string{"/admin/v1/status?bootstrap=" + bootstrapTok, "/admin/v1/ui?bootstrap=" + bootstrapTok} {
-		r, _ := client.Get(adminBase + p)
+	// GET /admin/v1/ui (and ?bootstrap=) serves the secret-free static HTML shell (200)
+	// with Cache-Control: no-store and X-Frame-Options: DENY, never leaking secrets.
+	for _, p := range []string{"/admin/v1/ui", "/admin/v1/ui?bootstrap=" + bootstrapTok} {
+		rUI, err := client.Get(adminBase + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		uiBody, _ := io.ReadAll(rUI.Body)
+		rUI.Body.Close()
+		uiStr := string(uiBody)
+		if rUI.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 on %s, got %d", p, rUI.StatusCode)
+		}
+		if rUI.Header.Get("Cache-Control") != "no-store" || rUI.Header.Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("missing no-store/DENY headers on %s: %v", p, rUI.Header)
+		}
+		csp := rUI.Header.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "img-src 'self' data: blob:;") {
+			t.Fatalf("expected adminCSP img-src 'self' data: blob:; on %s, got %q", p, csp)
+		}
+		if !strings.Contains(uiStr, `id="sec"`) {
+			t.Fatalf("expected #sec input in %s HTML", p)
+		}
+		if strings.Contains(uiStr, sec.Hex) || strings.Contains(uiStr, bootstrapTok) {
+			t.Fatalf("admin UI leaked secret or bootstrap token on %s", p)
+		}
+		if strings.Contains(uiStr, "localStorage") || strings.Contains(uiStr, "sessionStorage") {
+			t.Fatalf("admin UI must never store launch.secret in web storage")
+		}
+	}
+	rHead, err := client.Head(adminBase + "/admin/v1/ui")
+	if err != nil {
+		t.Fatalf("HEAD /admin/v1/ui: %v", err)
+	}
+	rHead.Body.Close()
+	if rHead.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on HEAD /admin/v1/ui, got %d", rHead.StatusCode)
+	}
+
+	// POST /admin/v1/ui and all /admin/v1/* APIs MUST return 401 without launch secret.
+	rPostUI, err := client.Post(adminBase+"/admin/v1/ui", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("POST /admin/v1/ui without secret: %v", err)
+	}
+	rPostUI.Body.Close()
+	if rPostUI.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on POST /admin/v1/ui without secret, got %d", rPostUI.StatusCode)
+	}
+	for _, p := range []string{"/admin/v1/status", "/admin/v1/status?bootstrap=" + bootstrapTok, "/admin/v1/doctor", "/admin/v1/logs"} {
+		r, err := client.Get(adminBase + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
 		r.Body.Close()
 		if r.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("expected 401 on %s without launch secret, got %d", p, r.StatusCode)
+		}
+		reqAuth, _ := http.NewRequest("GET", adminBase+strings.Split(p, "?")[0], nil)
+		reqAuth.Header.Set(security.LaunchSecretHeader, sec.Hex)
+		rOK, err := client.Do(reqAuth)
+		if err != nil {
+			t.Fatalf("authenticated GET %s: %v", p, err)
+		}
+		rOK.Body.Close()
+		if rOK.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 on authenticated %s, got %d", p, rOK.StatusCode)
 		}
 	}
 
@@ -939,5 +1001,170 @@ func TestHighRiskMacroInterlockSurvivesOpsAdminRevocation(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for downgraded device even with active armToken, got %d", resp.StatusCode)
+	}
+}
+
+func TestDoctorOpsLogsRedactionAndHistoryCap(t *testing.T) {
+	t.Parallel()
+	srv, sec, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// Wire TeeHandler inside RedactingHandler and attach LogRing to Server.
+	ring := security.NewLogRing(500)
+	var outBuf bytes.Buffer
+	logger := slog.New(security.NewRedactingHandler(
+		security.NewTeeHandler(
+			slog.NewJSONHandler(&outBuf, &slog.HandlerOptions{Level: slog.LevelInfo}),
+			ring,
+		),
+	))
+	srv.SetLogRing(ring)
+
+	// Emit logs with WithGroup + WithAttrs containing sensitive secrets and safe fields.
+	reqLogger := logger.WithGroup("http").With(slog.String("launch_secret", sec.Hex), slog.String("route", "/api/v1/test"))
+	reqLogger.Info("pair check pin=654321 Bearer super-secret-bearer-token", "token", "raw-tok-123", "safe_id", "ok-42")
+	reqLogger.Warn("warn check", "recovery_key", "rec-xyz-999", "status", 403)
+	reqLogger.Error("error check", "Authorization", "Bearer header-secret-abc")
+
+	// Verify LogRing capacity & clamping.
+	for i := 0; i < 520; i++ {
+		logger.Info(fmt.Sprintf("burst-%03d", i))
+	}
+	if all := ring.Entries(9999, ""); len(all) != 500 {
+		t.Fatalf("expected LogRing clamped at 500 entries, got %d", len(all))
+	}
+	if def := ring.Entries(0, ""); len(def) != 100 {
+		t.Fatalf("expected default Entries(0) limit=100, got %d", len(def))
+	}
+
+	// Re-emit sensitive log after burst so it's inside the latest 500 window.
+	reqLogger.Warn("audit check pin=112233 Bearer secret-bearer-999", "launch_secret", sec.Hex, "safe_tag", "clean-ok")
+
+	adminBase := "http://" + srv.AdminAddr()
+	pubBase := "http://" + srv.PublicAddr()
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	_, guestCred := issuePairedTestDevice(t, srv, "guest", false, domain.DefaultNonOwnerScopes())
+	_, opsCred := issuePairedTestDevice(t, srv, "ops", true, domain.AllScopes())
+
+	// 1. /api/v1/ops/doctor & /api/v1/ops/logs require auth (401) and ops:admin scope (403).
+	for _, p := range []string{"/api/v1/ops/doctor", "/api/v1/ops/logs"} {
+		r401, err := client.Get(pubBase + p)
+		if err != nil {
+			t.Fatalf("unauth GET %s: %v", p, err)
+		}
+		r401.Body.Close()
+		if r401.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauth %s, got %d", p, r401.StatusCode)
+		}
+
+		req403, _ := http.NewRequest("GET", pubBase+p, nil)
+		req403.Header.Set("Authorization", "Bearer "+guestCred)
+		r403, err := client.Do(req403)
+		if err != nil {
+			t.Fatalf("guest GET %s: %v", p, err)
+		}
+		r403.Body.Close()
+		if r403.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for guest on %s, got %d", p, r403.StatusCode)
+		}
+	}
+
+	// 2. /admin/v1/doctor includes configDir; /api/v1/ops/doctor strips configDir.
+	srv.OnCapabilities = func(_ context.Context) domain.CapabilityManifest {
+		return domain.CapabilityManifest{
+			HostID:  "test-host",
+			Version: "test",
+			Providers: map[string]any{
+				"telemetry": providers.CapabilityInfo{Available: true, Backend: "procfs"},
+			},
+		}
+	}
+	reqAdmDoc, _ := http.NewRequest("GET", adminBase+"/admin/v1/doctor", nil)
+	reqAdmDoc.Header.Set(security.LaunchSecretHeader, sec.Hex)
+	rAdmDoc, err := client.Do(reqAdmDoc)
+	if err != nil || rAdmDoc.StatusCode != http.StatusOK {
+		t.Fatalf("GET /admin/v1/doctor failed: err=%v resp=%v", err, rAdmDoc)
+	}
+	var admDoc DoctorReport
+	_ = json.NewDecoder(rAdmDoc.Body).Decode(&admDoc)
+	rAdmDoc.Body.Close()
+	if admDoc.ConfigDir == "" || len(admDoc.Capabilities) == 0 {
+		t.Fatalf("expected non-empty ConfigDir and Capabilities in /admin/v1/doctor, got %+v", admDoc)
+	}
+
+	reqOpsDoc, _ := http.NewRequest("GET", pubBase+"/api/v1/ops/doctor", nil)
+	reqOpsDoc.Header.Set("Authorization", "Bearer "+opsCred)
+	rOpsDoc, err := client.Do(reqOpsDoc)
+	if err != nil || rOpsDoc.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/ops/doctor failed: err=%v resp=%v", err, rOpsDoc)
+	}
+	rawOpsDoc, _ := io.ReadAll(rOpsDoc.Body)
+	rOpsDoc.Body.Close()
+	if strings.Contains(string(rawOpsDoc), "configDir") || strings.Contains(string(rawOpsDoc), srv.store.Dir()) {
+		t.Fatalf("public /api/v1/ops/doctor must strip configDir: %s", string(rawOpsDoc))
+	}
+
+	// 3. /admin/v1/logs & /api/v1/ops/logs return redacted entries and respect level filter.
+	for _, tc := range []struct {
+		url    string
+		hdrKey string
+		hdrVal string
+	}{
+		{adminBase + "/admin/v1/logs?limit=25&level=WARN", security.LaunchSecretHeader, sec.Hex},
+		{pubBase + "/api/v1/ops/logs?limit=25&level=WARN", "Authorization", "Bearer " + opsCred},
+	} {
+		reqLog, _ := http.NewRequest("GET", tc.url, nil)
+		reqLog.Header.Set(tc.hdrKey, tc.hdrVal)
+		rLog, err := client.Do(reqLog)
+		if err != nil || rLog.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: err=%v resp=%v", tc.url, err, rLog)
+		}
+		rawLogs, _ := io.ReadAll(rLog.Body)
+		rLog.Body.Close()
+		bodyStr := string(rawLogs)
+		for _, leaked := range []string{sec.Hex, "112233", "secret-bearer-999"} {
+			if strings.Contains(bodyStr, leaked) {
+				t.Fatalf("%s leaked sensitive value %q: %s", tc.url, leaked, bodyStr)
+			}
+		}
+		var parsed struct {
+			Entries []security.LogEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(rawLogs, &parsed); err != nil || len(parsed.Entries) == 0 {
+			t.Fatalf("expected non-empty WARN entries from %s, got err=%v body=%s", tc.url, err, bodyStr)
+		}
+		for _, e := range parsed.Entries {
+			if e.Level != "WARN" {
+				t.Fatalf("expected only WARN entries with level=WARN, got %q", e.Level)
+			}
+		}
+		httpAttrs, ok := parsed.Entries[0].Attrs["http"].(map[string]any)
+		if !ok || httpAttrs["route"] != "/api/v1/test" || httpAttrs["launch_secret"] != "[REDACTED]" {
+			t.Fatalf("expected WithGroup/WithAttrs propagated & redacted in LogRing, got %+v", parsed.Entries[0].Attrs)
+		}
+	}
+
+	// 4. P2.1 Backend telemetry history limit raised to 600.
+	baseTS := time.Now().UTC().Add(-10 * time.Minute)
+	for i := 0; i < 350; i++ {
+		_ = srv.metrics.Record(context.Background(), domain.TelemetrySnapshot{
+			Timestamp:  baseTS.Add(time.Duration(i) * time.Second),
+			CPUPercent: float64(i % 100),
+		})
+	}
+	reqHist, _ := http.NewRequest("GET", pubBase+"/api/v1/telemetry/history?limit=600", nil)
+	reqHist.Header.Set("Authorization", "Bearer "+guestCred)
+	rHist, err := client.Do(reqHist)
+	if err != nil || rHist.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/telemetry/history?limit=600 failed: err=%v resp=%v", err, rHist)
+	}
+	var histOut struct {
+		Points []domain.TelemetrySnapshot `json:"points"`
+	}
+	_ = json.NewDecoder(rHist.Body).Decode(&histOut)
+	rHist.Body.Close()
+	if len(histOut.Points) != 350 {
+		t.Fatalf("expected 350 telemetry history points with limit=600 (not clamped to 60/300), got %d", len(histOut.Points))
 	}
 }

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
+	"github.com/nawaznotnatty/cyberdeck/internal/infra/security"
 )
 
 func (s *Server) registerAdminExtRoutes() {
@@ -253,5 +255,27 @@ func (s *Server) registerAdminExtRoutes() {
 		})
 	})
 
+	m.HandleFunc("GET /admin/v1/doctor", func(w http.ResponseWriter, r *http.Request) {
+		WriteJSON(w, http.StatusOK, s.buildDoctorReport(r.Context(), true))
+	})
+
+	m.HandleFunc("GET /admin/v1/logs", s.handleLogsQuery)
+
 	s.registerOnboardingRoutes(m)
+}
+
+func (s *Server) handleLogsQuery(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	level := strings.TrimSpace(r.URL.Query().Get("level"))
+	ring := s.LogRing()
+	var entries []security.LogEntry
+	if ring != nil {
+		entries = ring.Entries(limit, level)
+	} else {
+		entries = []security.LogEntry{}
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"entries": entries,
+		"count":   len(entries),
+	})
 }
