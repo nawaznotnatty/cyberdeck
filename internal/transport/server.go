@@ -341,24 +341,46 @@ func (s *Server) LogRing() *security.LogRing {
 	return s.logRing
 }
 
+// IPStrings formats non-nil net.IP entries into a non-nil string slice.
+func IPStrings(ips []net.IP) []string {
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if ip != nil {
+			out = append(out, ip.String())
+		}
+	}
+	return out
+}
+
+// NormalizeDoctorReport fills runtime defaults and replaces nil slices with empty slices.
+func NormalizeDoctorReport(rep DoctorReport) DoctorReport {
+	if rep.OS == "" {
+		rep.OS = runtime.GOOS
+	}
+	if rep.Arch == "" {
+		rep.Arch = runtime.GOARCH
+	}
+	if rep.GeneratedAt.IsZero() {
+		rep.GeneratedAt = time.Now().UTC()
+	}
+	if rep.LANIPs == nil {
+		rep.LANIPs = []string{}
+	}
+	if rep.TailscaleIPs == nil {
+		rep.TailscaleIPs = []string{}
+	}
+	if rep.Capabilities == nil {
+		rep.Capabilities = []DoctorCapability{}
+	}
+	return rep
+}
+
 func (s *Server) buildDoctorReport(ctx context.Context, includeConfigDir bool) DoctorReport {
 	var rep DoctorReport
 	if s.OnDoctor != nil {
 		rep = s.OnDoctor(ctx)
 	} else {
 		netInfo := discovery.DetectNetworks()
-		lan := make([]string, 0, len(netInfo.LANIPs))
-		for _, ip := range netInfo.LANIPs {
-			if ip != nil {
-				lan = append(lan, ip.String())
-			}
-		}
-		ts := make([]string, 0, len(netInfo.TailscaleIPs))
-		for _, ip := range netInfo.TailscaleIPs {
-			if ip != nil {
-				ts = append(ts, ip.String())
-			}
-		}
 		var caps []DoctorCapability
 		if s.OnCapabilities != nil {
 			manifest := s.OnCapabilities(ctx)
@@ -397,35 +419,15 @@ func (s *Server) buildDoctorReport(ctx context.Context, includeConfigDir bool) D
 		}
 		rep = DoctorReport{
 			Version:           s.cfg.Version,
-			OS:                runtime.GOOS,
-			Arch:              runtime.GOARCH,
 			ConfigDir:         s.store.Dir(),
 			SafeMode:          s.cfg.SafeMode,
 			LegacyHTTPEnabled: s.cfg.AllowLegacyHTTP,
-			LANIPs:            lan,
-			TailscaleIPs:      ts,
+			LANIPs:            IPStrings(netInfo.LANIPs),
+			TailscaleIPs:      IPStrings(netInfo.TailscaleIPs),
 			Capabilities:      caps,
-			GeneratedAt:       time.Now().UTC(),
 		}
 	}
-	if rep.OS == "" {
-		rep.OS = runtime.GOOS
-	}
-	if rep.Arch == "" {
-		rep.Arch = runtime.GOARCH
-	}
-	if rep.GeneratedAt.IsZero() {
-		rep.GeneratedAt = time.Now().UTC()
-	}
-	if rep.LANIPs == nil {
-		rep.LANIPs = []string{}
-	}
-	if rep.TailscaleIPs == nil {
-		rep.TailscaleIPs = []string{}
-	}
-	if rep.Capabilities == nil {
-		rep.Capabilities = []DoctorCapability{}
-	}
+	rep = NormalizeDoctorReport(rep)
 	if !includeConfigDir {
 		rep.ConfigDir = ""
 	}

@@ -319,7 +319,7 @@ func renderEInkPaletted(opts EInkOptions) (*image.Paletted, error) {
 	}
 	titleStr := "CYBERDECK // " + strings.ToUpper(layout)
 	drawText5x7Bounded(img, 50, 32, titleStr, 2, bgIdx, headerLeft, leftMaxX)
-	renderEInkHeaderBadges(img, w, opts, 50+len(titleStr)*12, leftMaxX, headerAccentIdx)
+	renderEInkHeaderBadges(img, opts, 50+len(titleStr)*12, leftMaxX, headerAccentIdx)
 	drawText5x7Bounded(img, rightX, 32, rightLabel, 2, badgeColor, headerLeft, headerRight)
 
 	primaryTile := resolvePrimaryAgentTile(opts)
@@ -621,7 +621,7 @@ func renderEInkHUD(img *image.Paletted, w, h int, now time.Time, opts EInkOption
 		stateColor = accentIdx
 	}
 	fillCircle(img, 36, footY+27, 6, stateColor)
-	maxTextX := renderEInkHUDFooterExtras(img, w, footY, opts, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
+	maxTextX := renderEInkHUDFooterExtras(img, w, footY, opts, fgIdx, mutedIdx, trackIdx, accentIdx)
 	drawText5x7Bounded(img, 52, footY+20, "AGENT: "+agentState+"  //  "+strings.ToUpper(agentMsg), 2, fgIdx, 30, maxTextX)
 
 	if opts.ActiveBeacon == nil {
@@ -741,7 +741,7 @@ func renderEInkAgent(img *image.Paletted, w, h int, opts EInkOptions, fallback d
 	}
 
 	footY := h - 62
-	renderEInkAgentExtras(img, w, h, y, opts, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
+	renderEInkAgentExtras(img, w, h, y, opts, fgIdx, borderIdx, trackIdx, accentIdx)
 	drawDashedHLine(img, 28, footY, w-56, 6, 5, borderIdx)
 	apCol := mutedIdx
 	if pendingApprovals > 0 {

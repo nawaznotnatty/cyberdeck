@@ -10,55 +10,90 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 )
 
-func renderEInkHeaderBadges(img *image.Paletted, w int, opts EInkOptions, leftEndX, rightStartX int, accentIdx uint8) {
-	maxX := rightStartX
-	if opts.InMeeting && opts.Tally.OnAir {
-		const meetText = "[IN MEETING]"
-		const airText = "ON AIR"
-		// Check if both fit comfortably at scale 2 (pitch 12px/char).
-		meetBx2 := leftEndX + 12
-		airBx2 := meetBx2 + len(meetText)*12 + 14
-		if airBx2+16+len(airText)*12 <= maxX {
-			drawText5x7Bounded(img, meetBx2, 32, meetText, 2, accentIdx, 14, maxX)
-			fillCircle(img, airBx2+5, 39, 5, accentIdx)
-			drawText5x7Bounded(img, airBx2+16, 32, airText, 2, accentIdx, 14, maxX)
-			return
-		}
-		// Scale 1 (6px/char) fits both "[IN MEETING]" and "ON AIR" on w=800 without exceeding leftMaxX.
-		meetBx1 := leftEndX + 10
-		airBx1 := meetBx1 + len(meetText)*6 + 10
-		if airBx1+10+len(airText)*6 <= maxX {
-			drawText5x7Bounded(img, meetBx1, 35, meetText, 1, accentIdx, 14, maxX)
-			fillCircle(img, airBx1+3, 38, 3, accentIdx)
-			drawText5x7Bounded(img, airBx1+9, 35, airText, 1, accentIdx, 14, maxX)
-			return
-		}
+const dailyBudgetAlertUSD = 10.0
+
+func renderEInkHeaderBadges(img *image.Paletted, opts EInkOptions, leftEndX, rightStartX int, accentIdx uint8) {
+	type badge struct {
+		text string
+		dot  bool
 	}
+	var badges []badge
 	if opts.InMeeting {
-		badge := "[IN MEETING]"
-		bx := leftEndX + 12
-		if bx+len(badge)*12 <= maxX {
-			drawText5x7Bounded(img, bx, 32, badge, 2, accentIdx, 14, maxX)
-			leftEndX = bx + len(badge)*12
-		} else if bx+len(badge)*6 <= maxX {
-			drawText5x7Bounded(img, bx, 35, badge, 1, accentIdx, 14, maxX)
-			leftEndX = bx + len(badge)*6
-		}
+		badges = append(badges, badge{text: "[IN MEETING]"})
 	}
 	if opts.Tally.OnAir {
-		bx := leftEndX + 14
-		if bx+16+6*12 <= maxX {
-			fillCircle(img, bx+5, 39, 5, accentIdx)
-			drawText5x7Bounded(img, bx+16, 32, "ON AIR", 2, accentIdx, 14, maxX)
-		} else if bx+10+6*6 <= maxX {
-			fillCircle(img, bx+3, 38, 3, accentIdx)
-			drawText5x7Bounded(img, bx+9, 35, "ON AIR", 1, accentIdx, 14, maxX)
+		badges = append(badges, badge{text: "ON AIR", dot: true})
+	}
+	if len(badges) == 0 {
+		return
+	}
+	drawAtScale := func(scale int, checkOnly bool) bool {
+		x := leftEndX + 12
+		if scale == 1 {
+			x = leftEndX + 10
+		}
+		y := 32
+		dotR, dotLead, dotTextOff, gap := 5, 5, 16, 14
+		if scale == 1 {
+			y = 35
+			dotR, dotLead, dotTextOff, gap = 3, 3, 9, 10
+		}
+		for i, b := range badges {
+			if i > 0 {
+				x += gap
+			}
+			extra := 0
+			if b.dot {
+				extra = dotTextOff
+			}
+			end := x + extra + len(b.text)*6*scale
+			if end > rightStartX {
+				return false
+			}
+			if !checkOnly {
+				if b.dot {
+					fillCircle(img, x+dotLead, y+7*scale/2, dotR, accentIdx)
+				}
+				drawText5x7Bounded(img, x+extra, y, b.text, scale, accentIdx, 14, rightStartX)
+			}
+			x = end
+		}
+		return true
+	}
+	if drawAtScale(2, true) {
+		drawAtScale(2, false)
+		return
+	}
+	if drawAtScale(1, true) {
+		drawAtScale(1, false)
+		return
+	}
+	// Fall back to drawing whichever individual badges fit at scale 2, then scale 1.
+	x := leftEndX + 12
+	for _, b := range badges {
+		for _, scale := range []int{2, 1} {
+			y, dotR, dotTextOff := 32, 5, 16
+			if scale == 1 {
+				y, dotR, dotTextOff = 35, 3, 9
+			}
+			extra := 0
+			if b.dot {
+				extra = dotTextOff
+			}
+			end := x + extra + len(b.text)*6*scale
+			if end <= rightStartX {
+				if b.dot {
+					fillCircle(img, x+dotR, y+7*scale/2, dotR, accentIdx)
+				}
+				drawText5x7Bounded(img, x+extra, y, b.text, scale, accentIdx, 14, rightStartX)
+				x = end + 12
+				break
+			}
 		}
 	}
-	_ = w
 }
 
-func renderEInkHUDFooterExtras(img *image.Paletted, w, footY int, opts EInkOptions, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx uint8) int {
+func renderEInkHUDFooterExtras(img *image.Paletted, w, footY int, opts EInkOptions, fgIdx, mutedIdx, trackIdx, accentIdx uint8) int {
 	maxTextX := w - 28
 	if opts.ActiveGlyph != nil && len(opts.ActiveGlyph.Frames) > 0 {
 		gx := w - 82
@@ -91,7 +126,6 @@ func renderEInkHUDFooterExtras(img *image.Paletted, w, footY int, opts EInkOptio
 	} else if opts.NextMeeting != "" {
 		drawText5x7Bounded(img, 30, footY+74, "NEXT "+strings.ToUpper(truncateASCII(opts.NextMeeting, 36)), 2, accentIdx, 30, maxTextX)
 	}
-	_ = borderIdx
 	return maxTextX
 }
 
@@ -110,7 +144,7 @@ func renderEInkFocusExtras(img *image.Paletted, w int, opts EInkOptions, accentI
 	drawRoundClock5x7(img, cx, 70, text, pitch, rad, accentIdx, accentIdx)
 }
 
-func renderEInkAgentExtras(img *image.Paletted, w, h, nextY int, opts EInkOptions, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx uint8) {
+func renderEInkAgentExtras(img *image.Paletted, w, h, nextY int, opts EInkOptions, fgIdx, borderIdx, trackIdx, accentIdx uint8) {
 	if len(opts.SplitFlapRows) > 0 && nextY+38 <= h-72 {
 		drawEInkSplitFlapRows(img, 28, nextY+4, w-56, h-72-nextY, opts.SplitFlapRows, fgIdx, borderIdx, trackIdx)
 	}
@@ -121,13 +155,12 @@ func renderEInkAgentExtras(img *image.Paletted, w, h, nextY int, opts EInkOption
 		tx := w - 34 - len(txt)*12
 		if tx > 360 {
 			col := fgIdx
-			if opts.DailyBudget.TotalCostUSD >= 10 {
+			if opts.DailyBudget.TotalCostUSD >= dailyBudgetAlertUSD {
 				col = accentIdx
 			}
 			drawText5x7Bounded(img, tx, footY+19, txt, 2, col, 340, w-24)
 		}
 	}
-	_ = mutedIdx
 }
 
 func renderEInkRadarCoreMatrix(img *image.Paletted, divX, startY, h int, cores []float64, fgIdx, trackIdx, accentIdx uint8) {
@@ -305,18 +338,29 @@ func renderEInkQuad(
 	renderQuadQ4(img, q4, opts, fgIdx, mutedIdx, borderIdx, accentIdx)
 }
 
-func renderQuadQ1(img *image.Paletted, q image.Rectangle, now time.Time, opts EInkOptions, fgIdx, mutedIdx, borderIdx, accentIdx uint8) {
-	compact := q.Dx() < 260 || q.Dy() < 140
-	scale := 2
-	pad := 10
-	lineH := 20
-	if compact {
-		scale = 1
-		pad = 6
-		lineH = 12
+type quadMetrics struct {
+	compact bool
+	scale   int
+	pad     int
+	lineH   int
+	x0      int
+	x1      int
+	innerW  int
+	dotR    int
+}
+
+func newQuadMetrics(q image.Rectangle) quadMetrics {
+	if q.Dx() < 260 || q.Dy() < 140 {
+		x0, x1 := q.Min.X+6, q.Max.X-6
+		return quadMetrics{compact: true, scale: 1, pad: 6, lineH: 12, x0: x0, x1: x1, innerW: x1 - x0, dotR: 2}
 	}
-	x0 := q.Min.X + pad
-	x1 := q.Max.X - pad
+	x0, x1 := q.Min.X+10, q.Max.X-10
+	return quadMetrics{compact: false, scale: 2, pad: 10, lineH: 20, x0: x0, x1: x1, innerW: x1 - x0, dotR: 4}
+}
+
+func renderQuadQ1(img *image.Paletted, q image.Rectangle, now time.Time, opts EInkOptions, fgIdx, mutedIdx, borderIdx, accentIdx uint8) {
+	qm := newQuadMetrics(q)
+	compact, scale, lineH, x0, x1, dotR := qm.compact, qm.scale, qm.lineH, qm.x0, qm.x1, qm.dotR
 	hostState := strings.ToUpper(strings.TrimSpace(opts.HostState))
 	if hostState == "" {
 		hostState = "ACTIVE"
@@ -374,10 +418,6 @@ func renderQuadQ1(img *image.Paletted, q image.Rectangle, now time.Time, opts EI
 			badge = "MIC MUTED"
 			dotCol = mutedIdx
 		}
-		dotR := 4
-		if compact {
-			dotR = 2
-		}
 		dotCY := y + (7*scale)/2
 		if dotCY-dotR >= q.Min.Y+2 && dotCY+dotR <= q.Max.Y-2 {
 			fillCircle(img, x0+dotR, dotCY, dotR, dotCol)
@@ -398,16 +438,8 @@ func renderQuadQ1(img *image.Paletted, q image.Rectangle, now time.Time, opts EI
 }
 
 func renderQuadQ2(img *image.Paletted, q image.Rectangle, opts EInkOptions, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx uint8) {
-	compact := q.Dx() < 260 || q.Dy() < 140
-	scale := 2
-	pad := 10
-	if compact {
-		scale = 1
-		pad = 6
-	}
-	x0 := q.Min.X + pad
-	x1 := q.Max.X - pad
-	innerW := x1 - x0
+	qm := newQuadMetrics(q)
+	compact, scale, x0, x1, innerW := qm.compact, qm.scale, qm.x0, qm.x1, qm.innerW
 
 	tempStr := fmt.Sprintf("CPU %2.0fC", opts.Telemetry.CPUTempC)
 	if compact {
@@ -485,18 +517,8 @@ func renderQuadQ2(img *image.Paletted, q image.Rectangle, opts EInkOptions, fgId
 }
 
 func renderQuadQ3(img *image.Paletted, q image.Rectangle, opts EInkOptions, fallback domain.AgentTileStatus, pendingApprovals int, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx uint8) {
-	compact := q.Dx() < 260 || q.Dy() < 140
-	scale := 2
-	pad := 10
-	lineH := 20
-	if compact {
-		scale = 1
-		pad = 6
-		lineH = 12
-	}
-	x0 := q.Min.X + pad
-	x1 := q.Max.X - pad
-	innerW := x1 - x0
+	qm := newQuadMetrics(q)
+	compact, scale, lineH, x0, x1, innerW, dotR := qm.compact, qm.scale, qm.lineH, qm.x0, qm.x1, qm.innerW, qm.dotR
 
 	keys := sortedTileKeys(opts.Tiles)
 	total := len(keys)
@@ -567,10 +589,6 @@ func renderQuadQ3(img *image.Paletted, q image.Rectangle, opts EInkOptions, fall
 	if pending > 0 {
 		apCol = accentIdx
 	}
-	dotR := 4
-	if compact {
-		dotR = 2
-	}
 	apDotCY := footY + (7*scale)/2
 	if apDotCY-dotR >= q.Min.Y+2 && apDotCY+dotR <= q.Max.Y-2 {
 		fillCircle(img, x0+dotR, apDotCY, dotR, apCol)
@@ -636,7 +654,7 @@ func renderQuadQ3(img *image.Paletted, q image.Rectangle, opts EInkOptions, fall
 	if !compact && opts.DailyBudget != nil && y+7*scale <= bodyMaxY {
 		budTxt := fmt.Sprintf("BUDGET: %s TOK / $%.2f", fmtCompactTokens(opts.DailyBudget.TotalTokens), opts.DailyBudget.TotalCostUSD)
 		budCol := mutedIdx
-		if opts.DailyBudget.TotalCostUSD >= 10 {
+		if opts.DailyBudget.TotalCostUSD >= dailyBudgetAlertUSD {
 			budCol = accentIdx
 		}
 		drawText5x7Bounded(img, x0, y, budTxt, scale, budCol, x0, x1)
@@ -644,18 +662,8 @@ func renderQuadQ3(img *image.Paletted, q image.Rectangle, opts EInkOptions, fall
 }
 
 func renderQuadQ4(img *image.Paletted, q image.Rectangle, opts EInkOptions, fgIdx, mutedIdx, borderIdx, accentIdx uint8) {
-	compact := q.Dx() < 260 || q.Dy() < 140
-	scale := 2
-	pad := 10
-	lineH := 20
-	if compact {
-		scale = 1
-		pad = 6
-		lineH = 12
-	}
-	x0 := q.Min.X + pad
-	x1 := q.Max.X - pad
-	innerW := x1 - x0
+	qm := newQuadMetrics(q)
+	scale, lineH, x0, x1, innerW, dotR := qm.scale, qm.lineH, qm.x0, qm.x1, qm.innerW, qm.dotR
 
 	upCount := 0
 	for _, svc := range opts.Services {
@@ -680,10 +688,6 @@ func renderQuadQ4(img *image.Paletted, q image.Rectangle, opts EInkOptions, fgId
 		drawDashedHLine(img, x0, beaconY-5, innerW, 4, 4, borderIdx)
 	}
 
-	dotR := 4
-	if compact {
-		dotR = 2
-	}
 	if opts.ActiveBeacon != nil {
 		bst := strings.ToUpper(strings.TrimSpace(opts.ActiveBeacon.State))
 		if bst == "" {

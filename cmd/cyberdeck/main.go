@@ -817,25 +817,13 @@ func capOrNA(f providers.FeedsProvider) providers.CapabilityInfo {
 
 func buildHostDoctorReport(configDir string, legacyHTTP, safe bool, b providers.Bundle, sdCap providers.CapabilityInfo) app.DoctorReport {
 	netInfo := discovery.DetectNetworks()
-	lan := make([]string, 0, len(netInfo.LANIPs))
-	for _, ip := range netInfo.LANIPs {
-		if ip != nil {
-			lan = append(lan, ip.String())
-		}
-	}
-	ts := make([]string, 0, len(netInfo.TailscaleIPs))
-	for _, ip := range netInfo.TailscaleIPs {
-		if ip != nil {
-			ts = append(ts, ip.String())
-		}
-	}
 	return app.BuildDoctorReport(app.DoctorInput{
 		Version:           version,
 		ConfigDir:         configDir,
 		SafeMode:          safe,
 		LegacyHTTPEnabled: legacyHTTP,
-		LANIPs:            lan,
-		TailscaleIPs:      ts,
+		LANIPs:            transport.IPStrings(netInfo.LANIPs),
+		TailscaleIPs:      transport.IPStrings(netInfo.TailscaleIPs),
 		Capabilities:      app.CapabilitiesFromBundle(b, sdCap),
 	})
 }

@@ -1,9 +1,7 @@
 package app
 
 import (
-	"runtime"
 	"slices"
-	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/nawaznotnatty/cyberdeck/internal/transport"
@@ -28,30 +26,15 @@ type DoctorInput struct {
 
 // BuildDoctorReport constructs a normalized DoctorReport for CLI --doctor, /admin/v1/doctor, and /api/v1/ops/doctor.
 func BuildDoctorReport(in DoctorInput) DoctorReport {
-	lan := slices.Clone(in.LANIPs)
-	if lan == nil {
-		lan = []string{}
-	}
-	ts := slices.Clone(in.TailscaleIPs)
-	if ts == nil {
-		ts = []string{}
-	}
-	caps := slices.Clone(in.Capabilities)
-	if caps == nil {
-		caps = []DoctorCapability{}
-	}
-	return DoctorReport{
+	return transport.NormalizeDoctorReport(DoctorReport{
 		Version:           in.Version,
-		OS:                runtime.GOOS,
-		Arch:              runtime.GOARCH,
 		ConfigDir:         in.ConfigDir,
 		SafeMode:          in.SafeMode,
 		LegacyHTTPEnabled: in.LegacyHTTPEnabled,
-		LANIPs:            lan,
-		TailscaleIPs:      ts,
-		Capabilities:      caps,
-		GeneratedAt:       time.Now().UTC(),
-	}
+		LANIPs:            slices.Clone(in.LANIPs),
+		TailscaleIPs:      slices.Clone(in.TailscaleIPs),
+		Capabilities:      slices.Clone(in.Capabilities),
+	})
 }
 
 // CapabilitiesFromBundle collects host provider capability diagnostics in canonical display order.
