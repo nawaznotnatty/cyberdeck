@@ -186,9 +186,9 @@ registerRenderer(contentTilesRenderer);
 - `buildTile(w, ctx)` creates `<button class="tile-qs">` directly for `button`/`toggle` (single-surface, zero double-box nesting), or `<section class="tile">` with `.tile-head` (omitted on `gauge` where the label sits inside the 270° radial opening) and feedback classes (`alert`, `fb-active`, `fb-ok`, `fb-muted`).
 - `patchTileNode(node, w, ctx, vinylAngle)` calls `renderer.patch()` when supported (`action-tile`, `processes`, `sensors`, `fader`, `terminal`) and calls `syncTileShellFeedback()` without tearing down active DOM controls.
 
-### 17 Canonical Widget Types (`web/runtime/types.ts`)
+### 33 Canonical Widget Types (`web/runtime/types.ts`)
 
-`KNOWN_WIDGET_TYPES` and `sanitizeWidget(raw)` in `web/runtime/types.ts` validate all 17 widget types across both `/app/` and `/legacy/` (`unknown` fallback renders safely without crashing the grid):
+`KNOWN_WIDGET_TYPES` and `sanitizeWidget(raw)` in `web/runtime/types.ts` validate all 33 widget types across both `/app/` and `/legacy/` (`unknown` fallback renders safely without crashing the grid):
 
 | Renderer Module | Widget `type`s | Key UI Elements & Behavior |
 | :--- | :--- | :--- |
@@ -197,7 +197,10 @@ registerRenderer(contentTilesRenderer);
 | `web/modern/tiles/agent-tile.ts` | `agent_status` | Live dot + state (`IDLE` / `RUNNING` / `BLOCKED` / `ERROR` / `DONE`), `// badge`, `agentName · model · repo@branch · TOOL:...`, token/cost summary, 20-segment `drawSegmentedBar`, bounded 5-step milestone ring (`.agent-steps`) |
 | `web/modern/tiles/media-audio-tiles.ts` | `media`, `fader`, `mixer` | `media` (`drawDotVinyl` 66×66px canvas + `syncVinylAnimation` RAF loop halted on pause/`eink`/reduced-motion + circular 48px `prev`/`play`/`next` buttons), `fader` (hardware `--ruler` slider + `MUTE` toggle), `mixer` (per-app volume sliders) |
 | `web/modern/tiles/input-tiles.ts` | `touchpad`, `terminal` | `touchpad` (`.touchpad-box` `--pad-dots` pointer surface + `48px` `.scroll-strip` + `LEFT`/`MID`/`RIGHT`/`1X–2.5X` + hotkey buttons + keyboard draft + `PULL CLIP`/`PUSH CLIP`), `terminal` (`.pty-shell-wrap` `#050505` chamber, `#FFFFFF` in `eink`, `CONNECT PTY` requiring `ARMED`) |
-| `web/modern/tiles/content-tiles.ts` | `mirror`, `feed`, `notes`, `files` | `mirror` (MJPEG `<img class="mirror-img">`, display selector, width/FPS/quality selects, `SNAP`, `FLIP-H` `.is-flipped`), `feed` (Service Radar `UP`/`DOWN <ms>` + HN titles), `notes` (quick note form + list), `files` (sandboxed upload overlay + download links) |
+| `web/modern/tiles/content-tiles.ts` | `mirror`, `feed`, `notes`, `files` | `mirror` (MJPEG/WebRTC mirror, display selector, width/FPS/quality selects, `SNAP`, `FLIP-H` `.is-flipped`), `feed` (Service Radar `UP`/`DOWN <ms>` + HN titles), `notes` (quick note form + list), `files` (sandboxed upload overlay + download links) |
+| `web/modern/tiles/dial-tile.ts`, `safety-switch-tile.ts`, `tally-vu-tile.ts`, `control-strip-tile.ts` | `dial`, `safety_switch`, `tally_vu`, `control_strip` | Tactile rotary dial, guarded safety toggle, audio peak VU/tally meter, compact action strip |
+| `web/modern/tiles/fleet-hud-tile.ts`, `meeting-tile.ts`, `snippet-tile.ts`, `beacon-tile.ts` | `fleet_swimlane`, `git_status`, `meeting_bar`, `snippet_vault`, `beacon` | Multi-agent swimlane, git working-tree summary, Pomodoro/meeting bar, snippet clipboard vault, build/test traffic-light beacon |
+| `web/modern/tiles/visual-matrix-tiles.ts`, `integration-tiles.ts` | `mirror_watch`, `split_flap`, `glyph_matrix`, `core_matrix`, `obs_scene`, `scene_bridge`, `wol` | Mirror preview, split-flap status board, 16×16 glyph matrix, per-core thermal/load matrix, OBS scene switcher, MQTT/scene bridge, Wake-on-LAN |
 
 ### Shell, Overlays, Legacy Parity & Android Kiosk
 
@@ -393,7 +396,7 @@ cyberdeck/
 │   │   ├── fsutil/                  # Atomic file writes (temp -> chmod -> fsync -> rename -> dir fsync)
 │   │   ├── security/                # auth.go (Ed25519 HostID + ECDSA P-256 TLS), pairing.go, redactor.go
 │   │   └── store/                   # Atomic JSON store + AES-256-GCM escrow + SQLite WAL metrics
-│   ├── mcp/server.go                # Loopback-only JSON-RPC 2.0 MCP server (9 tools)
+│   ├── mcp/server.go                # Loopback-only JSON-RPC 2.0 MCP server (13 tools)
 │   ├── plugins/host.go              # /plugin/v1/* plugin host (--safe bypass)
 │   ├── providers/                   # Pure-Go OS providers (audio, feeds, input, media, mirror, pty, telemetry + ring0_guard.go, tray, window)
 │   ├── satellite/                   # Edge satellite client (identity.go, hardware.go, client.go)

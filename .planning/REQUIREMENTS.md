@@ -10,10 +10,10 @@ Committed requirements for the active v1.2 milestone. Every requirement maps to 
 
 ### Spec, Checklist & Contract Parity
 
-- [ ] **DOCS-01**: `docs/EVALUATION_GUIDELINES.md` covers all `PROTOCOL.md` v1 R1–R7 endpoints (WebRTC mirroring, `dirty_rects`, starter templates, Ed25519 plugin signing, audio routing profiles, Stream Deck HID/import, local TRMNL OTA firmware, `If-Match`/`Idempotency-Key`) and reflects `ADR 0002` Loopback Admin auth exemptions (`GET`/`HEAD /admin/v1/ui`, `/admin/v1/onboard*`).
-- [ ] **DOCS-02**: `docs/PROTOCOL.md` Section 6 lists `GET /api/v1/notes` (`hud:view`) and `POST /api/v1/notes` (`macros:exec`) matching runtime routes (`internal/transport/routes_public.go:103,106`), and Section 1 + `docs/SECURITY.md` explicitly note `/plugin/v1/*` on the Loopback Admin Listener under `X-Cyberdeck-Launch-Secret` per `ADR 0002`.
-- [ ] **DOCS-03**: `docs/RESEARCH_AND_ROADMAP.md` §3 accurately distinguishes shipped R1–R7 capabilities (#1, #2, #3, #5, #6) from the sole remaining backlog item (#4 Satellite Edge Node Federation), and `CLAUDE.md` matches the live registry (`33` widget types, `13` MCP tools).
-- [ ] **DOCS-04**: Dead/stale symbols and comments are removed: unused `MCPTokenHeader` (`internal/infra/security/auth.go:36`), stale `Deck.Theme` comment (`internal/domain/models.go:99` missing `braun | field`), stale milestone comments (`internal/transport/server.go:155`, `internal/transport/routes_public.go:286`), and dead blank assignments (`internal/providers/mirror/mirror_linux.go:77-79`).
+- [x] **DOCS-01**: `docs/EVALUATION_GUIDELINES.md` covers all `PROTOCOL.md` v1 R1–R7 endpoints (WebRTC mirroring, `dirty_rects`, starter templates, Ed25519 plugin signing, audio routing profiles, Stream Deck HID/import, local TRMNL OTA firmware, `If-Match`/`Idempotency-Key`) and reflects `ADR 0002` Loopback Admin auth exemptions (`GET`/`HEAD /admin/v1/ui`, `/admin/v1/onboard*`).
+- [x] **DOCS-02**: `docs/PROTOCOL.md` Section 6 lists `GET /api/v1/notes` (`hud:view`) and `POST /api/v1/notes` (`macros:exec`) matching runtime routes (`internal/transport/routes_public.go:103,106`), and Section 1 + `docs/SECURITY.md` explicitly note `/plugin/v1/*` on the Loopback Admin Listener under `X-Cyberdeck-Launch-Secret` per `ADR 0002`.
+- [x] **DOCS-03**: `docs/RESEARCH_AND_ROADMAP.md` §3 accurately distinguishes shipped R1–R7 capabilities (#1, #2, #3, #5, #6) from the sole remaining backlog item (#4 Satellite Edge Node Federation), and `CLAUDE.md` matches the live registry (`33` widget types, `13` MCP tools).
+- [x] **DOCS-04**: Dead/stale symbols and comments are removed: unused `MCPTokenHeader` (`internal/infra/security/auth.go:36`), stale `Deck.Theme` comment (`internal/domain/models.go:99` missing `braun | field`), stale milestone comments (`internal/transport/server.go:155`, `internal/transport/routes_public.go:286`), and dead blank assignments (`internal/providers/mirror/mirror_linux.go:77-79`).
 
 ### Security & Durability Hardening
 
@@ -88,10 +88,10 @@ Every active v1.2 requirement maps to exactly one phase.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| DOCS-01 | Phase 1 | Pending |
-| DOCS-02 | Phase 1 | Pending |
-| DOCS-03 | Phase 1 | Pending |
-| DOCS-04 | Phase 1 | Pending |
+| DOCS-01 | Phase 1 | Complete |
+| DOCS-02 | Phase 1 | Complete |
+| DOCS-03 | Phase 1 | Complete |
+| DOCS-04 | Phase 1 | Complete |
 | SEC-01 | Phase 2 | Pending |
 | SEC-02 | Phase 2 | Pending |
 | SEC-03 | Phase 2 | Pending |

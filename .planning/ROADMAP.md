@@ -16,7 +16,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
 - Integer phases (1, 2, 3): Planned milestone work
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
-- [ ] **Phase 1: Spec, Checklist & Contract Parity** - Reconcile `EVALUATION_GUIDELINES.md`, `PROTOCOL.md`, `SECURITY.md`, `RESEARCH_AND_ROADMAP.md`, `CLAUDE.md`, and stale symbols/comments with live code and locked ADRs
+- [x] **Phase 1: Spec, Checklist & Contract Parity** - Reconcile `EVALUATION_GUIDELINES.md`, `PROTOCOL.md`, `SECURITY.md`, `RESEARCH_AND_ROADMAP.md`, `CLAUDE.md`, and stale symbols/comments with live code and locked ADRs
 - [ ] **Phase 2: Security & Durability Hardening** - Close live WS scope revocation, signed-plugin default, escrow rotation, pairing race/DoS, single deck-lock, redactor, SSRF, and injection gaps with regression tests
 - [ ] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
 - [ ] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
@@ -34,7 +34,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
   2. `docs/PROTOCOL.md` Section 6 documents `GET /api/v1/notes` and `POST /api/v1/notes` matching live routes, and both `PROTOCOL.md` Section 1 and `docs/SECURITY.md` document `/plugin/v1/*` on Loopback Admin under `X-Cyberdeck-Launch-Secret`.
   3. `docs/RESEARCH_AND_ROADMAP.md` §3 marks R1–R7 items #1, #2, #3, #5, and #6 as shipped (leaving only #4 Satellite Edge Node Federation open), and `CLAUDE.md` reports `33` widget types and `13` MCP tools.
   4. Unused `MCPTokenHeader`, stale `Deck.Theme` / milestone comments, and dead blank assignments in `mirror_linux.go` are removed, and `./scripts/verify.sh` + `internal/releasecheck` pass.
-**Plans**: TBD
+**Plans**: 1/1 complete
 
 ### Phase 2: Security & Durability Hardening
 **Goal**: Runtime security, durability, and fail-closed invariants hold under concurrent mutations, scope revocations, disk faults, untrusted inputs, and unsigned plugin attempts.
@@ -103,7 +103,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
-| 1. Spec, Checklist & Contract Parity | v1.2 | 0/TBD | Not started | - |
+| 1. Spec, Checklist & Contract Parity | v1.2 | 1/1 | Complete | 2026-12-22 |
 | 2. Security & Durability Hardening | v1.2 | 0/TBD | Not started | - |
 | 3. Performance, Reliability & Backend Tests | v1.2 | 0/TBD | Not started | - |
 | 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 0/TBD | Not started | - |

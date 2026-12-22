@@ -308,7 +308,7 @@ func (s *Server) registerPublicRoutes() {
 		WriteError(w, http.StatusNotFound, "unknown api endpoint")
 	})
 
-	// Static web UI (routed dynamically in Milestone 4).
+	// Embedded web UI static assets (routed via OnWebStatic when mounted).
 	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if s.OnWebStatic != nil {
 			s.OnWebStatic.ServeHTTP(w, r)

@@ -56,7 +56,6 @@ func (p *Provider) Displays() []string {
 }
 
 func (p *Provider) CaptureJPEG(ctx context.Context, maxWidth, quality int) ([]byte, error) {
-	_ = maxWidth
 	if quality <= 0 || quality > 95 {
 		quality = 60
 	}
@@ -78,7 +77,10 @@ func (p *Provider) CaptureJPEG(ctx context.Context, maxWidth, quality int) ([]by
 			return nil, err
 		}
 		path := tmp.Name()
-		_ = tmp.Close()
+		if err := tmp.Close(); err != nil {
+			_ = os.Remove(path)
+			return nil, err
+		}
 		defer os.Remove(path)
 		if err := exec.CommandContext(ctx, "scrot", "-o", "-q", intStr(quality), path).Run(); err != nil {
 			return nil, err

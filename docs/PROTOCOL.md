@@ -4,7 +4,7 @@
 
 | Listener | Default Bind | Auth Requirement | Exposed Surfaces |
 | --- | --- | --- | --- |
-| **Loopback Admin** | `127.0.0.1:9444` | `X-Cyberdeck-Launch-Secret` (32-byte random hex, file mode `0600`, constant-time compare; sole credential for `/mcp` — only `GET`/`HEAD /admin/v1/ui` and `/admin/v1/onboard*` have onboarding middleware exemptions) | `/admin/v1/*`, `/mcp` |
+| **Loopback Admin** | `127.0.0.1:9444` | `X-Cyberdeck-Launch-Secret` (32-byte random hex, file mode `0600`, constant-time compare; sole credential for `/mcp` and `/plugin/v1/*` — only `GET`/`HEAD /admin/v1/ui` and `/admin/v1/onboard*` have onboarding middleware exemptions) | `/admin/v1/*`, `/plugin/v1/*`, `/mcp` |
 | **Public Network** | `0.0.0.0:9443` (TLS) | Paired device credential / HMAC session token (except pairing bootstrap + static assets + `/healthz`) | `/`, `/app/*`, `/legacy/*`, `/api/v1/*`, `/api/v1/render/frame.png`, `/api/v1/display` |
 
 Admin routes MUST never be mounted or proxied on the Public Network listener. Android `adb reverse` tunnels terminate on the Public Network listener and receive zero implicit trust.
@@ -96,6 +96,8 @@ All envelopes use JSON:
 | `POST` | `/api/v1/streamdeck/brightness` | `macros:exec` | Set Stream Deck LCD brightness (`0..100`, optional `devicePath`) |
 | `POST` | `/api/v1/deck/import/streamdeck` | `ops:admin` + ARMED | Import a `.streamDeckProfile` or `.streamDeckPlugin` archive (multipart `file` or raw zip body; `?mode=merge\|replace&confirmOverwrite=true`) |
 | `GET` | `/api/v1/icons/:pack/:name` | `hud:view` | Serve extracted Stream Deck pack icon (`?token=` supported; `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`) |
+| `GET` | `/api/v1/notes` | `hud:view` | List persisted quick notes |
+| `POST` | `/api/v1/notes` | `macros:exec` | Create a quick note (honors optional `Idempotency-Key`) and publish `note.added` |
 | `GET` | `/api/v1/approvals` | `hud:view` | List active and recent MCP approval prompts |
 | `GET` | `/api/v1/telemetry` | `telemetry:read` | Latest cached telemetry snapshot (including `cpuCores`, `topProcs`, `netRxBps`, `netTxBps`, `fanRpm`, `gpuName`, `containers`) |
 | `GET` | `/api/v1/telemetry/history` | `telemetry:read` | Bounded history series from ring buffer / SQLite WAL |

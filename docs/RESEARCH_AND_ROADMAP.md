@@ -97,16 +97,16 @@ The following competitive improvements are mapped directly into Cyberdeck's impl
 
 ---
 
-## 3. Future Feature Suggestions (Post-M6 Backlog)
+## 3. Feature Status & Remaining Post-M6 Backlog
 
-These ideas are fully compatible with Cyberdeck's Pure-Go, local-first, dual-listener architecture and can be prioritized in future iterations:
+Five of the six post-M6 capabilities (`R1`–`R7` contracts in [`PROTOCOL.md`](PROTOCOL.md)) are **shipped on `main`**; only Satellite Edge Node Federation (#4) remains open (planned for v1.2 Phase 6):
 
-1. **WebRTC Mirroring (`internal/providers/mirror` + `POST /api/v1/mirror/webrtc/offer`)**: Add a Pure-Go Pion WebRTC (`CGO_ENABLED=0`) signaling path behind `scope: mirror:view` while preserving MJPEG for legacy WebViews and fallback networks.
-2. **E-Ink Regional Partial-Refresh Hints**: Expose changed bounding-box hints alongside `ETag` in `/api/v1/display` for Waveshare/ESP32 panels that support partial LUT waveforms between `full_refresh` cycles.
-3. **Interactive Deck Import/Export & Profile Templates**: Bundle curated starter templates (e.g., *OBS Broadcast*, *Kubernetes Ops*, *AI Coding Fleet*, *Sim Racing Telemetry*) inside `web/modern/` and `admin_ui.go` for one-click deck seeding.
-4. **Satellite Edge Node Federation (`cmd/cyberdeck-satellite`)**: Allow paired Raspberry Pi / rooted tablet satellites to advertise local GPIO/rotary-encoder inputs and subscribe to host telemetry over the existing paired WebSocket/TLS channel.
-5. **Signed Plugin Manifest Verification**: Add optional Ed25519 signature verification on out-of-process `/plugin/v1` manifests before permitting `macros:exec` registration.
-6. **Per-Client Audio Routing Profiles**: Save named master/per-app volume snapshots (`Focus`, `Call`, `Stream`) as one-tap `MacroStep` presets.
+1. **[SHIPPED] WebRTC Mirroring (`internal/providers/mirror` + `POST /api/v1/mirror/webrtc/offer`)**: Pure-Go Pion WebRTC (`CGO_ENABLED=0`) DataChannel signaling behind `scope: mirror:view` (`"cyberdeck-mirror"`, `"CM"` chunk framing, zero external STUN/TURN) with MJPEG preserved for legacy WebViews and fallback networks.
+2. **[SHIPPED] E-Ink Regional Partial-Refresh Hints**: Changed region bounding boxes (`dirty_rects`) emitted alongside `ETag` in `/api/v1/display` for Waveshare/ESP32 panels supporting partial LUT waveforms between `full_refresh` cycles.
+3. **[SHIPPED] Interactive Deck Import/Export & Profile Templates**: 4 curated starter templates (*OBS Broadcast*, *Kubernetes Ops*, *AI Coding Fleet*, *Sim Racing Telemetry*) served at `/api/v1/templates` and applied via `merge` or confirmed `replace`.
+4. **[OPEN — v1.2 Phase 6] Satellite Edge Node Federation (`cmd/cyberdeck-satellite`)**: Allow paired Raspberry Pi / rooted tablet satellites to advertise local GPIO/rotary-encoder inputs and subscribe to host telemetry bidirectionally over the existing paired WebSocket/TLS channel.
+5. **[SHIPPED] Signed Plugin Manifest Verification**: Ed25519 signature verification (`cyberdeck-plugin-manifest-v1`) on out-of-process `/plugin/v1/register` manifests against `<stateDir>/trusted_plugin_keys.json` before permitting `macros:exec` registration.
+6. **[SHIPPED] Per-Client Audio Routing Profiles**: Named master/per-app volume snapshots (`Focus`, `Call`, `Stream`, custom) persisted atomically on `Deck.audioProfiles` and callable as one-tap `MacroStep` presets.
 
 ---
 

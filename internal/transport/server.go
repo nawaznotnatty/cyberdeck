@@ -151,7 +151,7 @@ type Server struct {
 	paused           bool
 	autoApproveQR    bool
 
-	// Extension hooks populated by Milestones 2-7.
+	// Runtime extension hooks wired during daemon startup in cmd/cyberdeck.
 	OnCommand                 func(ctx context.Context, dev DeviceContext, req CommandRequest) (any, int, error)
 	OnCapabilities            func(ctx context.Context) domain.CapabilityManifest
 	OnTelemetry               func(ctx context.Context) domain.TelemetrySnapshot
