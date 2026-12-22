@@ -4,7 +4,7 @@
 
 | Listener | Default Bind | Auth Requirement | Exposed Surfaces |
 | --- | --- | --- | --- |
-| **Loopback Admin** | `127.0.0.1:9444` | `X-Cyberdeck-Launch-Secret` (32-byte random hex, file mode `0600`, constant-time compare) | `/admin/v1/*`, `/mcp` |
+| **Loopback Admin** | `127.0.0.1:9444` | `X-Cyberdeck-Launch-Secret` (32-byte random hex, file mode `0600`, constant-time compare; sole credential for `/mcp` — only `GET`/`HEAD /admin/v1/ui` and `/admin/v1/onboard*` have onboarding middleware exemptions) | `/admin/v1/*`, `/mcp` |
 | **Public Network** | `0.0.0.0:9443` (TLS) | Paired device credential / HMAC session token (except pairing bootstrap + static assets + `/healthz`) | `/`, `/app/*`, `/legacy/*`, `/api/v1/*`, `/api/v1/render/frame.png`, `/api/v1/display` |
 
 Admin routes MUST never be mounted or proxied on the Public Network listener. Android `adb reverse` tunnels terminate on the Public Network listener and receive zero implicit trust.
@@ -42,7 +42,7 @@ ops:admin       Execute destructive/system ops actions (requires ARMED interlock
    }
    ```
 2. Client sends `POST /api/v1/pair/request` on the Public Listener with `{ "deviceName", "deviceType", "pin" | "pairToken", "requestedScopes", "clientPubKey" }`.
-3. If submitted with a valid QR `pairToken` (auto-approve mode) or confirmed on Loopback Admin via `POST /admin/v1/pairing/approve`, the daemon issues:
+3. A valid one-time QR `pairToken` is consumed on first use; when `autoApproveQR` is enabled (default `true`), QR pairing auto-approves **with safe default scopes only** (`hud:view`, `telemetry:read`, `macros:exec`, `audio:write`, `mirror:view` for the first/owner device; strictly `hud:view`, `telemetry:read` for subsequent devices) and never auto-grants high-risk scopes (`input:pointer`, `input:keyboard`, `terminal:pty`, `ops:admin`). 6-digit PIN pairing (or QR when `autoApproveQR` is disabled) returns `202 Accepted` (`pending_approval`) until confirmed on Loopback Admin via `POST /admin/v1/pairing/approve`. Once approved, the daemon issues:
    - `deviceId`
    - `credential` (opaque revocable token stored hashed on server)
    - `legacySessionToken` (HMAC-SHA256 signed token carrying `deviceId`, `iat`, `exp`, `scopes`, usable via `HttpOnly` cookie `cyberdeck_session` or `Authorization: Bearer <token>` when `--allow-legacy-http` is enabled)
@@ -52,10 +52,10 @@ ops:admin       Execute destructive/system ops actions (requires ARMED interlock
 
 ## 4. `LOCKED -> ARMED` Interlock
 
-High-risk operations (`terminal:pty`, `ops:admin`, shell macros) require an interlock token:
-1. `POST /api/v1/interlock/arm` with `{ "scope": "terminal:pty" }` returns `{ "armToken": "...", "expiresAt": "..." }` (default TTL 30s).
-2. Protected calls include header `X-Cyberdeck-Arm-Token: <armToken>` (or query param `armToken` on WS upgrade).
-3. `POST /api/v1/interlock/lock` disarms immediately.
+High-risk operations (`terminal:pty`, `ops:admin` routes such as `PUT /api/v1/deck`, template apply, Stream Deck import, and `HighRisk` / transitively high-risk macros) require a **single-use** interlock token:
+1. `POST /api/v1/interlock/arm` with `{ "scope": "terminal:pty" }` returns `{ "armToken": "...", "scope": "...", "expiresAt": "..." }` (default TTL `30s`, bound to the requesting `deviceId` and `scope`).
+2. Protected calls include header `X-Cyberdeck-Arm-Token: <armToken>` (or query param `armToken` on WS upgrade / `armToken` body field on `POST /api/v1/command`). `ArmManager.Consume` atomically validates `(deviceId, scope, expiresAt)` and deletes the token hash on first valid use; reusing a consumed or expired token returns `403 Forbidden`.
+3. `POST /api/v1/interlock/lock` disarms immediately, revoking all unused interlock tokens for the requesting device.
 
 ## 5. Three-Tier Transport Protocol
 
@@ -128,6 +128,7 @@ All envelopes use JSON:
 - `clipboard.write`: Requires `input:keyboard`. Validates non-empty `params.text` `<= 65536` bytes (`400` if invalid/oversized, `503` if unavailable); returns `{"ok": true, "bytes": <n>}`. Clipboard contents are never logged.
 - `mirror.displays`: Requires `mirror:view`. Returns `{"displays": [...]}`.
 - `feeds.fetch`: Requires `telemetry:read`. Syncs `Deck.ServiceProbes` before probing targets and returning `FeedSnapshot`.
+- `page.select`: Requires `ops:admin` (`403` otherwise) and mutates the global `Deck.ActivePageID` on the host. The server (`internal/app/engine_commands.go`) does **not** require or consume `X-Cyberdeck-Arm-Token` for `page.select`; in the modern web client (`web/modern/`), normal page switching is local-only (sending zero `page.select` RPCs), while explicit host sync (`SYNC HOST` button or widget action `kind: "page"` with `params.syncHost: true`) gates sending `page.select` behind local `armToken` state.
 
 ### 6.2 Error Envelope, Optimistic Concurrency & Idempotency
 
@@ -262,18 +263,22 @@ Plugins are out-of-process workers speaking local HTTP or WebSocket to `/plugin/
 
 ## 9. Loopback MCP Server (`/mcp`)
 
-JSON-RPC 2.0 over `POST /mcp` (and metadata probe `GET /mcp`) mounted exclusively on the Loopback Admin Listener, requiring `X-Cyberdeck-Launch-Secret`.
+JSON-RPC 2.0 over `POST /mcp` (and metadata probe `GET /mcp` returning `"protocolVersion": "2025-03-26"` and `"transport": "jsonrpc-http"`; no SSE transport on `/mcp`) mounted exclusively on the Loopback Admin Listener, requiring `X-Cyberdeck-Launch-Secret` as its sole credential (no scoped MCP policy tokens are implemented).
 
-Tools:
+Tools (13):
 - `cyberdeck_set_tile_status` — update `agent_status` tile (`tileId`, `state`, `progress`, `message`, `badge`, plus optional `agentName`, `model`, `repo`, `branch`, `currentTool`, `tokensUsed`, `tokenLimit`, `costUsd`)
 - `cyberdeck_report_step` — append a concise milestone step (`tileId`, `label`, optional `status`: `running | done | error | info`) into the tile's bounded 5-step ring and fire `on_mcp_event`
 - `cyberdeck_list_tiles` — list live agent tiles (`includeStale` optional boolean)
 - `cyberdeck_clear_tile` — clear a finished tile (`tileId`) and publish `agent.cleared`
 - `cyberdeck_send_notification` — push a bounded operator notification toast (`message`, optional `title`, `level`: `info | ok | warn | alert`) via `notify` envelope (`hud:view`)
-- `cyberdeck_request_approval` — push Approve/Deny prompt to paired decks with bounded timeout (`timeoutSec`, max 120s), returning `{ approved, deviceId, reason }`
+- `cyberdeck_request_approval` — push Approve/Deny prompt to paired decks with bounded timeout (`timeoutSec`, max 120s), returning `{ id, approved, status, deviceId, reason }`
 - `cyberdeck_get_telemetry` — return sanitized host telemetry snapshot (including `diskPercent` alongside legacy `diskPct`, plus `netRxBps`, `netTxBps`, `fanRpm`, `gpuName`, `containers`, `uptimeSec`, `load1`, `topProcs`)
 - `cyberdeck_list_pages` — list deck pages & widget summaries
 - `cyberdeck_trigger_action` — invoke strictly allowlisted macro/action IDs
+- `cyberdeck_set_glyph` — update a `16x16` dot-matrix glyph sprite tile using a built-in preset (`pulse | check | warn | rocket | heart`) or custom frames
+- `cyberdeck_set_beacon` — update a build/test traffic-light beacon tile (`idle | running | pass | fail`)
+- `cyberdeck_get_budget` — return UTC daily AI agent token and USD cost totals aggregated from SQLite WAL history
+- `cyberdeck_set_focus` — control Pomodoro focus timer and meeting/call mode status (`start | pause | reset | call_mode | end_meeting`)
 
 Stdio MCP clients (Claude Code, Codex, Gemini CLI) can attach via `scripts/cyberdeck-mcp-bridge.sh` (or generate a client snippet via `cyberdeck --emit-mcp-config`), which reads `launch.secret` from `$CYBERDECK_CONFIG_DIR/launch.secret` or `~/.config/cyberdeck/launch.secret` without printing secrets.
 

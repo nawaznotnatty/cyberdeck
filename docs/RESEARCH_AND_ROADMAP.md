@@ -70,7 +70,7 @@
 
 ## 2. Implemented Cyberdeck Improvements (Mapped to M2–M5)
 
-The following competitive improvements are mapped directly into Cyberdeck's implementation milestones (`M2`–`M5`) in `SPEC.md`:
+The following competitive improvements are mapped directly into Cyberdeck's implementation milestones (`M2`–`M5`) in [`PROTOCOL.md`](PROTOCOL.md):
 
 ### Milestone M2 — Domain, Store, Providers, App Engine & Loopback MCP (`internal/*`)
 - **Multi-Step Macro Sequences & Transitive `ARMED` Interlock (`internal/domain/models.go`, `internal/app/engine.go`)**: Added `MacroStep` (`macro | media | audio | note | delay`) with bounded step count (`<= 16`), per-step delay (`<= 5000 ms`), total macro delay budget (`<= 10000 ms`, safely below the `25s` WebSocket `IdleReadDeadline`), DFS cycle detection (`depth <= 4`), and transitive `HighRisk` checking so any nested high-risk step enforces `ARMED` interlock.

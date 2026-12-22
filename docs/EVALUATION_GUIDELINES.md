@@ -77,7 +77,7 @@ Target engines: Android 4.4.4 WebView (Chromium 30), iOS 9–12 Safari / `WKWebV
 ## 3. Security Boundaries & Privacy Checklist
 
 - [ ] **Dual-Listener Isolation:** Loopback Admin (`127.0.0.1:9444`) rejects requests missing `X-Cyberdeck-Launch-Secret` with `401` (`0600` file `launch.secret`); Public Listener (`0.0.0.0:9443`) returns `404` for `/admin/*` and `/mcp*`.
-- [ ] **Least-Privilege Pairing:** First/owner device scopes require explicit approval (QR auto-approve does not implicitly grant `ops:admin` or `terminal:pty`); non-owner devices default strictly to `["hud:view", "telemetry:read"]`.
+- [ ] **Least-Privilege Pairing:** First/owner elevated scopes require explicit Loopback Admin approval (QR `pairToken` auto-approve caps the first/owner device to `DefaultOwnerSafeScopes` and never auto-grants `input:pointer`, `input:keyboard`, `terminal:pty`, or `ops:admin`; PIN pairing requires explicit approval); non-owner devices default strictly to `["hud:view", "telemetry:read"]`.
 - [ ] **Scope Enforcement Across All New Endpoints:**
   - `hud:view`: `GET /api/v1/deck`, `GET /api/v1/approvals`
   - `telemetry:read`: `GET /api/v1/telemetry`, `feeds.fetch`
@@ -85,7 +85,8 @@ Target engines: Android 4.4.4 WebView (Chromium 30), iOS 9–12 Safari / `WKWebV
   - `mirror:view`: `GET /api/v1/mirror/displays`, `mirror.displays`, `frame.jpg`, `stream`
   - `input:pointer`: `input.pointer` (`move`, `click`, `scroll`)
   - `input:keyboard`: `input.keyboard`, `clipboard.read`, `clipboard.write`
-  - `ops:admin` + `ARMED`: `PUT /api/v1/deck`, `page.select`, and any `HighRisk` macro (including transitive nested `MacroStep` references)
+  - `ops:admin`: `page.select` (global `Deck.ActivePageID` mutation; server does **not** require/consume `ARMED` interlock — modern web client guards `SYNC HOST`/`params.syncHost` behind local `armToken` state, while normal page switches are local-only)
+  - `ops:admin` + `ARMED`: `PUT /api/v1/deck`, template apply, Stream Deck import, and any `HighRisk` macro (including transitive nested `MacroStep` references)
   - `terminal:pty` + `ARMED`: `GET /api/v1/pty/ws`
 - [ ] **Log Redaction & Clipboard Privacy:** `security.RedactingHandler` scrubs `token`, `secret`, `pin`, `recovery_key`, `Authorization`, and `Cookie`; `clipboard.read` and `clipboard.write` never log clipboard text.
 - [ ] **Atomic Persistence:** `Deck`, devices, recovery escrow, `display.hash`, and `launch.secret` persist via `validate -> temp file in same dir -> fsync -> atomic rename`.
