@@ -110,3 +110,26 @@ export function createEmptyState(message: string): HTMLElement {
   box.textContent = message;
   return box;
 }
+
+function fallbackCopyText(text: string): void {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch (_e) {}
+}
+
+export function copyTextToClipboard(text: string): void {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard.writeText(text).catch(() => {
+      fallbackCopyText(text);
+    });
+    return;
+  }
+  fallbackCopyText(text);
+}

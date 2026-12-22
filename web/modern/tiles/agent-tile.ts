@@ -1,12 +1,32 @@
 import { drawSegmentedBar } from "../../runtime/dotmatrix";
 import { AgentTileStatus, MultiSpanWidget } from "../../runtime/types";
 import { setBtnContent } from "../icons";
+import { copyTextToClipboard } from "../ui";
 import { TileContext, TileRenderer } from "./context";
 
 export function formatTokens(n: number): string {
   if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
   if (n >= 1000) return (n / 1000).toFixed(1) + "K";
   return String(n);
+}
+
+export function agentLaneCategory(st: string): "hot" | "running" | "idle" | "other" {
+  const low = String(st || "").toLowerCase();
+  if (low === "blocked" || low === "error") return "hot";
+  if (low === "running") return "running";
+  if (low === "idle") return "idle";
+  return "other";
+}
+
+export function sortAgentLanes(tiles: AgentTileStatus[]): AgentTileStatus[] {
+  const rank = (st: string): number => {
+    const cat = agentLaneCategory(st);
+    if (cat === "hot") return 0;
+    if (cat === "running") return 1;
+    if (cat === "idle") return 2;
+    return 3;
+  };
+  return tiles.slice().sort((a, b) => rank(a.state) - rank(b.state));
 }
 
 export function formatAgentResumeContext(a: AgentTileStatus): string {
@@ -18,31 +38,11 @@ export function formatAgentResumeContext(a: AgentTileStatus): string {
   return `[Agent] ${name} (${a.state}) | Repo: ${repo}@${branch} | Tool: ${tool} | Last: ${last}`;
 }
 
-function fallbackCopyText(text: string): void {
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand("copy");
-    document.body.removeChild(ta);
-  } catch (_e) {}
-}
-
 export function copyAgentResumeContext(
   a: AgentTileStatus,
   showToast: (msg: string, kind?: "info" | "error" | "ok") => void
 ): void {
-  const text = formatAgentResumeContext(a);
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    navigator.clipboard.writeText(text).catch(() => {
-      fallbackCopyText(text);
-    });
-  } else {
-    fallbackCopyText(text);
-  }
+  copyTextToClipboard(formatAgentResumeContext(a));
   showToast("Copied resume context", "ok");
 }
 

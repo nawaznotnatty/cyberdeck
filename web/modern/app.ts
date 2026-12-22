@@ -93,7 +93,8 @@ function bootstrap(): void {
   modals.setOnOpenThemeStudio(() => themeStudio.open());
   const notifications = createNotificationsController(store);
   const splitPane = createSplitPaneController(store, client, {
-    onResetArmUI: () => modals.resetArmUI(),
+    connectPty: (out, conn) => transport.connectPty(out, conn),
+    disconnectPty: () => transport.disconnectPty(),
   });
   const commandPalette = createCommandPaletteController(store, {
     switchPage: (pageId) => transport.switchPage(pageId, true),

@@ -4,7 +4,12 @@ import { setBtnContent } from "../icons";
 import { playSound } from "../soundpack";
 import { FLEET_DENSITY_KEY, saveFleetDensity } from "../store";
 import { createEmptyState } from "../ui";
-import { copyAgentResumeContext, formatTokens } from "./agent-tile";
+import {
+  agentLaneCategory as laneCategory,
+  copyAgentResumeContext,
+  formatTokens,
+  sortAgentLanes as sortLanes,
+} from "./agent-tile";
 import { TileContext, TileRenderer } from "./context";
 
 type FleetFilterKey = "all" | "hot" | "running" | "idle";
@@ -18,25 +23,6 @@ function loadInitialDensity(): FleetDensity {
     if (v === "compact" || v === "detailed") return v;
   } catch (_e) {}
   return "detailed";
-}
-
-function laneCategory(st: string): "hot" | "running" | "idle" | "other" {
-  const low = String(st || "").toLowerCase();
-  if (low === "blocked" || low === "error") return "hot";
-  if (low === "running") return "running";
-  if (low === "idle") return "idle";
-  return "other";
-}
-
-function sortLanes(tiles: AgentTileStatus[]): AgentTileStatus[] {
-  const rank = (st: string): number => {
-    const cat = laneCategory(st);
-    if (cat === "hot") return 0;
-    if (cat === "running") return 1;
-    if (cat === "idle") return 2;
-    return 3;
-  };
-  return tiles.slice().sort((a, b) => rank(a.state) - rank(b.state));
 }
 
 export function paintFleetHudCanvas(node: HTMLElement, ctx: TileContext): void {

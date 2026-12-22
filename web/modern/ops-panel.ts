@@ -30,6 +30,12 @@ interface AuditLogEntry {
   attrs?: Record<string, unknown>;
 }
 
+interface IndexedAuditLogEntry {
+  entry: AuditLogEntry;
+  attrsText: string;
+  searchHay: string;
+}
+
 interface DisplayMeta {
   filename?: string;
   image_url?: string;
@@ -55,7 +61,7 @@ export function initOpsPanel(): void {
   let logsAutoRefresh = false;
   let logLevel: LogLevelFilter = "ALL";
   let logSearch = "";
-  let cachedLogEntries: AuditLogEntry[] = [];
+  let cachedLogEntries: IndexedAuditLogEntry[] = [];
 
   let simSize = "800x480";
   let simLayout = "quad";
@@ -83,6 +89,48 @@ export function initOpsPanel(): void {
       window.clearInterval(logsTimer);
       logsTimer = null;
     }
+  };
+
+  const startLogsAutoRefresh = (loadLogs: () => void): void => {
+    stopLogsAutoRefresh();
+    logsTimer = window.setInterval(() => {
+      if (isOpen() && activeTab === "logs") {
+        loadLogs();
+      } else {
+        stopLogsAutoRefresh();
+      }
+    }, 3000);
+  };
+
+  const renderOpsTable = (headers: string[], rows: Array<Array<string | Node>>): HTMLTableElement => {
+    const table = document.createElement("table");
+    table.className = "ops-log-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const h of headers) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    for (const cells of rows) {
+      const tr = document.createElement("tr");
+      for (const cell of cells) {
+        const td = document.createElement("td");
+        if (typeof cell === "string") {
+          td.textContent = cell;
+        } else {
+          td.appendChild(cell);
+        }
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    return table;
   };
 
   const revokeSimUrl = (): void => {
@@ -279,40 +327,18 @@ export function initOpsPanel(): void {
           return;
         }
 
-        const table = document.createElement("table");
-        table.className = "ops-log-table";
-        const thead = document.createElement("thead");
-        const hr = document.createElement("tr");
-        for (const h of ["PROVIDER", "STATUS", "BACKEND", "DETAIL"]) {
-          const th = document.createElement("th");
-          th.textContent = h;
-          hr.appendChild(th);
-        }
-        thead.appendChild(hr);
-        table.appendChild(thead);
-
-        const tbody = document.createElement("tbody");
-        for (const cap of caps) {
-          const tr = document.createElement("tr");
-          const tdName = document.createElement("td");
-          tdName.textContent = String(cap.name || "");
-          const tdAvail = document.createElement("td");
+        const tableRows = caps.map((cap): Array<string | Node> => {
           const badge = document.createElement("span");
           badge.className = "tag mono" + (cap.available ? "" : " tag-accent");
           badge.textContent = cap.available ? "AVAILABLE" : "UNAVAILABLE";
-          tdAvail.appendChild(badge);
-          const tdBack = document.createElement("td");
-          tdBack.textContent = String(cap.backend || "--");
-          const tdDet = document.createElement("td");
-          tdDet.textContent = String(cap.detail || "");
-          tr.appendChild(tdName);
-          tr.appendChild(tdAvail);
-          tr.appendChild(tdBack);
-          tr.appendChild(tdDet);
-          tbody.appendChild(tr);
-        }
-        table.appendChild(tbody);
-        content.appendChild(table);
+          return [
+            String(cap.name || ""),
+            badge,
+            String(cap.backend || "--"),
+            String(cap.detail || ""),
+          ];
+        });
+        content.appendChild(renderOpsTable(["PROVIDER", "STATUS", "BACKEND", "DETAIL"], tableRows));
       });
     };
 
@@ -383,10 +409,7 @@ export function initOpsPanel(): void {
       tableHost.innerHTML = "";
       const q = logSearch.trim().toLowerCase();
       const filtered = q
-        ? cachedLogEntries.filter((e) => {
-            const hay = `${e.time} ${e.level} ${e.msg} ${e.attrs ? JSON.stringify(e.attrs) : ""}`.toLowerCase();
-            return hay.includes(q);
-          })
+        ? cachedLogEntries.filter((row) => row.searchHay.includes(q))
         : cachedLogEntries;
 
       if (!filtered.length) {
@@ -394,41 +417,19 @@ export function initOpsPanel(): void {
         return;
       }
 
-      const table = document.createElement("table");
-      table.className = "ops-log-table";
-      const thead = document.createElement("thead");
-      const hr = document.createElement("tr");
-      for (const h of ["TIME", "LEVEL", "MESSAGE", "ATTRS"]) {
-        const th = document.createElement("th");
-        th.textContent = h;
-        hr.appendChild(th);
-      }
-      thead.appendChild(hr);
-      table.appendChild(thead);
-
-      const tbody = document.createElement("tbody");
-      for (const ent of filtered) {
-        const tr = document.createElement("tr");
-        const tdTime = document.createElement("td");
-        tdTime.textContent = String(ent.time || "");
-        const tdLvl = document.createElement("td");
+      const tableRows = filtered.map(({ entry: ent, attrsText }): Array<string | Node> => {
         const lvlBadge = document.createElement("span");
         const lvUp = String(ent.level || "INFO").toUpperCase();
         lvlBadge.className = "tag mono" + (lvUp === "ERROR" || lvUp === "WARN" ? " tag-accent" : "");
         lvlBadge.textContent = lvUp;
-        tdLvl.appendChild(lvlBadge);
-        const tdMsg = document.createElement("td");
-        tdMsg.textContent = String(ent.msg || "");
-        const tdAttrs = document.createElement("td");
-        tdAttrs.textContent = ent.attrs ? JSON.stringify(ent.attrs) : "";
-        tr.appendChild(tdTime);
-        tr.appendChild(tdLvl);
-        tr.appendChild(tdMsg);
-        tr.appendChild(tdAttrs);
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      tableHost.appendChild(table);
+        return [
+          String(ent.time || ""),
+          lvlBadge,
+          String(ent.msg || ""),
+          attrsText,
+        ];
+      });
+      tableHost.appendChild(renderOpsTable(["TIME", "LEVEL", "MESSAGE", "ATTRS"], tableRows));
     };
 
     const loadLogs = () => {
@@ -454,7 +455,15 @@ export function initOpsPanel(): void {
             tableHost.appendChild(createEmptyState("Failed to load logs: " + (err ? err.message : "unknown error")));
             return;
           }
-          cachedLogEntries = Array.isArray(data.entries) ? data.entries : [];
+          const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+          cachedLogEntries = rawEntries.map((entry) => {
+            const attrsText = entry.attrs ? JSON.stringify(entry.attrs) : "";
+            return {
+              entry,
+              attrsText,
+              searchHay: `${entry.time} ${entry.level} ${entry.msg} ${attrsText}`.toLowerCase(),
+            };
+          });
           statusLine.textContent = `SHOWING ${cachedLogEntries.length} REDACTED ENTRIES (NEWEST FIRST)`;
           renderEntriesTable();
         }
@@ -477,28 +486,14 @@ export function initOpsPanel(): void {
     autoBtn.onclick = () => {
       logsAutoRefresh = !logsAutoRefresh;
       syncControls();
-      stopLogsAutoRefresh();
-      if (logsAutoRefresh) {
-        logsTimer = window.setInterval(() => {
-          if (isOpen() && activeTab === "logs") {
-            loadLogs();
-          } else {
-            stopLogsAutoRefresh();
-          }
-        }, 3000);
-      }
+      if (logsAutoRefresh) startLogsAutoRefresh(loadLogs);
+      else stopLogsAutoRefresh();
     };
 
     refreshBtn.onclick = loadLogs;
 
     syncControls();
-    if (logsAutoRefresh) {
-      stopLogsAutoRefresh();
-      logsTimer = window.setInterval(() => {
-        if (isOpen() && activeTab === "logs") loadLogs();
-        else stopLogsAutoRefresh();
-      }, 3000);
-    }
+    if (logsAutoRefresh) startLogsAutoRefresh(loadLogs);
     loadLogs();
   };
 

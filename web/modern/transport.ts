@@ -64,6 +64,8 @@ export interface TransportController {
   syncRenderedDeckFromCanonical(): void;
   patchTileById(widgetId: string): void;
   patchTilesByType(tileType: string): void;
+  connectPty(out: HTMLElement, conn: HTMLButtonElement): void;
+  disconnectPty(): void;
   cleanupMirror(): void;
   flushOnVisible(): void;
   initListeners(): void;
@@ -154,9 +156,23 @@ export function createTransportController(
     if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
   };
 
+  const appendPtyText = (chunk: string): void => {
+    store.state.ptyBuffer = (store.state.ptyBuffer + chunk).slice(-8000);
+    const splitOut = document.getElementById("split-pty-out");
+    if (splitOut) {
+      splitOut.textContent = store.state.ptyBuffer;
+      splitOut.scrollTop = splitOut.scrollHeight;
+    }
+    const tileOuts = document.querySelectorAll<HTMLElement>("pre.pty-out:not(#split-pty-out)");
+    for (let i = 0; i < tileOuts.length; i++) {
+      tileOuts[i].textContent = store.state.ptyBuffer;
+      tileOuts[i].scrollTop = tileOuts[i].scrollHeight;
+    }
+  };
+
   const connectPty = (out: HTMLElement, conn: HTMLButtonElement): void => {
     if (!store.state.armToken) {
-      out.textContent += "[ERROR] Switch LOCKED -> ARMED first.\n";
+      appendPtyText("[ERROR] Switch LOCKED -> ARMED first.\n");
       return;
     }
     conn.disabled = true;
@@ -165,8 +181,7 @@ export function createTransportController(
       deps.modals.resetArmUI();
       if (err || !data || !data.armToken) {
         const msg = err ? err.message : "terminal:pty arm denied";
-        out.textContent += "[ERROR] " + msg + "\n";
-        out.scrollTop = out.scrollHeight;
+        appendPtyText("[ERROR] " + msg + "\n");
         showToast("PTY connect failed: " + msg, "error");
         return;
       }
@@ -184,26 +199,22 @@ export function createTransportController(
         try {
           const msg = JSON.parse(String(ev.data));
           if (msg.type === "pty.data") {
-            store.state.ptyBuffer = (store.state.ptyBuffer + String(msg.payload)).slice(-8000);
-            out.textContent = store.state.ptyBuffer;
-            out.scrollTop = out.scrollHeight;
-            const splitOut = document.getElementById("split-pty-out");
-            if (splitOut) {
-              splitOut.textContent = store.state.ptyBuffer;
-              splitOut.scrollTop = splitOut.scrollHeight;
-            }
+            appendPtyText(String(msg.payload));
           }
         } catch (_e) {}
       };
       ws.onerror = () => {
-        out.textContent += "[ERROR] PTY WebSocket connection failed.\n";
-        out.scrollTop = out.scrollHeight;
+        appendPtyText("[ERROR] PTY WebSocket connection failed.\n");
       };
       ws.onclose = () => {
         if (store.state.ptyWS === ws) store.state.ptyWS = null;
         patchTilesByType("terminal");
         if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
       };
+      if (out.isConnected) {
+        out.textContent = store.state.ptyBuffer;
+        out.scrollTop = out.scrollHeight;
+      }
       conn.textContent = "DISCONNECT";
       patchTilesByType("terminal");
       if (splitPaneCtrl) splitPaneCtrl.refreshIfOpen();
@@ -1127,6 +1138,8 @@ export function createTransportController(
     syncRenderedDeckFromCanonical,
     patchTileById,
     patchTilesByType,
+    connectPty,
+    disconnectPty,
     cleanupMirror,
     flushOnVisible,
     initListeners,
