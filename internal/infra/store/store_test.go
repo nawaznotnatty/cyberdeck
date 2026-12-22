@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -474,5 +475,342 @@ func TestUpdateDeckSerializationAndValidation(t *testing.T) {
 	}
 	if len(reopened.GetDeck().AudioProfiles) != 3+workers {
 		t.Fatalf("reopened store has %d audio profiles, expected %d", len(reopened.GetDeck().AudioProfiles), 3+workers)
+	}
+}
+
+func TestRecordAgentUsageAndDailyBudget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	ms, err := OpenMetricStore(dir, 16)
+	if err != nil {
+		t.Fatalf("OpenMetricStore: %v", err)
+	}
+
+	day := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	prevDay := day.Add(-24 * time.Hour)
+	staleDay := day.Add(-31 * 24 * time.Hour)
+
+	// Stale row (>30 days old) will be pruned when a current row is inserted.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-old",
+		AgentName:  "Legacy",
+		Model:      "old-model",
+		TokensUsed: 500,
+		CostUSD:    0.50,
+		State:      "done",
+		UpdatedAt:  staleDay,
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage stale: %v", err)
+	}
+
+	// Previous UTC day row should not appear in day's budget.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-claude",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 1000,
+		CostUSD:    1.00,
+		State:      "done",
+		UpdatedAt:  prevDay,
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage prevDay: %v", err)
+	}
+
+	// Reset on new day (tokens drop from 1000 -> 100; cost drops 1.00 -> 0.10): full 100 / 0.10 delta recorded.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-claude",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 100,
+		CostUSD:    0.10,
+		State:      "running",
+		UpdatedAt:  day,
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage reset: %v", err)
+	}
+
+	// Monotonic increment on same run: 100 -> 250 (+150 tokens, +0.15 cost).
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-claude",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 250,
+		CostUSD:    0.25,
+		State:      "running",
+		UpdatedAt:  day.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage increment: %v", err)
+	}
+
+	// Duplicate snapshot (no change) must not double-count.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-claude",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 250,
+		CostUSD:    0.25,
+		State:      "running",
+		UpdatedAt:  day.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage duplicate: %v", err)
+	}
+
+	// Reset to 0 then jump to 80 on a second tile.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-codex",
+		AgentName:  "Codex",
+		Model:      "gpt-5",
+		TokensUsed: 400,
+		CostUSD:    0.40,
+		State:      "done",
+		UpdatedAt:  day.Add(3 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage codex 1: %v", err)
+	}
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-codex",
+		AgentName:  "Codex",
+		Model:      "gpt-5",
+		TokensUsed: 0,
+		CostUSD:    0,
+		State:      "running",
+		UpdatedAt:  day.Add(4 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage codex reset zero: %v", err)
+	}
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-codex",
+		AgentName:  "Codex",
+		Model:      "gpt-5",
+		TokensUsed: 80,
+		CostUSD:    0.08,
+		State:      "done",
+		UpdatedAt:  day.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage codex 2: %v", err)
+	}
+
+	if err := ms.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Reopen MetricStore to verify lastTileTokens/lastTileCost seeding across restarts.
+	ms2, err := OpenMetricStore(dir, 16)
+	if err != nil {
+		t.Fatalf("reopen OpenMetricStore: %v", err)
+	}
+	defer ms2.Close()
+
+	// tile-claude ended at 250 / 0.25; reporting 350 / 0.35 after restart must add +100 / +0.10.
+	if err := ms2.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-claude",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 350,
+		CostUSD:    0.35,
+		State:      "done",
+		UpdatedAt:  day.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatalf("RecordAgentUsage after reopen: %v", err)
+	}
+
+	budget, err := ms2.QueryDailyAgentBudget(ctx, day)
+	if err != nil {
+		t.Fatalf("QueryDailyAgentBudget: %v", err)
+	}
+	if budget.Day != "2026-06-15" {
+		t.Fatalf("budget.Day = %q, want 2026-06-15", budget.Day)
+	}
+	// Claude: 100 + 150 + 100 = 350; Codex: 400 + 80 = 480; Total = 830.
+	if budget.TotalTokens != 830 {
+		t.Fatalf("budget.TotalTokens = %d, want 830", budget.TotalTokens)
+	}
+	// Claude: 0.35 + Codex: 0.48 = 0.83.
+	if math.Abs(budget.TotalCostUSD-0.83) > 1e-6 {
+		t.Fatalf("budget.TotalCostUSD = %v, want 0.83", budget.TotalCostUSD)
+	}
+	if budget.ByModel["claude-sonnet"].Tokens != 350 || budget.ByModel["gpt-5"].Tokens != 480 {
+		t.Fatalf("unexpected ByModel breakdown: %+v", budget.ByModel)
+	}
+	if budget.ByAgent["Claude"].Tokens != 350 || budget.ByAgent["Codex"].Tokens != 480 {
+		t.Fatalf("unexpected ByAgent breakdown: %+v", budget.ByAgent)
+	}
+
+	// Verify 30-day retention pruned the stale row from staleDay.
+	staleBudget, err := ms2.QueryDailyAgentBudget(ctx, staleDay)
+	if err != nil {
+		t.Fatalf("QueryDailyAgentBudget staleDay: %v", err)
+	}
+	if staleBudget.TotalTokens != 0 {
+		t.Fatalf("expected >30d stale agent_usage row pruned, got %d tokens", staleBudget.TotalTokens)
+	}
+}
+
+func TestRecordAgentUsageFailedInsertPreservesBaseline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	ms, err := OpenMetricStore(dir, 16)
+	if err != nil {
+		t.Fatalf("OpenMetricStore: %v", err)
+	}
+	defer ms.Close()
+
+	day := time.Date(2026, 6, 16, 12, 0, 0, 0, time.UTC)
+
+	// 1. Seed initial baseline: 400 tokens, $0.40.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-retry",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 400,
+		CostUSD:    0.40,
+		State:      "done",
+		UpdatedAt:  day,
+	}); err != nil {
+		t.Fatalf("initial RecordAgentUsage: %v", err)
+	}
+
+	// 2. Simulate a reset (100 < 400) with a canceled context so INSERT fails.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := ms.RecordAgentUsage(canceledCtx, domain.AgentTileStatus{
+		TileID:     "tile-retry",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 100,
+		CostUSD:    0.10,
+		State:      "running",
+		UpdatedAt:  day.Add(time.Minute),
+	}); err == nil {
+		t.Fatal("expected canceled RecordAgentUsage to fail")
+	}
+
+	// 3. Retry with valid context and exact same reset snapshot: must record +100 / +0.10.
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-retry",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 100,
+		CostUSD:    0.10,
+		State:      "running",
+		UpdatedAt:  day.Add(2 * time.Minute),
+	}); err != nil {
+		t.Fatalf("retry RecordAgentUsage after reset failure: %v", err)
+	}
+
+	// 4. Simulate failed incremental update (100 -> 250) then retry.
+	if err := ms.RecordAgentUsage(canceledCtx, domain.AgentTileStatus{
+		TileID:     "tile-retry",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 250,
+		CostUSD:    0.25,
+		State:      "running",
+		UpdatedAt:  day.Add(3 * time.Minute),
+	}); err == nil {
+		t.Fatal("expected canceled incremental RecordAgentUsage to fail")
+	}
+	if err := ms.RecordAgentUsage(ctx, domain.AgentTileStatus{
+		TileID:     "tile-retry",
+		AgentName:  "Claude",
+		Model:      "claude-sonnet",
+		TokensUsed: 250,
+		CostUSD:    0.25,
+		State:      "done",
+		UpdatedAt:  day.Add(4 * time.Minute),
+	}); err != nil {
+		t.Fatalf("retry incremental RecordAgentUsage: %v", err)
+	}
+
+	budget, err := ms.QueryDailyAgentBudget(ctx, day)
+	if err != nil {
+		t.Fatalf("QueryDailyAgentBudget: %v", err)
+	}
+	// Expected: 400 + 100 + 150 = 650 tokens; 0.40 + 0.10 + 0.15 = 0.65 USD.
+	if budget.TotalTokens != 650 {
+		t.Fatalf("budget.TotalTokens = %d, want 650", budget.TotalTokens)
+	}
+	if math.Abs(budget.TotalCostUSD-0.65) > 1e-6 {
+		t.Fatalf("budget.TotalCostUSD = %v, want 0.65", budget.TotalCostUSD)
+	}
+}
+
+func TestSecretEscrowCRUDAndConcurrency(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	esc, _, _, err := OpenSecretEscrow(dir)
+	if err != nil {
+		t.Fatalf("OpenSecretEscrow: %v", err)
+	}
+
+	if err := esc.SetSecret("", "nope"); err == nil {
+		t.Fatal("expected empty key SetSecret to fail")
+	}
+	if err := esc.SetSecret("obs_password", "obs-pass-1"); err != nil {
+		t.Fatalf("SetSecret obs_password: %v", err)
+	}
+	if err := esc.SetSecret("mqtt_password", "mqtt-pass-2"); err != nil {
+		t.Fatalf("SetSecret mqtt_password: %v", err)
+	}
+	if err := esc.SetSecret("caldav_password", "caldav-pass-3"); err != nil {
+		t.Fatalf("SetSecret caldav_password: %v", err)
+	}
+	if err := esc.SetSecret("fleet_cred_node1", "fleet-tok-4"); err != nil {
+		t.Fatalf("SetSecret fleet_cred_node1: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "secrets.enc.json"))
+	if err != nil {
+		t.Fatalf("read secrets.enc.json: %v", err)
+	}
+	for _, plain := range []string{"obs-pass-1", "mqtt-pass-2", "caldav-pass-3", "fleet-tok-4"} {
+		if strings.Contains(string(raw), plain) {
+			t.Fatalf("plaintext secret %q leaked on disk", plain)
+		}
+	}
+
+	if v, ok := esc.GetSecret("mqtt_password"); !ok || v != "mqtt-pass-2" {
+		t.Fatalf("GetSecret(mqtt_password) = (%q, %v)", v, ok)
+	}
+	if err := esc.DeleteSecret("mqtt_password"); err != nil {
+		t.Fatalf("DeleteSecret: %v", err)
+	}
+	if _, ok := esc.GetSecret("mqtt_password"); ok {
+		t.Fatal("expected deleted secret to be absent")
+	}
+	// Idempotent delete for missing key.
+	if err := esc.DeleteSecret("missing_key"); err != nil {
+		t.Fatalf("DeleteSecret missing_key: %v", err)
+	}
+
+	// Concurrent SetSecret / GetSecret / HMACKey access under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			k := fmt.Sprintf("worker_%d", i)
+			if err := esc.SetSecret(k, "val-"+k); err != nil {
+				t.Errorf("concurrent SetSecret: %v", err)
+				return
+			}
+			if got, ok := esc.GetSecret(k); !ok || got != "val-"+k {
+				t.Errorf("concurrent GetSecret(%q) = (%q, %v)", k, got, ok)
+			}
+			if len(esc.HMACKey()) != 32 {
+				t.Errorf("unexpected HMACKey length")
+			}
+		}()
+	}
+	wg.Wait()
+
+	if _, err := esc.Rotate(); err != nil {
+		t.Fatalf("Rotate: %v", err)
+	}
+	if v, ok := esc.GetSecret("obs_password"); !ok || v != "obs-pass-1" {
+		t.Fatalf("GetSecret(obs_password) after Rotate = (%q, %v)", v, ok)
 	}
 }

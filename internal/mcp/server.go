@@ -237,7 +237,7 @@ func (s *Server) buildTools() []toolSpec {
 				if a.CostUSD >= 0 {
 					costUSD = a.CostUSD
 				}
-				out := s.engine.SetTileStatus(domain.AgentTileStatus{
+				out := s.engine.SetTileStatusContext(ctx, domain.AgentTileStatus{
 					TileID:      a.TileID,
 					State:       a.State,
 					Progress:    int(a.Progress),
@@ -487,6 +487,147 @@ func (s *Server) buildTools() []toolSpec {
 					return nil, err
 				}
 				return map[string]any{"actionId": a.ActionID, "result": out}, nil
+			},
+		},
+		{
+			name:        "cyberdeck_set_glyph",
+			description: "Update a 16x16 dot-matrix glyph sprite tile using a built-in preset or custom frames.",
+			inputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tileId": map[string]any{"type": "string"},
+					"name":   map[string]any{"type": "string"},
+					"loop":   map[string]any{"type": "boolean"},
+					"preset": map[string]any{"type": "string", "enum": []string{"pulse", "check", "warn", "rocket", "heart"}},
+					"frames": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"pixels":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+								"palette":    map[string]any{"type": "object"},
+								"durationMs": map[string]any{"type": "integer", "minimum": 50, "maximum": 5000},
+							},
+						},
+					},
+				},
+				"required": []string{"tileId"},
+			},
+			call: func(_ context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					TileID string              `json:"tileId"`
+					Name   string              `json:"name"`
+					Loop   *bool               `json:"loop"`
+					Preset string              `json:"preset"`
+					Frames []domain.GlyphFrame `json:"frames"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				if a.TileID == "" {
+					a.TileID = "default"
+				}
+				frames := a.Frames
+				name := a.Name
+				if len(frames) == 0 && a.Preset != "" {
+					presetFrames, ok := app.GlyphPreset(a.Preset)
+					if !ok {
+						return nil, fmt.Errorf("unknown glyph preset %q", a.Preset)
+					}
+					frames = presetFrames
+					if name == "" {
+						name = a.Preset
+					}
+				}
+				loop := len(frames) > 1
+				if a.Loop != nil {
+					loop = *a.Loop
+				}
+				return s.engine.SetGlyph(domain.GlyphAnimation{
+					TileID: a.TileID,
+					Name:   name,
+					Loop:   loop,
+					Frames: frames,
+				})
+			},
+		},
+		{
+			name:        "cyberdeck_set_beacon",
+			description: "Update a build/test traffic-light beacon tile (idle|running|pass|fail).",
+			inputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tileId":     map[string]any{"type": "string"},
+					"state":      map[string]any{"type": "string", "enum": []string{"idle", "running", "pass", "fail"}},
+					"command":    map[string]any{"type": "string"},
+					"exitCode":   map[string]any{"type": "integer"},
+					"durationMs": map[string]any{"type": "integer", "minimum": 0},
+					"lastLine":   map[string]any{"type": "string"},
+				},
+				"required": []string{"state", "command"},
+			},
+			call: func(_ context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					TileID     string `json:"tileId"`
+					State      string `json:"state"`
+					Command    string `json:"command"`
+					ExitCode   int    `json:"exitCode"`
+					DurationMs int64  `json:"durationMs"`
+					LastLine   string `json:"lastLine"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				return s.engine.SetBeacon(domain.BeaconStatus{
+					TileID:     a.TileID,
+					State:      a.State,
+					Command:    a.Command,
+					ExitCode:   a.ExitCode,
+					DurationMs: a.DurationMs,
+					LastLine:   a.LastLine,
+				})
+			},
+		},
+		{
+			name:        "cyberdeck_get_budget",
+			description: "Return UTC daily AI agent token and USD cost totals aggregated from SQLite WAL history.",
+			inputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+			call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return s.engine.DailyAgentBudget(ctx)
+			},
+		},
+		{
+			name:        "cyberdeck_set_focus",
+			description: "Control Pomodoro focus timer and meeting/call mode status.",
+			inputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action":   map[string]any{"type": "string", "enum": []string{"start", "pause", "reset", "call_mode", "end_meeting"}},
+					"workMin":  map[string]any{"type": "integer", "minimum": 1, "maximum": 120},
+					"breakMin": map[string]any{"type": "integer", "minimum": 1, "maximum": 60},
+				},
+				"required": []string{"action"},
+			},
+			call: func(ctx context.Context, raw json.RawMessage) (any, error) {
+				type args struct {
+					Action   string  `json:"action"`
+					WorkMin  float64 `json:"workMin"`
+					BreakMin float64 `json:"breakMin"`
+				}
+				a, err := decodeArgs[args](raw)
+				if err != nil {
+					return nil, err
+				}
+				params := map[string]any{}
+				if a.WorkMin > 0 {
+					params["workMin"] = int(a.WorkMin)
+				}
+				if a.BreakMin > 0 {
+					params["breakMin"] = int(a.BreakMin)
+				}
+				return s.engine.SetFocusAction(ctx, a.Action, params)
 			},
 		},
 	}

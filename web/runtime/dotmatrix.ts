@@ -1,3 +1,5 @@
+import type { GlyphFrame } from "./types";
+
 /**
  * Nothing OS dot-matrix typography, radial ring gauges, segmented dot bars,
  * dotted telemetry sparklines, Glyph dial AOD clock, and spinning dot-vinyl disc.
@@ -438,4 +440,220 @@ export function formatTime(d: Date, showSec: boolean): string {
 
 export function formatShortDate(d: Date): string {
   return DAYS[d.getDay()] + " " + pad2(d.getDate()) + " " + MONTHS[d.getMonth()];
+}
+
+/**
+ * Renders 5x7 dot-matrix text (e.g. "NEXT: 08:14" or "IN MEETING") onto a canvas.
+ */
+export function drawDotText5x7(
+  canvas: HTMLCanvasElement,
+  text: string,
+  fg: string,
+  dim: string,
+  opts?: DotClockOptions
+): void {
+  drawDotClock(canvas, text, fg, dim, opts);
+}
+
+/**
+ * Knurled Braun / Teenage Engineering-style rotary dial with 24 radial LED ticks,
+ * tactile knurl notches, pointer pip, and centered numeric readout.
+ */
+export function drawRotaryDial(
+  canvas: HTMLCanvasElement,
+  value01: number,
+  label: string,
+  fg: string,
+  dim: string,
+  accent: string,
+  shape?: DotShape,
+  active?: boolean
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  var v = Math.max(0, Math.min(1, Number(value01) || 0));
+  var cx = w / 2;
+  var cy = h / 2;
+  var outerR = Math.min(w, h) * 0.43;
+  var knobR = outerR * 0.68;
+  var startA = Math.PI * 0.75;
+  var sweep = Math.PI * 1.5;
+  var ticks = 24;
+  var lit = Math.round(v * ticks);
+  var tickSz = Math.max(3, Math.min(w, h) * 0.046);
+
+  for (var i = 0; i < ticks; i++) {
+    var a = startA + (i / (ticks - 1)) * sweep;
+    var tx = cx + Math.cos(a) * outerR;
+    var ty = cy + Math.sin(a) * outerR;
+    ctx.fillStyle = i < lit ? (active ? accent : fg) : dim;
+    drawDot(ctx, tx, ty, tickSz, dotShape);
+  }
+
+  // Outer knob bezel ring.
+  ctx.strokeStyle = active ? accent : fg;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(cx, cy, knobR, 0, Math.PI * 2, false);
+  ctx.stroke();
+
+  // Knurled rim notches (16 radial ticks inside bezel).
+  var knurls = 16;
+  var angle = startA + v * sweep;
+  ctx.strokeStyle = dim;
+  ctx.lineWidth = 1.25;
+  for (var k = 0; k < knurls; k++) {
+    var ka = angle + (k / knurls) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(ka) * (knobR - 5), cy + Math.sin(ka) * (knobR - 5));
+    ctx.lineTo(cx + Math.cos(ka) * (knobR - 1.5), cy + Math.sin(ka) * (knobR - 1.5));
+    ctx.stroke();
+  }
+
+  // Pointer pip on knob edge.
+  var px = cx + Math.cos(angle) * (knobR - 10);
+  var py = cy + Math.sin(angle) * (knobR - 10);
+  ctx.fillStyle = accent;
+  drawDot(ctx, px, py, Math.max(4.5, tickSz * 1.15), dotShape);
+
+  // Center readout.
+  ctx.fillStyle = active ? accent : fg;
+  ctx.font = "700 " + String(Math.max(12, Math.round(Math.min(w, h) * 0.14))) + "px ui-monospace, Menlo, Consolas, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label || String(Math.round(v * 100)) + "%", cx, cy);
+}
+
+/**
+ * Tidbyt-style 16x16 circular/square LED sprite matrix renderer.
+ */
+export function drawGlyphMatrix(
+  canvas: HTMLCanvasElement,
+  frame: GlyphFrame | null,
+  fg: string,
+  dim: string,
+  accent: string,
+  shape?: DotShape
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  var size = 16;
+  var cell = Math.min(w, h) / size;
+  var dotSz = Math.max(2, cell * 0.72);
+  var ox = (w - cell * size) / 2 + cell / 2;
+  var oy = (h - cell * size) / 2 + cell / 2;
+  var rows = frame && frame.pixels ? frame.pixels : [];
+  var pal = frame && frame.palette ? frame.palette : null;
+
+  for (var r = 0; r < size; r++) {
+    var rowStr = r < rows.length && typeof rows[r] === "string" ? rows[r] : "";
+    for (var c = 0; c < size; c++) {
+      var ch = c < rowStr.length ? rowStr.charAt(c) : ".";
+      var color = dim;
+      if (pal && Object.prototype.hasOwnProperty.call(pal, ch)) {
+        color = pal[ch];
+      } else if (ch === "R" || ch === "!" || ch === "A" || ch === "2") {
+        color = accent;
+      } else if (ch === "#" || ch === "1" || ch === "*" || ch === "X" || ch === "W") {
+        color = fg;
+      } else if (ch === "." || ch === "0" || ch === " ") {
+        color = dim;
+      } else {
+        color = fg;
+      }
+      ctx.fillStyle = color;
+      drawDot(ctx, ox + c * cell, oy + r * cell, dotSz, dotShape);
+    }
+  }
+}
+
+/**
+ * Per-core CPU LED Matrix Wall: calibrated monochrome dot-matrix grid rippling
+ * in fg and snapping accent (#D71921) at >= 90%.
+ */
+export function drawCoreMatrix(
+  canvas: HTMLCanvasElement,
+  cores: number[],
+  fg: string,
+  dim: string,
+  accent: string,
+  shape?: DotShape
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  var count = cores && cores.length ? Math.min(cores.length, 32) : 8;
+  var rows = 6;
+  var stepX = w / count;
+  var stepY = h / rows;
+  var dotSz = Math.max(2.5, Math.min(stepX, stepY) * 0.68);
+
+  for (var c = 0; c < count; c++) {
+    var pct = cores && c < cores.length ? Math.max(0, Math.min(100, Number(cores[c]) || 0)) : 0;
+    var litRows = Math.round((pct / 100) * rows);
+    if (pct > 0 && litRows === 0) litRows = 1;
+    var isHot = pct >= 90;
+    for (var r = 0; r < rows; r++) {
+      var fromBottom = rows - 1 - r;
+      var isLit = fromBottom < litRows;
+      ctx.fillStyle = isLit ? (isHot ? accent : fg) : dim;
+      drawDot(ctx, c * stepX + stepX / 2, r * stepY + stepY / 2, dotSz, dotShape);
+    }
+  }
+}
+
+/**
+ * 20-dot real-time audio output VU / peak meter bar.
+ */
+export function drawVUMeter(
+  canvas: HTMLCanvasElement,
+  peak01: number,
+  rms01: number,
+  muted: boolean,
+  fg: string,
+  dim: string,
+  accent: string,
+  shape?: DotShape,
+  dots?: number
+): void {
+  var ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  var w = canvas.width;
+  var h = canvas.height;
+  var count = dots || 20;
+  var dotShape: DotShape = shape || "circle";
+  ctx.clearRect(0, 0, w, h);
+
+  var peak = muted ? 0 : Math.max(0, Math.min(1, Number(peak01) || 0));
+  var rms = muted ? 0 : Math.max(0, Math.min(1, Number(rms01) || 0));
+  var peakIdx = Math.round(peak * count) - 1;
+  var rmsLit = Math.round(rms * count);
+  if (peak > 0.01 && rmsLit === 0) rmsLit = Math.max(1, Math.round(peak * count));
+  var step = w / count;
+  var sz = Math.min(h * 0.78, step * 0.68);
+  var cy = h / 2;
+
+  for (var i = 0; i < count; i++) {
+    var hotZone = i >= Math.floor(count * 0.8);
+    if (i < rmsLit || i === peakIdx) {
+      ctx.fillStyle = hotZone || i === peakIdx && peak >= 0.8 ? accent : fg;
+    } else {
+      ctx.fillStyle = dim;
+    }
+    drawDot(ctx, i * step + step / 2, cy, sz, dotShape);
+  }
 }

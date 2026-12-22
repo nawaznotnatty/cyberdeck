@@ -23,6 +23,7 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
 	"github.com/nawaznotnatty/cyberdeck/internal/plugins"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/feeds"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/mirror"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers/streamdeck"
 )
@@ -120,6 +121,8 @@ type Server struct {
 	deckMu           sync.Mutex
 	pairMu           sync.Mutex
 	idem             *idempotencyStore
+	onboarding       *OnboardingManager
+	shares           *shareStore
 	displayTokenHash string
 	paused           bool
 	autoApproveQR    bool
@@ -157,6 +160,18 @@ type Server struct {
 	OnIconsDir                func() string
 	OnDeckUpdated             func(deck domain.Deck)
 	OnWebStatic               http.Handler
+
+	OnSummary          func(ctx context.Context) map[string]any
+	OnSetBeacon        func(status domain.BeaconStatus) (domain.BeaconStatus, error)
+	OnAudioPeak        func(ctx context.Context) (providers.AudioPeak, error)
+	OnAgentBudget      func(ctx context.Context) (domain.DailyAgentBudget, error)
+	OnGitStatus        func(ctx context.Context, widgetID string) (feeds.GitStatus, error)
+	OnCalendarNext     func() (*domain.CalendarEvent, bool, domain.FocusState)
+	OnFocusAction      func(ctx context.Context, action string, params map[string]any) (domain.FocusState, error)
+	OnSyncIntegrations func(ctx context.Context)
+	OnRefreshCalendar  func(ctx context.Context) error
+	OnInjectInput      func(ctx context.Context, text string) error
+	OnOpenShareFile    func(name string) (string, error)
 }
 
 // NewServer constructs the isolated dual-listener Server.
@@ -198,6 +213,8 @@ func NewServer(
 		arm:           security.NewArmManager(30 * time.Second),
 		hub:           hub,
 		idem:          newIdempotencyStore(),
+		onboarding:    NewOnboardingManager(),
+		shares:        newShareStore(),
 		adminMux:      http.NewServeMux(),
 		publicMux:     http.NewServeMux(),
 		autoApproveQR: true,
@@ -206,7 +223,9 @@ func NewServer(
 		s.displayTokenHash = strings.TrimSpace(string(rawHash))
 	}
 	s.registerAdminRoutes()
+	s.registerAdminExtRoutes()
 	s.registerPublicRoutes()
+	s.registerPublicExtRoutes()
 	return s
 }
 
@@ -350,7 +369,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.mu.Unlock()
 
 	s.adminSrv = &http.Server{
-		Handler:           securityHeaders(adminCSP, s.secret.Middleware(s.adminMux)),
+		Handler:           securityHeaders(adminCSP, s.onboarding.Middleware(s.secret.Middleware)(s.adminMux)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,

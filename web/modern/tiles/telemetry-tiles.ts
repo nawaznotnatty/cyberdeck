@@ -379,7 +379,7 @@ export function renderClocks(force = false): void {
   const oled = document.getElementById("oled-clock") as HTMLCanvasElement | null;
   const oledScreen = document.getElementById("oled-screen");
   if (oled && oledScreen && !oledScreen.classList.contains("hidden")) {
-    drawGlyphDialClock(oled, now, "#F4F4F4", "#1F1F1F", "#D71921");
+    drawGlyphDialClock(oled, now, "#F4F4F4", "#1F1F1F", pal.accent);
   }
 }
 

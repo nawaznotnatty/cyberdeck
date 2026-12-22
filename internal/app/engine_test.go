@@ -289,7 +289,11 @@ func TestEngineNewFeaturesClipboardMacrosFeedbacksAndTiles(t *testing.T) {
 	eng.SetArmVerifier(func(tok, devID string, scope domain.Scope) bool {
 		return tok == "arm-yes" && scope == domain.ScopeOpsAdmin
 	})
-	macDev := transport.DeviceContext{Device: domain.PairedDevice{ID: "d1"}, Scopes: []domain.Scope{domain.ScopeMacrosExec}}
+	macOnlyDev := transport.DeviceContext{Device: domain.PairedDevice{ID: "d1"}, Scopes: []domain.Scope{domain.ScopeMacrosExec}}
+	if _, code, _ := eng.HandleCommand(context.Background(), macOnlyDev, transport.CommandRequest{Action: "macro.exec", Target: "wrapper", ArmToken: "arm-yes"}); code != 403 {
+		t.Fatalf("expected 403 for device lacking ops:admin even with armToken, got %d", code)
+	}
+	macDev := transport.DeviceContext{Device: domain.PairedDevice{ID: "d1"}, Scopes: []domain.Scope{domain.ScopeMacrosExec, domain.ScopeOpsAdmin}}
 	if _, code, _ := eng.HandleCommand(context.Background(), macDev, transport.CommandRequest{Action: "macro.exec", Target: "wrapper"}); code != 403 {
 		t.Fatalf("expected 403 for transitive unarmed high-risk macro, got %d", code)
 	}

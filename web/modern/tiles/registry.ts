@@ -1,11 +1,21 @@
 import { MultiSpanWidget } from "../../runtime/types";
 import { actionTileRenderer } from "./action-tile";
 import { agentTileRenderer, paintAgentTileCanvas } from "./agent-tile";
+import { beaconTileRenderer } from "./beacon-tile";
 import { contentTilesRenderer } from "./content-tiles";
 import { TileContext, TileRenderer, applyProfilePlacementAttrs } from "./context";
+import { controlStripTileRenderer } from "./control-strip-tile";
+import { dialTileRenderer, paintDialTileCanvas } from "./dial-tile";
+import { fleetHudTilesRenderer, paintFleetHudCanvas } from "./fleet-hud-tile";
 import { inputTilesRenderer } from "./input-tiles";
+import { integrationTilesRenderer } from "./integration-tiles";
 import { mediaAudioTilesRenderer, paintMediaTileCanvas } from "./media-audio-tiles";
+import { meetingTileRenderer, paintMeetingBarCanvas } from "./meeting-tile";
+import { safetySwitchTilesRenderer } from "./safety-switch-tile";
+import { snippetTileRenderer } from "./snippet-tile";
+import { paintTallyVUTileCanvas, tallyVUTileRenderer } from "./tally-vu-tile";
 import { paintTelemetryTileCanvas, telemetryTilesRenderer } from "./telemetry-tiles";
+import { paintVisualMatrixCanvas, visualMatrixTilesRenderer } from "./visual-matrix-tiles";
 
 const rendererMap: Record<string, TileRenderer> = {};
 
@@ -21,6 +31,16 @@ registerRenderer(agentTileRenderer);
 registerRenderer(mediaAudioTilesRenderer);
 registerRenderer(inputTilesRenderer);
 registerRenderer(contentTilesRenderer);
+registerRenderer(dialTileRenderer);
+registerRenderer(safetySwitchTilesRenderer);
+registerRenderer(tallyVUTileRenderer);
+registerRenderer(controlStripTileRenderer);
+registerRenderer(fleetHudTilesRenderer);
+registerRenderer(meetingTileRenderer);
+registerRenderer(snippetTileRenderer);
+registerRenderer(beaconTileRenderer);
+registerRenderer(visualMatrixTilesRenderer);
+registerRenderer(integrationTilesRenderer);
 
 export function paintTileCanvases(
   node: HTMLElement,
@@ -34,6 +54,16 @@ export function paintTileCanvases(
     paintAgentTileCanvas(node, ctx);
   } else if (w.type === "media") {
     paintMediaTileCanvas(node, ctx, vinylAngle);
+  } else if (w.type === "dial") {
+    paintDialTileCanvas(node, w, ctx);
+  } else if (w.type === "tally_vu") {
+    paintTallyVUTileCanvas(node, ctx);
+  } else if (w.type === "fleet_swimlane") {
+    paintFleetHudCanvas(node, ctx);
+  } else if (w.type === "meeting_bar") {
+    paintMeetingBarCanvas(node, ctx);
+  } else if (w.type === "core_matrix" || w.type === "glyph_matrix") {
+    paintVisualMatrixCanvas(node, w, ctx);
   }
 }
 
@@ -52,11 +82,14 @@ export function buildTile(w: MultiSpanWidget, ctx: TileContext): HTMLElement {
       ctx.state.agentTiles[w.id] &&
         (ctx.state.agentTiles[w.id].state === "blocked" || ctx.state.agentTiles[w.id].state === "error")
     );
+  const beaconHot =
+    w.type === "beacon" &&
+    Boolean((ctx.state.beacons[w.id] || ctx.state.beacons["default"])?.state === "fail");
 
   card.className =
     "tile" +
     (w.sticky ? " sticky" : "") +
-    (isAlert || agentHot
+    (isAlert || agentHot || beaconHot
       ? " alert"
       : fbStyle === "active"
         ? " fb-active"
@@ -81,10 +114,10 @@ export function buildTile(w: MultiSpanWidget, ctx: TileContext): HTMLElement {
 
     const badges = document.createElement("span");
     badges.className = "tile-head-badges";
-    if (isAlert) {
+    if (isAlert || beaconHot) {
       const at = document.createElement("span");
       at.className = "tile-alert-tag";
-      at.textContent = "ALERT";
+      at.textContent = beaconHot ? "FAIL" : "ALERT";
       badges.appendChild(at);
     } else if (fbStyle === "ok") {
       const ok = document.createElement("span");
@@ -129,10 +162,13 @@ function syncTileShellFeedback(node: HTMLElement, w: MultiSpanWidget, ctx: TileC
       ctx.state.agentTiles[w.id] &&
         (ctx.state.agentTiles[w.id].state === "blocked" || ctx.state.agentTiles[w.id].state === "error")
     );
+  const beaconHot =
+    w.type === "beacon" &&
+    Boolean((ctx.state.beacons[w.id] || ctx.state.beacons["default"])?.state === "fail");
   node.className =
     "tile" +
     (w.sticky ? " sticky" : "") +
-    (isAlert || agentHot
+    (isAlert || agentHot || beaconHot
       ? " alert"
       : fbStyle === "active"
         ? " fb-active"

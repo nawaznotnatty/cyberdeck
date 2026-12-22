@@ -1,16 +1,29 @@
 import {
   AgentTileStatus,
   ApprovalPrompt,
+  AudioPeak,
   AudioRoutingProfile,
+  BeaconStatus,
+  CropRect,
+  DailyAgentBudget,
   DeckDef,
+  FleetHostRef,
+  FocusState,
+  GitStatus,
+  GlyphAnimation,
   MAX_CHART_POINTS,
+  MQTTStateSnapshot,
   MacroDef,
   MirrorMode,
   MultiSpanWidget,
+  OBSStateSnapshot,
   PageDef,
   StarterTemplate,
   StreamDeckImportReport,
+  TallyState,
   TelemetrySnapshot,
+  ThemePack,
+  WindowInfo,
   pushCappedPoint,
   sanitizeWidget,
 } from "../runtime/types";
@@ -52,6 +65,7 @@ export interface MirrorViewState {
   connectTimer: number | null;
   chunkAssembly: MirrorChunkAssembly | null;
   sessionId: number;
+  crop: CropRect | null;
 }
 
 export const DEFAULT_AUDIO_PROFILES: AudioRoutingProfile[] = [
@@ -96,6 +110,20 @@ export interface AppState {
   lastFocusedBeforeAOD: HTMLElement | null;
   resizeTimer: number | null;
   hasMountedShell: boolean;
+  glyphs: Record<string, GlyphAnimation>;
+  beacons: Record<string, BeaconStatus>;
+  tally: TallyState;
+  focus: FocusState;
+  audioPeak: AudioPeak;
+  agentBudget: DailyAgentBudget | null;
+  obs: OBSStateSnapshot;
+  mqtt: MQTTStateSnapshot;
+  gitStatus: GitStatus | null;
+  activeWindow: WindowInfo;
+  hostState: string;
+  fleetHosts: FleetHostRef[];
+  activeFleetHostId: string;
+  activeThemePack: ThemePack | null;
 }
 
 export interface AppStore {
@@ -174,10 +202,25 @@ export function createAppStore(): AppStore {
       connectTimer: null,
       chunkAssembly: null,
       sessionId: 0,
+      crop: null,
     },
     lastFocusedBeforeAOD: null,
     resizeTimer: null,
     hasMountedShell: false,
+    glyphs: {},
+    beacons: {},
+    tally: { onAir: false, onCall: false, muted: false, micMuted: false, pendingApprovals: 0, agentsRunning: 0 },
+    focus: { mode: "idle", workSec: 1500, breakSec: 300, remainingSec: 0, batchLowPriority: false, bufferedCount: 0, inMeeting: false, nextMeeting: null },
+    audioPeak: { peak: 0, rms: 0, available: false },
+    agentBudget: null,
+    obs: { connected: false, currentScene: "", scenes: [], streaming: false, recording: false, inputs: [] },
+    mqtt: { connected: false },
+    gitStatus: null,
+    activeWindow: {},
+    hostState: "active",
+    fleetHosts: [],
+    activeFleetHostId: "",
+    activeThemePack: null,
   };
   return { state };
 }
@@ -219,12 +262,18 @@ export function cleanupMirrorResources(mirror: MirrorViewState): void {
   mirror.chunkAssembly = null;
 }
 
+let runtimeThemePack: ThemePack | null = null;
+
+export function setRuntimeThemePack(pack: ThemePack | null): void {
+  runtimeThemePack = pack;
+}
+
 export function getTheme(): string {
   return document.documentElement.getAttribute("data-theme") || "dark";
 }
 
-export function getPalette(): ThemePalette {
-  return getThemePalette(getTheme());
+export function getPalette(pack?: ThemePack | null): ThemePalette {
+  return getThemePalette(getTheme(), pack !== undefined ? pack : runtimeThemePack);
 }
 
 export function getDotShape(): DotShape {

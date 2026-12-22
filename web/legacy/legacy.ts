@@ -10,6 +10,7 @@ import {
   formatTime,
 } from "../runtime/dotmatrix";
 import { MAX_CHART_POINTS, pushCappedPoint } from "../runtime/types";
+import { LegacyExtController } from "./legacy_ext";
 
 var TOKEN_KEY = "cyberdeck_token";
 var THEME_KEY = "cyberdeck_theme";
@@ -20,6 +21,7 @@ var cpuPtsVersion = 0;
 var lastTelemetry: any = { cpuPercent: 0, memPercent: 0, diskPercent: 0, gpuPercent: 0 };
 var lastAgentProgress = 0;
 var lastAgentState = "idle";
+var agentTilesMap: Record<string, any> = {};
 var armToken = "";
 var approvalQueue: any[] = [];
 var approvalRows: Array<{ id: string; badge: any; item: any }> = [];
@@ -29,7 +31,9 @@ var notifyTimer: any = null;
 var streaming = false;
 var mirrorFlipH = false;
 var muted = false;
+var masterVolume = 0.5;
 var activeAudioProfile = "";
+var ext: LegacyExtController | null = null;
 
 var lastClockKey = "";
 var lastDateStr = "";
@@ -77,7 +81,16 @@ function vibrateTap(): void {
 }
 
 function palette(): any {
-  return getThemePalette(themeList[themeIdx]);
+  return getThemePalette(themeList[themeIdx], ext ? ext.getThemePack() : null);
+}
+
+function resetArmState(): void {
+  armToken = "";
+  var btn = byId("l-arm-btn");
+  if (btn) {
+    btn.textContent = "LOCKED";
+    btn.className = "l-btn";
+  }
 }
 
 function getStoredToken(): string {
@@ -221,9 +234,21 @@ var client = new CyberdeckClient({
     if (env.type === "telemetry.snapshot" && env.payload) {
       updateTelemetry(env.payload);
     } else if (env.type === "agent.status" && env.payload) {
+      if (env.payload.tileId) agentTilesMap[env.payload.tileId] = env.payload;
       updateAgent(env.payload);
+      if (ext) {
+        ext.renderFleetSwimlane();
+        ext.renderSplitFlap();
+        ext.syncTopbarStatus();
+      }
     } else if (env.type === "agent.cleared") {
+      if (env.payload && env.payload.tileId) delete agentTilesMap[env.payload.tileId];
       updateAgent({ state: "idle", progress: 0, message: "Cleared", steps: [] });
+      if (ext) {
+        ext.renderFleetSwimlane();
+        ext.renderSplitFlap();
+        ext.syncTopbarStatus();
+      }
     } else if (env.type === "notify" && env.payload) {
       showNotify(String(env.payload.title || ""), String(env.payload.message || ""), String(env.payload.level || "info"));
     } else if (env.type === "approval.request" && env.payload) {
@@ -239,6 +264,15 @@ var client = new CyberdeckClient({
         byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
         byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
       }
+      if (env.payload.audioState && typeof env.payload.audioState.masterVolume === "number") {
+        masterVolume = env.payload.audioState.masterVolume;
+      }
+      if (ext) {
+        ext.renderTallyAndVU();
+        ext.syncTopbarStatus();
+      }
+    } else if (ext) {
+      ext.handleEnvelope(env);
     }
   },
   onTransport: function (kind) {
@@ -440,6 +474,12 @@ function renderRingsAndSpark(): void {
 
   drawAgentBarIfNeeded(theme, p);
   renderSensorsAndProcs(theme);
+  if (ext) {
+    ext.renderCoreMatrix();
+    ext.renderSplitFlap();
+    ext.renderTallyAndVU();
+    ext.renderGlyphMatrix(false);
+  }
 }
 
 function updateTelemetry(t: any): void {
@@ -471,6 +511,7 @@ function updateClock(): void {
     byId("l-date").textContent = dateStr;
   }
   if (approvalQueue.length) updateApprovalCountdowns();
+  if (ext) ext.onTick();
 }
 
 function updateAudioProfileUI(profileId: string): void {
@@ -538,6 +579,10 @@ function start(): void {
     document.body.className = cls;
     byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
     invalidateRenderCaches();
+    if (ext) {
+      ext.syncAccentClass(themeList[themeIdx]);
+      ext.invalidateCaches();
+    }
     drawBrands();
     updateClock();
     renderRingsAndSpark();
@@ -549,9 +594,8 @@ function start(): void {
     vibrateTap();
     if (armToken) {
       client.requestJSON("POST", "/api/v1/interlock/lock", {}, function () {
-        armToken = "";
-        byId("l-arm-btn").textContent = "LOCKED";
-        byId("l-arm-btn").className = "l-btn";
+        resetArmState();
+        if (ext) ext.renderSafetyAndWoL();
       });
       return;
     }
@@ -560,6 +604,7 @@ function start(): void {
         armToken = d.armToken;
         byId("l-arm-btn").textContent = "ARMED";
         byId("l-arm-btn").className = "l-btn l-btn-armed";
+        if (ext) ext.renderSafetyAndWoL();
       }
     });
   };
@@ -687,6 +732,28 @@ function start(): void {
       document.addEventListener("webkitvisibilitychange", onVis, false);
     }
   }
+  ext = new LegacyExtController({
+    client: client,
+    byId: byId,
+    palette: palette,
+    theme: function () { return themeList[themeIdx]; },
+    isHidden: isDocHidden,
+    vibrate: vibrateTap,
+    notify: showNotify,
+    getArmToken: function () { return armToken; },
+    resetArm: resetArmState,
+    getTelemetry: function () { return lastTelemetry; },
+    getAgentTiles: function () { return agentTilesMap; },
+    getAudioMuted: function () { return muted; },
+    setAudioMuted: function (m: boolean) {
+      muted = m;
+      byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
+      byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
+    },
+    getAudioVolume: function () { return masterVolume; },
+    setAudioVolume: function (v: number) { masterVolume = v; },
+  });
+  ext.initBindings();
   drawBrands();
   window.setInterval(updateClock, 1000);
   updateClock();
@@ -701,6 +768,7 @@ function bootSession(): void {
       return;
     }
     showApp();
+    if (ext) ext.onDeckLoaded(d);
     client.start();
     client.requestJSON("GET", "/api/v1/telemetry/history?limit=60", null, function (hErr, _hs, h) {
       if (!hErr && h && h.points && h.points.length) {
@@ -719,7 +787,10 @@ function bootSession(): void {
     });
     client.sendCommand("state.sync", "", {}, function (sErr, s) {
       if (!sErr && s) {
-        if (s.agentTiles && s.agentTiles["agent-1"]) updateAgent(s.agentTiles["agent-1"]);
+        if (s.agentTiles) {
+          agentTilesMap = s.agentTiles;
+          if (s.agentTiles["agent-1"]) updateAgent(s.agentTiles["agent-1"]);
+        }
         if (typeof s.activeAudioProfile === "string") updateAudioProfileUI(s.activeAudioProfile);
         if (s.approvals) {
           var nextApprovals: any[] = [];
@@ -731,8 +802,21 @@ function bootSession(): void {
             renderApprovals();
           }
         }
+        if (ext) ext.onStateSync(s);
       }
     });
+    client.sendCommand("audio.state", "", {}, function (aErr, a) {
+      if (!aErr && a) {
+        if (typeof a.masterMuted === "boolean") {
+          muted = Boolean(a.masterMuted);
+          byId("l-mute").textContent = muted ? "MUTED" : "MUTE";
+          byId("l-mute").className = muted ? "l-btn l-btn-accent" : "l-btn";
+        }
+        if (typeof a.masterVolume === "number") masterVolume = a.masterVolume;
+        if (ext) ext.renderAll();
+      }
+    });
+    if (ext) ext.onBootSession();
     client.sendCommand("media.state", "", {}, function (mErr, m) {
       if (!mErr && m && m.title) byId("l-media-title").textContent = String(m.title);
     });

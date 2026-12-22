@@ -9,13 +9,16 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -77,6 +80,24 @@ func buildProviders(configDir string, headless bool, logger *slog.Logger, bridge
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "install-hooks":
+			os.Exit(runInstallHooksCmd(os.Args[2:], os.Stdout, os.Stderr))
+		case "hook-event":
+			os.Exit(runHookEventCmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case "status":
+			os.Exit(runStatusCmd(os.Args[2:], os.Stdout, os.Stderr))
+		case "tui":
+			os.Exit(runTUICmd(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case "watch":
+			os.Exit(runWatchCmd(os.Args[2:], os.Stdout, os.Stderr))
+		}
+	}
+	os.Exit(runDaemonMain())
+}
+
+func runDaemonMain() int {
 	var (
 		safeMode        = flag.Bool("safe", false, "Bypass all plugins and run core host only")
 		headless        = flag.Bool("headless", false, "Disable system tray GUI and log to stdout")
@@ -90,102 +111,136 @@ func main() {
 		allowRoot       = flag.Bool("allow-root", false, "Explicitly permit running as UID 0 on Unix")
 		sensorBridgeURL = flag.String("sensor-bridge-url", "", "Optional read-only HTTP JSON bridge for user-installed PawnIO LibreHardwareMonitor/HWiNFO")
 		emitMCPConfig   = flag.Bool("emit-mcp-config", false, "Print a zero-secret MCP client configuration snippet and exit")
+		demoMode        = flag.Bool("demo", false, "Run host daemon with synthetic demo telemetry, agents, and starter widgets")
+		openOnboarding  = flag.Bool("open-onboarding", false, "Generate and open single-use loopback onboarding wizard URL on startup")
 	)
 	flag.Parse()
 
+	configExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			configExplicit = true
+		}
+	})
+
 	if *showVersion {
 		fmt.Printf("cyberdeck %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
-		return
+		return 0
 	}
 	if *emitMCPConfig {
 		printMCPConfig(*adminAddr)
-		return
+		return 0
 	}
 	if err := checkRoot(*allowRoot); err != nil {
 		fmt.Fprintln(os.Stderr, "ERROR:", err)
-		os.Exit(1)
+		return 1
+	}
+
+	effectiveConfigDir := *configDir
+	if *demoMode && !configExplicit {
+		tmpDir, err := createDemoTempDir()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ERROR: create ephemeral demo state dir:", err)
+			return 1
+		}
+		effectiveConfigDir = tmpDir
+		defer func() { _ = os.RemoveAll(tmpDir) }()
 	}
 
 	logger := slog.New(security.NewRedactingHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	slog.SetDefault(logger)
 
-	bundle := buildProviders(*configDir, *headless, logger, *sensorBridgeURL)
+	var bundle providers.Bundle
+	if *demoMode {
+		bundle = demoProviderBundle(effectiveConfigDir)
+	} else {
+		bundle = buildProviders(effectiveConfigDir, *headless, logger, *sensorBridgeURL)
+	}
 	if *doctor {
-		runDoctor(*configDir, *allowLegacyHTTP, *safeMode, bundle)
-		return
+		runDoctor(effectiveConfigDir, *allowLegacyHTTP, *safeMode, bundle)
+		return 0
 	}
 	if *listPlugins {
 		if *safeMode {
 			fmt.Println("safe mode enabled: plugin loading bypassed (0 plugins loaded)")
-			return
+			return 0
 		}
 		ph := plugins.NewHost(false)
 		fmt.Printf("installed plugins: %d\n", len(ph.List()))
-		return
+		return 0
 	}
 
-	st, err := store.New(*configDir, 10)
+	_, deckStatErr := os.Stat(filepath.Join(effectiveConfigDir, "deck.json"))
+	isFreshDeck := errors.Is(deckStatErr, os.ErrNotExist)
+
+	st, err := store.New(effectiveConfigDir, 10)
 	if err != nil {
 		logger.Error("failed to initialize store", "error", err)
-		os.Exit(1)
+		return 1
 	}
-	ms, err := store.OpenMetricStore(*configDir, 300)
+	if *demoMode && isFreshDeck {
+		if err := seedDemoDeckIfFresh(st); err != nil {
+			logger.Warn("failed to seed demo starter deck", "error", err)
+		}
+	}
+	ms, err := store.OpenMetricStore(effectiveConfigDir, 300)
 	if err != nil {
 		logger.Error("failed to open metric store", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	defer ms.Close()
 
-	esc, recoveryKey, generated, err := store.OpenSecretEscrow(*configDir)
+	esc, recoveryKey, generated, err := store.OpenSecretEscrow(effectiveConfigDir)
 	if err != nil {
 		logger.Error("failed to open secret escrow", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	if generated {
-		logger.Info("recovery key initialized (saved 0600)", "path", filepath.Join(*configDir, "recovery.key"), "recovery_key", recoveryKey)
+		logger.Info("recovery key initialized (saved 0600)", "path", filepath.Join(effectiveConfigDir, "recovery.key"), "recovery_key", recoveryKey)
 	}
 
 	netInfo := discovery.DetectNetworks()
-	id, err := security.LoadOrCreateIdentity(*configDir, netInfo.AllAdvertisedIPs())
+	id, err := security.LoadOrCreateIdentity(effectiveConfigDir, netInfo.AllAdvertisedIPs())
 	if err != nil {
 		logger.Error("failed to load host identity", "error", err)
-		os.Exit(1)
+		return 1
 	}
-	launchSecret, err := security.GenerateLaunchSecret(*configDir)
+	launchSecret, err := security.GenerateLaunchSecret(effectiveConfigDir)
 	if err != nil {
 		logger.Error("failed to generate launch secret", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	signer, err := security.NewHMACSigner(esc.HMACKey())
 	if err != nil {
 		logger.Error("failed to initialize HMAC signer", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	hub := transport.NewHub(256)
 	pluginHost := plugins.NewHost(*safeMode)
 	defer pluginHost.Close()
 
-	trustedKeys, err := plugins.NewTrustedKeyStore(*configDir)
+	trustedKeys, err := plugins.NewTrustedKeyStore(effectiveConfigDir)
 	if err != nil {
 		logger.Error("failed to initialize trusted plugin key store", "error", err)
-		os.Exit(1)
+		return 1
 	}
 	pluginHost.SetTrustedKeys(trustedKeys)
 
-	fwStore, err := transport.NewFirmwareStore(*configDir, logger)
+	fwStore, err := transport.NewFirmwareStore(effectiveConfigDir, logger)
 	if err != nil {
 		logger.Error("failed to initialize firmware store", "error", err)
-		os.Exit(1)
+		return 1
 	}
 
 	webrtcMgr := mirror.NewWebRTCManager(bundle.Mirror, logger)
 	defer func() { _ = webrtcMgr.Close() }()
 
 	sdMgr := streamdeck.NewManager(nil, logger)
-	sdMgr.SetIconResolver(makeStreamDeckIconResolver(*configDir))
+	sdMgr.SetIconResolver(makeStreamDeckIconResolver(effectiveConfigDir))
 
 	engine := app.NewEngine(st, ms, hub, bundle, logger)
+	engine.SetEscrow(esc)
 	if ps, ok := bundle.Feeds.(providers.ServiceProbeSetter); ok && ps != nil {
 		engine.SetProbeSyncer(func(probes []domain.ServiceProbe) {
 			converted := make([]providers.ServiceProbe, 0, len(probes))
@@ -235,6 +290,27 @@ func main() {
 	srv.SetFirmwareStore(fwStore)
 	srv.OnTelemetry = func(ctx context.Context) domain.TelemetrySnapshot { return engine.LatestTelemetry() }
 	srv.OnHostState = engine.HostState
+	srv.OnSummary = func(ctx context.Context) map[string]any { return engine.SummarySnapshot() }
+	srv.OnSetBeacon = engine.SetBeacon
+	srv.OnAudioPeak = func(ctx context.Context) (providers.AudioPeak, error) { return engine.QueryAudioPeak(ctx), nil }
+	srv.OnAgentBudget = engine.DailyAgentBudget
+	srv.OnGitStatus = engine.ReadGitStatus
+	srv.OnCalendarNext = engine.NextCalendarState
+	srv.OnFocusAction = engine.SetFocusAction
+	srv.OnSyncIntegrations = engine.SyncIntegrations
+	srv.OnRefreshCalendar = func(ctx context.Context) error {
+		engine.NotifyCalendarConfigChanged()
+		return engine.RefreshCalendar(ctx, time.Now().UTC())
+	}
+	srv.OnInjectInput = func(ctx context.Context, text string) error {
+		if bundle.Input == nil {
+			return errors.New("input provider unavailable")
+		}
+		return bundle.Input.Inject(ctx, providers.InputEvent{Kind: "text", Text: text})
+	}
+	if bundle.Feeds != nil {
+		srv.OnOpenShareFile = bundle.Feeds.OpenFilePath
+	}
 	srv.OnCapabilities = func(ctx context.Context) domain.CapabilityManifest {
 		return domain.CapabilityManifest{
 			HostID:           id.HostID,
@@ -342,8 +418,10 @@ func main() {
 			activeTile = t
 		}
 		var svcs []transport.EInkServiceStatus
+		var weather map[string]any
 		if cr, ok := bundle.Feeds.(providers.FeedCacheReader); ok && cr != nil {
 			cached := cr.Cached()
+			weather = cached.Weather
 			for _, s := range cached.Services {
 				svcs = append(svcs, transport.EInkServiceStatus{Name: s.Name, Up: s.Up, LatencyMs: s.LatencyMs})
 			}
@@ -359,19 +437,64 @@ func main() {
 			}
 			cancel()
 		}
+		nextEv, inMeeting, _ := engine.NextCalendarState()
+		nextMeetingStr := ""
+		if nextEv != nil {
+			nextMeetingStr = nextEv.Start.Local().Format("15:04") + " " + nextEv.Summary
+		}
+		var activeGlyph *domain.GlyphAnimation
+		glyphs := engine.Glyphs()
+		if g, ok := glyphs["default"]; ok {
+			cp := g
+			activeGlyph = &cp
+		} else if len(glyphs) > 0 {
+			keys := make([]string, 0, len(glyphs))
+			for k := range glyphs {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			cp := glyphs[keys[0]]
+			activeGlyph = &cp
+		}
+		var activeBeacon *domain.BeaconStatus
+		beacons := engine.Beacons()
+		if b, ok := beacons["default"]; ok {
+			cp := b
+			activeBeacon = &cp
+		} else if len(beacons) > 0 {
+			keys := make([]string, 0, len(beacons))
+			for k := range beacons {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			cp := beacons[keys[0]]
+			activeBeacon = &cp
+		}
+		var dailyBudget *domain.DailyAgentBudget
+		if b, err := engine.DailyAgentBudget(r.Context()); err == nil {
+			dailyBudget = &b
+		}
+		splitFlapRows := buildEInkSplitFlapRows(tiles, activeBeacon, svcs, weather)
 		return transport.EInkOptions{
-			Width:      width,
-			Height:     height,
-			Theme:      theme,
-			Layout:     layout,
-			HostState:  engine.HostState(),
-			Now:        time.Now(),
-			Telemetry:  engine.LatestTelemetry(),
-			AgentTile:  activeTile,
-			Tiles:      tiles,
-			Approvals:  engine.ListApprovals(),
-			Services:   svcs,
-			MediaTitle: mediaTitle,
+			Width:         width,
+			Height:        height,
+			Theme:         theme,
+			Layout:        layout,
+			HostState:     engine.HostState(),
+			Now:           time.Now(),
+			Telemetry:     engine.LatestTelemetry(),
+			AgentTile:     activeTile,
+			Tiles:         tiles,
+			Approvals:     engine.ListApprovals(),
+			Services:      svcs,
+			MediaTitle:    mediaTitle,
+			InMeeting:     inMeeting,
+			NextMeeting:   nextMeetingStr,
+			Tally:         engine.Tally(),
+			ActiveGlyph:   activeGlyph,
+			ActiveBeacon:  activeBeacon,
+			SplitFlapRows: splitFlapRows,
+			DailyBudget:   dailyBudget,
 		}
 	}, nil, logger)
 	einkSvc.SetFirmwareStore(fwStore)
@@ -385,6 +508,21 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if c, ok := bundle.Audio.(io.Closer); ok && c != nil {
+		defer func() { _ = c.Close() }()
+	}
+	engine.StartBackground(ctx)
+	defer func() { _ = engine.Close() }()
+
+	syncCtx, syncCancel := context.WithTimeout(ctx, 3*time.Second)
+	engine.SyncIntegrations(syncCtx)
+	syncCancel()
+
+	if *demoMode {
+		waitDemo := startDemoLoop(ctx, engine, logger)
+		defer waitDemo()
+	}
 
 	if err := sdMgr.Start(ctx, func(keyIdx int) {
 		handleStreamDeckKeyPress(ctx, sdMgr, st, engine, keyIdx, logger)
@@ -540,11 +678,99 @@ func main() {
 		}
 	}()
 
+	if *openOnboarding {
+		go func() {
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				if ctx.Err() != nil {
+					return
+				}
+				if srv.AdminAddr() != "" {
+					u, exp, err := srv.OpenOnboarding()
+					if err != nil {
+						logger.Warn("failed to open onboarding url", "error", err)
+						return
+					}
+					fmt.Fprintf(os.Stdout, "Onboarding URL (single-use, expires %s): %s\n", exp.UTC().Format(time.RFC3339), u)
+					openBrowserBestEffort(u)
+					return
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(25 * time.Millisecond):
+				}
+			}
+		}()
+	}
+
 	logger.Info("launch secret written", "path", launchSecret.Path, "mode", "0600")
 	if err := srv.Start(ctx); err != nil {
 		logger.Error("server exited with error", "error", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
+}
+
+func openBrowserBestEffort(targetURL string) {
+	if strings.TrimSpace(targetURL) == "" {
+		return
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "linux":
+		cmd = exec.Command("xdg-open", targetURL)
+	case "darwin":
+		cmd = exec.Command("open", targetURL)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
+	default:
+		return
+	}
+	if err := cmd.Start(); err == nil && cmd.Process != nil {
+		_ = cmd.Process.Release()
+	}
+}
+
+func adminBaseURL(adminAddr string) (string, error) {
+	raw := strings.TrimSpace(adminAddr)
+	if raw == "" {
+		raw = "127.0.0.1:9444"
+	}
+	raw = strings.TrimPrefix(raw, "http://")
+	if strings.Contains(raw, "://") || strings.Contains(raw, "/") {
+		return "", fmt.Errorf("invalid loopback admin address %q", adminAddr)
+	}
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid loopback admin address %q: %w", adminAddr, err)
+	}
+	if port == "" {
+		return "", fmt.Errorf("missing port in admin address %q", adminAddr)
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", fmt.Errorf("admin address %q must be loopback", adminAddr)
+		}
+	}
+	return "http://" + net.JoinHostPort(host, port), nil
+}
+
+func readLaunchSecret(configDir string) (string, error) {
+	dir := strings.TrimSpace(configDir)
+	if dir == "" {
+		dir = defaultStateDir()
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "launch.secret"))
+	if err != nil {
+		return "", err
+	}
+	sec := strings.TrimSpace(string(raw))
+	if sec == "" {
+		return "", errors.New("launch.secret is empty")
+	}
+	return sec, nil
 }
 
 func printMCPConfig(adminAddr string) {
@@ -716,4 +942,95 @@ func handleStreamDeckKeyPress(ctx context.Context, sdMgr *streamdeck.Manager, st
 			logger.Debug("streamdeck key action failed", "action", action, "target", w.Action.Target, "error", err)
 		}
 	}
+}
+
+func buildEInkSplitFlapRows(tiles map[string]domain.AgentTileStatus, beacon *domain.BeaconStatus, svcs []transport.EInkServiceStatus, weather map[string]any) []string {
+	rows := make([]string, 0, 4)
+	if len(tiles) > 0 {
+		keys := make([]string, 0, len(tiles))
+		for k := range tiles {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		chosen := tiles[keys[0]]
+		for _, k := range keys {
+			t := tiles[k]
+			if t.State == "running" || t.State == "blocked" {
+				chosen = t
+				break
+			}
+		}
+		name := strings.TrimSpace(chosen.AgentName)
+		if name == "" {
+			name = chosen.TileID
+		}
+		if name == "" {
+			name = "AGENT"
+		}
+		st := strings.TrimSpace(chosen.State)
+		if st == "" {
+			st = "idle"
+		}
+		rows = append(rows, fmt.Sprintf("AGENT %s %s %d%%", strings.ToUpper(name), strings.ToUpper(st), chosen.Progress))
+	}
+	if beacon != nil {
+		st := strings.ToUpper(strings.TrimSpace(beacon.State))
+		if st == "" {
+			st = "IDLE"
+		}
+		line := "BEACON " + st
+		if cmd := strings.TrimSpace(beacon.Command); cmd != "" {
+			line += " " + strings.ToUpper(cmd)
+		}
+		rows = append(rows, line)
+	}
+	if len(svcs) > 0 {
+		up := 0
+		firstDown := ""
+		for _, s := range svcs {
+			if s.Up {
+				up++
+			} else if firstDown == "" {
+				firstDown = strings.ToUpper(strings.TrimSpace(s.Name))
+			}
+		}
+		line := fmt.Sprintf("RADAR %d/%d UP", up, len(svcs))
+		if firstDown != "" {
+			line += " DN:" + firstDown
+		}
+		rows = append(rows, line)
+	}
+	if wx := formatWeatherSplitFlapRow(weather); wx != "" {
+		rows = append(rows, wx)
+	}
+	if len(rows) > 4 {
+		rows = rows[:4]
+	}
+	return rows
+}
+
+func formatWeatherSplitFlapRow(weather map[string]any) string {
+	if len(weather) == 0 {
+		return ""
+	}
+	src := weather
+	if cw, ok := weather["current_weather"].(map[string]any); ok && cw != nil {
+		src = cw
+	}
+	var temp float64
+	hasTemp := false
+	for _, k := range []string{"temperature", "temp_c", "tempC"} {
+		if v, ok := src[k].(float64); ok {
+			temp = v
+			hasTemp = true
+			break
+		}
+	}
+	if !hasTemp {
+		return ""
+	}
+	if wind, ok := src["windspeed"].(float64); ok {
+		return fmt.Sprintf("WEATHER %.0fC WIND %.0f", temp, wind)
+	}
+	return fmt.Sprintf("WEATHER %.0fC", temp)
 }

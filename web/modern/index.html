@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/app/styles.css" />
 </head>
 <body>
+  <div id="edge-pulse" class="edge-pulse" aria-hidden="true"></div>
   <a href="#deck-grid" class="skip-link mono tiny">Skip to deck controls</a>
   <div id="approval-banner" class="approval-banner hidden" role="alert">
     <div class="approval-info">
@@ -59,18 +60,23 @@
           <span id="brand-wordmark" class="wordmark-slot">CYBERDECK</span>
           <span id="conn-badge" class="mono conn-text" role="status" aria-live="polite">OFFLINE</span>
           <span id="kiosk-bat-badge" class="mono tag hidden"></span>
+          <div id="topbar-tally" class="topbar-tally hidden" role="status" aria-live="polite"></div>
         </div>
         <div class="tabs-cluster">
           <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
+          <div id="fleet-switcher" class="fleet-switcher hidden" role="group" aria-label="Fleet host switcher"></div>
           <button id="btn-sync-host" class="btn btn-pill btn-sync-host" type="button" title="Sync active page to host (requires ops:admin + ARMED)">SYNC HOST</button>
         </div>
         <div class="topbar-right">
           <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false">LOCKED</button>
+          <button id="btn-sound" class="btn btn-pill" type="button" aria-pressed="false" title="Toggle tactile audio feedback">SFX</button>
           <div class="theme-picker">
             <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme">DARK</button>
             <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme presets"></div>
           </div>
-          <button id="btn-oled" class="btn btn-circle" type="button" title="Ambient Clock (AOD)" aria-label="Ambient dot-matrix clock"></button>
+          <button id="btn-theme-studio" class="btn btn-circle" type="button" title="Theme Studio & Deck Card Export" aria-label="Open Theme Studio"></button>
+          <button id="btn-qr-share" class="btn btn-circle" type="button" title="Share text or file via QR" aria-label="Open QR Share"></button>
+          <button id="btn-oled" class="btn btn-circle" type="button" title="Ambient Standby Carousel (AOD)" aria-label="Ambient standby carousel"></button>
           <button id="btn-edit" class="btn btn-circle" type="button" title="Edit Deck Layout" aria-label="Edit deck layout" aria-pressed="false"></button>
           <button id="btn-legacy" class="btn btn-circle" type="button" title="Switch to Legacy ES5 UI" aria-label="Switch to Legacy ES5 UI"></button>
         </div>
@@ -131,10 +137,124 @@
     </aside>
   </div>
 
+  <div id="theme-studio-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Theme Studio">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="mono"><strong>THEME STUDIO</strong> // ACCENTS &amp; DECK CARD</span>
+        <button id="btn-ts-close" class="btn btn-pill" type="button">CLOSE</button>
+      </div>
+      <div class="ts-grid">
+        <label class="editor-field">
+          <span class="editor-field-lbl">BASE THEME</span>
+          <select id="ts-base-theme" class="select-ctrl mono">
+            <option value="dark">DARK</option>
+            <option value="light">LIGHT</option>
+            <option value="braun">BRAUN</option>
+            <option value="field">FIELD</option>
+            <option value="eink">EINK</option>
+          </select>
+        </label>
+        <label class="editor-field">
+          <span class="editor-field-lbl">DOT DENSITY</span>
+          <select id="ts-dot-density" class="select-ctrl mono">
+            <option value="sparse">SPARSE</option>
+            <option value="normal">NORMAL</option>
+            <option value="dense">DENSE</option>
+          </select>
+        </label>
+        <label class="editor-field">
+          <span class="editor-field-lbl">CORNER RADIUS (<span id="ts-radius-val">1.00X</span>)</span>
+          <input id="ts-radius-scale" type="range" min="0" max="1.5" step="0.05" value="1" />
+        </label>
+        <label class="editor-field">
+          <span class="editor-field-lbl">FONT SCALE (<span id="ts-font-val">100%</span>)</span>
+          <input id="ts-font-scale" type="range" min="0.85" max="1.25" step="0.05" value="1" />
+        </label>
+      </div>
+      <div class="editor-field">
+        <span class="editor-field-lbl">ACCENT PRESETS</span>
+        <div id="ts-accent-presets" class="ts-presets-row"></div>
+      </div>
+      <div class="fader-row">
+        <input id="ts-accent-hex" class="input mono" type="text" maxlength="7" placeholder="#D71921" aria-label="Custom accent hex color" />
+        <button id="btn-ts-apply-hex" class="btn btn-pill" type="button">APPLY HEX</button>
+      </div>
+      <div class="dotted-divider"></div>
+      <div class="modal-actions-row">
+        <button id="btn-ts-export" class="btn btn-pill" type="button">EXPORT .CYBERDECK-THEME.JSON</button>
+        <label class="btn btn-pill file-upload-btn" for="ts-import-file">
+          <span>IMPORT THEME</span>
+          <input id="ts-import-file" class="file-overlay" type="file" accept=".json,.cyberdeck-theme.json" aria-label="Import .cyberdeck-theme.json file" />
+        </label>
+        <button id="btn-ts-reset" class="btn btn-pill" type="button">RESET</button>
+      </div>
+      <div class="modal-actions-row">
+        <button id="btn-export-card-svg" class="btn btn-crimson btn-pill" type="button">EXPORT DECK CARD (SVG)</button>
+        <button id="btn-export-card-png" class="btn btn-pill" type="button">EXPORT DECK CARD (PNG)</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="qr-share-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="QR Ephemeral Share">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="mono"><strong>QR SHARE</strong> // 5-MIN EPHEMERAL LAN HANDOFF</span>
+        <button id="btn-qr-close" class="btn btn-pill" type="button">CLOSE</button>
+      </div>
+      <label class="field-label" for="qr-share-text">TEXT / SNIPPET TO SHARE</label>
+      <textarea id="qr-share-text" class="input mono qr-textarea" rows="3" placeholder="Paste text, URL, or prompt..."></textarea>
+      <label class="field-label" for="qr-share-file">OR FILEDROP FILENAME (SANDBOXED)</label>
+      <input id="qr-share-file" class="input mono" type="text" placeholder="e.g. build-log.txt" />
+      <div class="modal-actions-row">
+        <button id="btn-qr-generate" class="btn btn-crimson btn-pill" type="button">GENERATE QR</button>
+      </div>
+      <div class="qr-preview-box">
+        <img id="qr-share-img" class="qr-img hidden" alt="Ephemeral share QR code" />
+        <p id="qr-share-url" class="mono tiny"></p>
+        <p id="qr-share-status" class="mono tiny muted">Ephemeral 5-minute LAN share token.</p>
+      </div>
+    </div>
+  </div>
+
   <div id="hud-toast" class="hud-toast mono tiny hidden" role="status" aria-live="polite"></div>
 
-  <div id="oled-screen" class="oled-screen hidden" role="dialog" aria-modal="true" aria-label="Ambient dot-matrix clock" tabindex="-1">
-    <canvas id="oled-clock" width="420" height="420" class="glyph-dial-canvas"></canvas>
+  <div id="oled-screen" class="oled-screen hidden" role="dialog" aria-modal="true" aria-label="Ambient standby carousel" tabindex="-1">
+    <div id="oled-stage" class="oled-stage">
+      <div class="oled-slide" data-slide="clock">
+        <canvas id="oled-clock" width="420" height="420" class="glyph-dial-canvas"></canvas>
+        <p id="oled-clock-sub" class="mono tiny muted aod-hint">AMBIENT STANDBY // OLED SAFE</p>
+      </div>
+      <div class="oled-slide hidden" data-slide="vitals">
+        <div class="oled-vitals-grid">
+          <canvas id="oled-g-cpu" width="160" height="150"></canvas>
+          <canvas id="oled-g-gpu" width="160" height="150"></canvas>
+          <canvas id="oled-g-mem" width="160" height="150"></canvas>
+          <canvas id="oled-g-dsk" width="160" height="150"></canvas>
+        </div>
+      </div>
+      <div class="oled-slide hidden" data-slide="media">
+        <canvas id="oled-media-vinyl" width="180" height="180"></canvas>
+        <div id="oled-media-title" class="mono oled-media-title">NO ACTIVE MEDIA</div>
+        <div id="oled-media-artist" class="mono tiny muted">STANDBY</div>
+        <canvas id="oled-media-vu" width="320" height="24"></canvas>
+      </div>
+      <div class="oled-slide hidden" data-slide="fleet">
+        <div id="oled-fleet-list" class="oled-fleet-list"></div>
+        <div id="oled-budget-text" class="mono tiny muted">DAILY BURN: 0 TOK // $0.00</div>
+        <canvas id="oled-budget-bar" width="320" height="18"></canvas>
+      </div>
+      <div class="oled-slide hidden" data-slide="system">
+        <canvas id="oled-sys-banner" width="340" height="56"></canvas>
+        <p id="oled-sys-stats" class="mono tiny muted oled-sys-stats">ENV // NOMINAL</p>
+      </div>
+    </div>
+    <div id="oled-slide-dots" class="oled-slide-dots"></div>
+    <div class="oled-controls">
+      <button id="btn-oled-prev" class="btn btn-pill" type="button">PREV</button>
+      <button id="btn-oled-dim" class="btn btn-pill" type="button" aria-pressed="false">NIGHT DIM: AUTO</button>
+      <button id="btn-oled-next" class="btn btn-pill" type="button">NEXT</button>
+      <button id="btn-oled-wake" class="btn btn-crimson btn-pill" type="button">WAKE</button>
+    </div>
     <p id="oled-kiosk-meta" class="mono tiny muted aod-hint hidden"></p>
     <p class="mono tiny muted aod-hint">TAP ANYWHERE TO WAKE</p>
   </div>

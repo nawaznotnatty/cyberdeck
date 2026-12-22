@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 	"time"
 
@@ -272,6 +273,25 @@ func TestComputeEInkDirtyRectsAllLayouts(t *testing.T) {
 			t.Fatalf("expected telemetry region in narrow hud, got %+v", rects)
 		}
 		assertAllChangedPixelsCovered(t, img0, img1, rects)
+
+		// SplitFlapRows update when < 3 agent tiles are shown must cover [386, h-62).
+		sfBase := EInkOptions{
+			Width: 800, Height: 480, Theme: "eink", Layout: "agent", HostState: "active", Now: fixed,
+			Tiles: map[string]domain.AgentTileStatus{
+				"a1": {TileID: "a1", AgentName: "Coder", State: "running", Progress: 40},
+				"a2": {TileID: "a2", AgentName: "Audit", State: "idle", Progress: 10},
+			},
+			SplitFlapRows: []string{"ROW 1 ALPHA", "ROW 2 BETA", "ROW 3 GAMMA", "ROW 4 DELTA"},
+		}
+		sf0 := renderTestPaletted(t, sfBase)
+		sfNext := sfBase
+		sfNext.SplitFlapRows = []string{"ROW 1 ALPHA", "ROW 2 BETA", "ROW 3 GAMMA", "ROW 4 OMEGA-CHANGED"}
+		sf1 := renderTestPaletted(t, sfNext)
+		sfRects := ComputeEInkDirtyRects(sf0, sf1, "agent", false)
+		if _, ok := hasDirtyRegion(sfRects, "agent-extra"); !ok {
+			t.Fatalf("expected agent-extra dirty rect for SplitFlapRows row 4 update, got %+v", sfRects)
+		}
+		assertAllChangedPixelsCovered(t, sf0, sf1, sfRects)
 	})
 
 	t.Run("focus", func(t *testing.T) {
@@ -333,6 +353,25 @@ func TestComputeEInkDirtyRectsAllLayouts(t *testing.T) {
 			t.Fatalf("did not expect agent-0 dirty rect, got %+v", rects)
 		}
 		assertAllChangedPixelsCovered(t, img0, img1, rects)
+
+		// SplitFlapRows update when < 3 agent tiles are shown must cover [386, h-62).
+		sfBase := EInkOptions{
+			Width: 800, Height: 480, Theme: "eink", Layout: "agent", HostState: "active", Now: fixed,
+			Tiles: map[string]domain.AgentTileStatus{
+				"a1": {TileID: "a1", AgentName: "Coder", State: "running", Progress: 40},
+				"a2": {TileID: "a2", AgentName: "Audit", State: "idle", Progress: 10},
+			},
+			SplitFlapRows: []string{"ROW 1 ALPHA", "ROW 2 BETA", "ROW 3 GAMMA", "ROW 4 DELTA"},
+		}
+		sf0 := renderTestPaletted(t, sfBase)
+		sfNext := sfBase
+		sfNext.SplitFlapRows = []string{"ROW 1 ALPHA", "ROW 2 BETA", "ROW 3 GAMMA", "ROW 4 OMEGA-CHANGED"}
+		sf1 := renderTestPaletted(t, sfNext)
+		sfRects := ComputeEInkDirtyRects(sf0, sf1, "agent", false)
+		if _, ok := hasDirtyRegion(sfRects, "agent-extra"); !ok {
+			t.Fatalf("expected agent-extra dirty rect for SplitFlapRows row 4 update, got %+v", sfRects)
+		}
+		assertAllChangedPixelsCovered(t, sf0, sf1, sfRects)
 	})
 
 	t.Run("radar", func(t *testing.T) {
@@ -401,5 +440,208 @@ func TestComputeEInkDirtyRectsNarrowW240HeaderBounds(t *testing.T) {
 			t.Fatalf("state=%s header dirty rect %+v escaped y [14, 64)", nextState, hdr)
 		}
 		assertAllChangedPixelsCovered(t, prev, cur, rects)
+	}
+}
+
+func TestRenderEInkParityExpansionFeatures(t *testing.T) {
+	t.Parallel()
+	fixed := time.Date(2026, 12, 20, 14, 35, 0, 0, time.UTC)
+	glyph := &domain.GlyphAnimation{
+		TileID: "g1",
+		Name:   "rocket",
+		Frames: []domain.GlyphFrame{{
+			Pixels: []string{
+				".......##.......",
+				"......####......",
+				".....######.....",
+				".....##RR##.....",
+				"....###RR###....",
+				"....########....",
+				"....########....",
+				"...##########...",
+				"..############..",
+				"..###.####.###..",
+				".###..####..###.",
+				".##...####...##.",
+				"......R..R......",
+				".....RR..RR.....",
+				"......RRRR......",
+				".......RR.......",
+			},
+		}},
+	}
+	beacon := &domain.BeaconStatus{
+		TileID:   "b1",
+		State:    "fail",
+		Command:  "go test ./...",
+		ExitCode: 1,
+	}
+	budget := &domain.DailyAgentBudget{
+		Day:          "2026-12-20",
+		TotalTokens:  12400,
+		TotalCostUSD: 1.45,
+	}
+
+	base := EInkOptions{
+		Width:         800,
+		Height:        480,
+		Theme:         "eink",
+		HostState:     "active",
+		Now:           fixed,
+		InMeeting:     true,
+		NextMeeting:   "15:00 DESIGN",
+		Tally:         domain.TallyState{OnAir: true, OnCall: true},
+		ActiveGlyph:   glyph,
+		ActiveBeacon:  beacon,
+		SplitFlapRows: []string{"CPU 45% MEM 52%", "CLAUDE RUNNING", "STATUS: IN MEETING", "MAIN +12/-4"},
+		DailyBudget:   budget,
+		Telemetry: domain.TelemetrySnapshot{
+			CPUPercent: 45, MemPercent: 52, GPUPercent: 30, DiskPercent: 40,
+			CPUCores: []float64{20, 40, 95, 60, 15, 33, 92, 50},
+		},
+	}
+
+	var prevKey string
+	for _, layout := range []string{"hud", "focus", "agent", "radar"} {
+		opts := base
+		opts.Layout = layout
+		data, etag, _, err := RenderEInkFrameWithMeta(opts)
+		if err != nil {
+			t.Fatalf("layout %s failed: %v", layout, err)
+		}
+		if len(data) > 90*1024 {
+			t.Fatalf("layout %s PNG size %d > 90KB", layout, len(data))
+		}
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatalf("layout %s decode failed: %v", layout, err)
+		}
+		pal, ok := img.ColorModel().(color.Palette)
+		if !ok || len(pal) != 6 {
+			t.Fatalf("layout %s expected 6-color palette, got ok=%v len=%d", layout, ok, len(pal))
+		}
+		k := einkCacheKey(opts)
+		if k == prevKey || etag == "" {
+			t.Fatalf("expected distinct cache key and non-empty etag for layout %s", layout)
+		}
+		prevKey = k
+	}
+
+	// Cache key must invalidate when new EInkOptions fields change.
+	k0 := einkCacheKey(base)
+	changed := base
+	changed.InMeeting = false
+	if einkCacheKey(changed) == k0 {
+		t.Fatal("einkCacheKey did not invalidate on InMeeting change")
+	}
+	changed = base
+	changed.NextMeeting = "16:00 SYNC"
+	if einkCacheKey(changed) == k0 {
+		t.Fatal("einkCacheKey did not invalidate on NextMeeting change")
+	}
+	changed = base
+	changed.Tally.OnAir = false
+	if einkCacheKey(changed) == k0 {
+		t.Fatal("einkCacheKey did not invalidate on Tally change")
+	}
+	changed = base
+	changed.SplitFlapRows = []string{"ROW1"}
+	if einkCacheKey(changed) == k0 {
+		t.Fatal("einkCacheKey did not invalidate on SplitFlapRows change")
+	}
+}
+
+func TestRenderEInkHeaderBadgesFitBothActive(t *testing.T) {
+	t.Parallel()
+	fixed := time.Date(2026, 12, 20, 14, 35, 0, 0, time.UTC)
+	dateStr := "SUN 20 DEC 2026"
+
+	countAccent := func(img *image.Paletted, x0, x1, y0, y1 int) int {
+		n := 0
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				if img.ColorIndexAt(x, y) == 5 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	for _, hostState := range []string{"active", "sleeping"} {
+		rightLabel := strings.ToUpper(hostState) + "  " + dateStr
+		rightX := 800 - 28 - len(rightLabel)*12
+		leftMaxX := rightX - 8
+
+		for _, layout := range []string{"hud", "focus", "agent", "radar"} {
+			titleEndX := 50 + (len("CYBERDECK // ")+len(layout))*12
+			base := EInkOptions{
+				Width: 800, Height: 480, Theme: "eink", Layout: layout, HostState: hostState, Now: fixed,
+			}
+			imgNone := renderTestPaletted(t, base)
+
+			meetOpts := base
+			meetOpts.InMeeting = true
+			imgMeet := renderTestPaletted(t, meetOpts)
+
+			airOpts := base
+			airOpts.Tally.OnAir = true
+			imgAir := renderTestPaletted(t, airOpts)
+
+			bothOpts := base
+			bothOpts.InMeeting = true
+			bothOpts.Tally.OnAir = true
+			imgBoth := renderTestPaletted(t, bothOpts)
+
+			noneAcc := countAccent(imgNone, titleEndX, leftMaxX, 14, 64)
+			meetAcc := countAccent(imgMeet, titleEndX, leftMaxX, 14, 64)
+			airAcc := countAccent(imgAir, titleEndX, leftMaxX, 14, 64)
+			bothAcc := countAccent(imgBoth, titleEndX, leftMaxX, 14, 64)
+
+			if meetAcc <= noneAcc || airAcc <= noneAcc {
+				t.Fatalf("layout=%s state=%s expected individual badge pixels > none (none=%d meet=%d air=%d)",
+					layout, hostState, noneAcc, meetAcc, airAcc)
+			}
+			// Verify both badges rendered as distinct non-empty accent clusters separated by a >= 8px gap.
+			gapFound := false
+			firstClusterAcc := 0
+			secondClusterAcc := 0
+			inGap := false
+			gapRun := 0
+			seenFirst := false
+			for x := titleEndX; x < leftMaxX; x++ {
+				colAcc := countAccent(imgBoth, x, x+1, 14, 64)
+				if colAcc > 0 {
+					if !seenFirst {
+						seenFirst = true
+					}
+					if inGap && gapRun >= 8 {
+						gapFound = true
+					}
+					inGap = false
+					gapRun = 0
+					if gapFound {
+						secondClusterAcc += colAcc
+					} else {
+						firstClusterAcc += colAcc
+					}
+				} else if seenFirst && !gapFound {
+					inGap = true
+					gapRun++
+				}
+			}
+			if !gapFound || firstClusterAcc == 0 || secondClusterAcc == 0 {
+				t.Fatalf("layout=%s state=%s expected both [IN MEETING] and ON AIR clusters (first=%d second=%d gap=%v total=%d)",
+					layout, hostState, firstClusterAcc, secondClusterAcc, gapFound, bothAcc)
+			}
+
+			for y := 14; y < 64; y++ {
+				for x := leftMaxX; x < 800-14; x++ {
+					if imgBoth.ColorIndexAt(x, y) != imgNone.ColorIndexAt(x, y) {
+						t.Fatalf("layout=%s state=%s header badge overflowed leftMaxX=%d at (%d,%d)", layout, hostState, leftMaxX, x, y)
+					}
+				}
+			}
+		}
 	}
 }

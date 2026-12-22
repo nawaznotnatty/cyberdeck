@@ -15,6 +15,11 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 		http.Error(w, "mirror unavailable", http.StatusNotImplemented)
 		return
 	}
+	cropRect, err := ParseCropParam(r.URL.Query().Get("crop"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -41,11 +46,24 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 	ticker := time.NewTicker(time.Second / time.Duration(fps))
 	defer ticker.Stop()
 
+	wroteFrame := false
 	for {
 		jpg, err := p.CaptureJPEG(r.Context(), maxW, quality)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			if !wroteFrame {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			}
 			return
+		}
+		if cropRect.W > 0 && cropRect.H > 0 {
+			cropped, cropErr := CropJPEG(jpg, cropRect, quality)
+			if cropErr != nil {
+				if !wroteFrame {
+					http.Error(w, cropErr.Error(), http.StatusBadRequest)
+				}
+				return
+			}
+			jpg = cropped
 		}
 		if _, err := fmt.Fprintf(w, "--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", boundary, len(jpg)); err != nil {
 			return
@@ -56,6 +74,7 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 		if _, err := w.Write([]byte("\r\n")); err != nil {
 			return
 		}
+		wroteFrame = true
 		flusher.Flush()
 
 		select {

@@ -15,12 +15,15 @@ import (
 
 // MetricStore combines a bounded in-memory ring buffer with pure-Go SQLite WAL persistence.
 type MetricStore struct {
-	mu      sync.RWMutex
-	ring    []domain.TelemetrySnapshot
-	maxRing int
-	head    int
-	count   int
-	db      *sql.DB
+	mu             sync.RWMutex
+	agentMu        sync.Mutex
+	ring           []domain.TelemetrySnapshot
+	maxRing        int
+	head           int
+	count          int
+	lastTileTokens map[string]int64
+	lastTileCost   map[string]float64
+	db             *sql.DB
 }
 
 // OpenMetricStore initializes the ring buffer and SQLite WAL database under stateDir.
@@ -55,6 +58,22 @@ func OpenMetricStore(stateDir string, maxRing int) (*MetricStore, error) {
 			load1 REAL NOT NULL
 		);`,
 		"CREATE INDEX IF NOT EXISTS idx_telemetry_ts ON telemetry(ts);",
+		`CREATE TABLE IF NOT EXISTS agent_usage (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			ts INTEGER NOT NULL,
+			tile_id TEXT NOT NULL,
+			agent_name TEXT NOT NULL,
+			model TEXT NOT NULL,
+			repo TEXT NOT NULL,
+			branch TEXT NOT NULL,
+			tokens_delta INTEGER NOT NULL,
+			tokens_total INTEGER NOT NULL,
+			cost_delta REAL NOT NULL,
+			cost_total REAL NOT NULL,
+			state TEXT NOT NULL
+		);`,
+		"CREATE INDEX IF NOT EXISTS idx_agent_usage_ts ON agent_usage(ts);",
+		"CREATE INDEX IF NOT EXISTS idx_agent_usage_tile ON agent_usage(tile_id, ts);",
 	}
 	for _, q := range pragmas {
 		if _, err := db.Exec(q); err != nil {
@@ -62,10 +81,17 @@ func OpenMetricStore(stateDir string, maxRing int) (*MetricStore, error) {
 			return nil, fmt.Errorf("init metric schema (%s): %w", q, err)
 		}
 	}
+	lastTokens, lastCost, err := loadLatestAgentTileTotals(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("seed agent usage totals: %w", err)
+	}
 	return &MetricStore{
-		ring:    make([]domain.TelemetrySnapshot, maxRing),
-		maxRing: maxRing,
-		db:      db,
+		ring:           make([]domain.TelemetrySnapshot, maxRing),
+		maxRing:        maxRing,
+		lastTileTokens: lastTokens,
+		lastTileCost:   lastCost,
+		db:             db,
 	}, nil
 }
 

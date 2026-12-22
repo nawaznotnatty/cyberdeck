@@ -100,7 +100,72 @@ func (e *Engine) execTriggerStep(ctx context.Context, step domain.TriggerStep) {
 	case "audio.mute":
 		if e.bundle.Audio != nil {
 			muted := toBool(step.Value)
-			_ = e.bundle.Audio.SetMasterMute(ctx, muted)
+			if err := e.bundle.Audio.SetMasterMute(ctx, muted); err == nil {
+				e.mu.Lock()
+				e.tallyMuted = muted
+				e.mu.Unlock()
+				e.RecomputeTally()
+			}
+		}
+	case "set_glyph":
+		tileID := strings.TrimSpace(step.Target)
+		if tileID == "" {
+			tileID = "default"
+		}
+		preset := ""
+		if s, ok := step.Value.(string); ok {
+			preset = s
+		} else if m, ok := step.Value.(map[string]any); ok {
+			preset, _ = m["preset"].(string)
+		} else if step.Params != nil {
+			preset, _ = step.Params["preset"].(string)
+		}
+		if frames, ok := GlyphPreset(preset); ok {
+			_, _ = e.SetGlyph(domain.GlyphAnimation{
+				TileID: tileID,
+				Name:   preset,
+				Loop:   true,
+				Frames: frames,
+			})
+		} else if m, ok := step.Value.(map[string]any); ok {
+			if raw, err := json.Marshal(m); err == nil {
+				var anim domain.GlyphAnimation
+				if json.Unmarshal(raw, &anim) == nil {
+					if anim.TileID == "" {
+						anim.TileID = tileID
+					}
+					_, _ = e.SetGlyph(anim)
+				}
+			}
+		}
+	case "set_beacon":
+		tileID := strings.TrimSpace(step.Target)
+		if tileID == "" {
+			tileID = "default"
+		}
+		src := step.Params
+		if m, ok := step.Value.(map[string]any); ok {
+			src = m
+		}
+		if src != nil {
+			st, _ := src["state"].(string)
+			cmd, _ := src["command"].(string)
+			lastLine, _ := src["lastLine"].(string)
+			exitCode := parseIntParam(src, "exitCode")
+			durMs := int64(parseIntParam(src, "durationMs"))
+			_, _ = e.SetBeacon(domain.BeaconStatus{
+				TileID:     tileID,
+				State:      st,
+				Command:    cmd,
+				ExitCode:   exitCode,
+				DurationMs: durMs,
+				LastLine:   lastLine,
+			})
+		} else if s, ok := step.Value.(string); ok && s != "" {
+			_, _ = e.SetBeacon(domain.BeaconStatus{
+				TileID: tileID,
+				State:  s,
+			})
 		}
 	case "macro.exec":
 		_, _ = e.ExecuteAllowlistedAction(ctx, step.Target)
@@ -219,6 +284,37 @@ func (e *Engine) runMacroByIDWithGuard(ctx context.Context, macroMap map[string]
 					return "", err
 				}
 				outputs = append(outputs, "note:"+entry.ID)
+			case "glyph":
+				tileID := strings.TrimSpace(step.Target)
+				preset := ""
+				if len(step.Args) > 0 {
+					preset = strings.TrimSpace(step.Args[0])
+				}
+				if preset == "" {
+					if _, ok := GlyphPreset(tileID); ok {
+						preset = tileID
+						tileID = "default"
+					}
+				}
+				if tileID == "" {
+					tileID = "default"
+				}
+				if preset == "" {
+					preset = "pulse"
+				}
+				frames, ok := GlyphPreset(preset)
+				if !ok {
+					return "", fmt.Errorf("unknown glyph preset %q", preset)
+				}
+				if _, err := e.SetGlyph(domain.GlyphAnimation{
+					TileID: tileID,
+					Name:   preset,
+					Loop:   true,
+					Frames: frames,
+				}); err != nil {
+					return "", err
+				}
+				outputs = append(outputs, "glyph:"+tileID+":"+preset)
 			case "delay":
 				d := time.Duration(step.DelayMs) * time.Millisecond
 				if d < 0 {
@@ -311,13 +407,27 @@ func (e *Engine) execMacroAudioStep(ctx context.Context, step domain.MacroStep) 
 		if err != nil {
 			return err
 		}
-		return e.bundle.Audio.SetMasterMute(ctx, !st.MasterMuted)
+		if err := e.bundle.Audio.SetMasterMute(ctx, !st.MasterMuted); err != nil {
+			return err
+		}
+		e.mu.Lock()
+		e.tallyMuted = !st.MasterMuted
+		e.mu.Unlock()
+		e.RecomputeTally()
+		return nil
 	case "mute", "unmute":
 		muted := step.Target == "mute"
 		if len(step.Args) > 0 && step.Args[0] != "" && step.Args[0] != "master" {
 			return e.bundle.Audio.SetAppMute(ctx, step.Args[0], muted)
 		}
-		return e.bundle.Audio.SetMasterMute(ctx, muted)
+		if err := e.bundle.Audio.SetMasterMute(ctx, muted); err != nil {
+			return err
+		}
+		e.mu.Lock()
+		e.tallyMuted = muted
+		e.mu.Unlock()
+		e.RecomputeTally()
+		return nil
 	case "volume":
 		if len(step.Args) == 0 {
 			return errors.New("audio volume step requires value argument")
@@ -402,16 +512,19 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 		}
 		deck := e.store.GetDeck()
 		highRisk, hrErr := macroRequiresArm(req.Target, 0, make(map[string]bool), deck.MacroIndex())
+		if hrErr != nil {
+			return nil, http.StatusBadRequest, hrErr
+		}
 		if highRisk {
+			if !dev.HasScope(domain.ScopeOpsAdmin) {
+				return nil, http.StatusForbidden, errors.New("missing scope ops:admin")
+			}
 			e.mu.RLock()
 			verify := e.onArmVerify
 			e.mu.RUnlock()
 			if verify == nil || !verify(req.ArmToken, dev.Device.ID, domain.ScopeOpsAdmin) {
 				return nil, http.StatusForbidden, errors.New("high-risk macro requires ARMED interlock for ops:admin")
 			}
-		}
-		if hrErr != nil {
-			return nil, http.StatusBadRequest, hrErr
 		}
 		out, err := e.runMacroByID(ctx, deck, req.Target)
 		if err != nil {
@@ -449,6 +562,10 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 			}
 		}
 		st, _ := e.bundle.Audio.State(ctx)
+		e.mu.Lock()
+		e.tallyMuted = st.MasterMuted
+		e.mu.Unlock()
+		e.RecomputeTally()
 		return st, http.StatusOK, nil
 
 	case "audio.state":
@@ -775,6 +892,82 @@ func (e *Engine) HandleCommand(ctx context.Context, dev transport.DeviceContext,
 	case "state.sync":
 		return e.StateSyncPayload(dev.Device.ID), http.StatusOK, nil
 
+	case "snippet.exec":
+		return e.execSnippetCommand(ctx, dev, req)
+
+	case "wol.wake":
+		return e.execWoLCommand(ctx, dev, req)
+
+	case "safety.exec":
+		return e.execSafetyCommand(ctx, dev, req)
+
+	case "focus.cmd":
+		act := strings.TrimSpace(req.Target)
+		if act == "" {
+			act, _ = req.Params["action"].(string)
+		}
+		if strings.EqualFold(act, "status") || act == "" {
+			if !dev.HasScope(domain.ScopeHUDView) {
+				return nil, http.StatusForbidden, errors.New("missing scope hud:view")
+			}
+			return e.Focus(), http.StatusOK, nil
+		}
+		if !dev.HasScope(domain.ScopeMacrosExec) {
+			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
+		}
+		st, err := e.SetFocusAction(ctx, act, req.Params)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return st, http.StatusOK, nil
+
+	case "tally.set":
+		if !dev.HasScope(domain.ScopeMacrosExec) {
+			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
+		}
+		return e.SetTally(req.Params), http.StatusOK, nil
+
+	case "obs.cmd":
+		if !dev.HasScope(domain.ScopeMacrosExec) {
+			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
+		}
+		snap, code, err := e.ExecOBSCommand(ctx, req.Target, req.Params)
+		if err != nil {
+			return nil, code, err
+		}
+		return snap, http.StatusOK, nil
+
+	case "mqtt.scene":
+		if !dev.HasScope(domain.ScopeMacrosExec) {
+			return nil, http.StatusForbidden, errors.New("missing scope macros:exec")
+		}
+		sceneID := strings.TrimSpace(req.Target)
+		if sceneID == "" {
+			sceneID, _ = req.Params["sceneId"].(string)
+		}
+		snap, code, err := e.ExecMQTTScene(ctx, sceneID)
+		if err != nil {
+			return nil, code, err
+		}
+		return snap, http.StatusOK, nil
+
+	case "window.cmd":
+		return e.execWindowCommand(ctx, dev, req)
+
+	case "git.status":
+		if !dev.HasScope(domain.ScopeTelemetryRead) {
+			return nil, http.StatusForbidden, errors.New("missing scope telemetry:read")
+		}
+		widgetID, _ := req.Params["widgetId"].(string)
+		if widgetID == "" {
+			widgetID = req.Target
+		}
+		st, err := e.ReadGitStatus(ctx, widgetID)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		return st, http.StatusOK, nil
+
 	default:
 		return nil, http.StatusBadRequest, fmt.Errorf("unknown action: %q", req.Action)
 	}
@@ -861,7 +1054,9 @@ func (e *Engine) ApplyAudioProfile(ctx context.Context, deviceID, profileID stri
 	}
 	e.mu.Lock()
 	e.activeAudioProfiles[key] = profile.ID
+	e.tallyMuted = st.MasterMuted
 	e.mu.Unlock()
+	e.RecomputeTally()
 
 	if e.hub != nil {
 		e.hub.Publish(transport.Envelope{

@@ -2,10 +2,25 @@ import { DotShape } from "../../runtime/dotmatrix";
 import { ThemePalette } from "../../runtime/theme";
 import {
   AgentTileStatus,
+  AudioPeak,
   AudioRoutingProfile,
+  BeaconStatus,
+  CropRect,
+  DailyAgentBudget,
+  FleetHostRef,
+  FocusState,
+  GitStatus,
+  GlyphAnimation,
+  IntegrationConfig,
+  MQTTStateSnapshot,
   MultiSpanWidget,
+  OBSStateSnapshot,
+  PageDef,
+  SnippetDef,
+  TallyState,
   TelemetrySnapshot,
   WebRTCAnswerResponse,
+  WindowInfo,
 } from "../../runtime/types";
 import { DraftState, MirrorViewState, ViewportProfile } from "../store";
 
@@ -31,6 +46,21 @@ export interface TileContextState {
   readonly uploadStatus: string;
   readonly touchpadSens: number;
   readonly currentProfile: ViewportProfile;
+  readonly glyphs: Record<string, GlyphAnimation>;
+  readonly beacons: Record<string, BeaconStatus>;
+  readonly tally: TallyState;
+  readonly focus: FocusState;
+  readonly audioPeak: AudioPeak;
+  readonly agentBudget: DailyAgentBudget | null;
+  readonly obs: OBSStateSnapshot;
+  readonly mqtt: MQTTStateSnapshot;
+  readonly gitStatus: GitStatus | null;
+  readonly activeWindow: WindowInfo;
+  readonly activePage: PageDef | null;
+  readonly snippets: SnippetDef[];
+  readonly integrations: IntegrationConfig | undefined;
+  readonly fleetHosts: FleetHostRef[];
+  readonly armToken: string;
 }
 
 export interface TileContextActions {
@@ -58,7 +88,7 @@ export interface TileContextActions {
     extraHeaders?: Record<string, string>
   ): void;
   sendWebRTCOffer(
-    req: { type: string; sdp: string; display?: string; w?: number; fps?: number; q?: number },
+    req: { type: string; sdp: string; display?: string; w?: number; fps?: number; q?: number; crop?: CropRect },
     cb: (err: Error | null, status: number, data: WebRTCAnswerResponse | null) => void
   ): void;
   authQuery(): string;
@@ -79,6 +109,28 @@ export interface TileContextActions {
   setUploadState(isUploading: boolean, uploadStatus: string): void;
   setFiles(files: Array<{ name: string; size: number }>): void;
   syncVinylAnimation(): void;
+  resetArmUI(): void;
+  openQRShareModal(opts?: { text?: string; file?: string }): void;
+  setFocusState(next: FocusState): void;
+  setGitStatus(next: GitStatus): void;
+  setOBSState(next: OBSStateSnapshot): void;
+  setMQTTState(next: MQTTStateSnapshot): void;
+  setTallyState(next: TallyState): void;
+  focusPomodoro(
+    action: string,
+    params: Record<string, unknown> | null,
+    cb: (err: Error | null, status: number, data: FocusState | null) => void
+  ): void;
+  injectSnippet(
+    id: string,
+    armToken: string | undefined,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void;
+  wakeHost(
+    req: { hostId?: string; mac?: string; broadcast?: string },
+    armToken: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void;
 }
 
 export interface TileContextMeta {

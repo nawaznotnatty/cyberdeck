@@ -1,7 +1,10 @@
 import { CyberdeckClient } from "../runtime/client";
+import { AmbientController } from "./ambient";
 import { createIcon, setBtnContent } from "./icons";
 import { nativeKeepScreenOn, nativeVibrate, refreshNativeBadges } from "./native-bridge";
-import { AppStore, getTheme } from "./store";
+import { playSound } from "./soundpack";
+import { AppStore, getTheme, setRuntimeThemePack } from "./store";
+import { applyThemePackVars, persistThemePack } from "./theme-studio";
 import { syncVinylAnimation } from "./tiles/media-audio-tiles";
 import { invalidateClockCache, renderClocks, updateLiveMeters } from "./tiles/telemetry-tiles";
 import { el, showToast } from "./ui";
@@ -32,12 +35,17 @@ export function themeIconName(theme: string): string {
 }
 
 export interface ModalsController {
+  setAmbient(amb: AmbientController): void;
+  setOnArmChanged(fn: () => void): void;
+  setOnOpenThemeStudio(fn: () => void): void;
   renderThemeMenu(): void;
   toggleThemeMenu(): void;
   closeThemeMenu(opts?: { immediate?: boolean }): void;
   applyTheme(next: string): void;
   openAOD(): void;
   closeAOD(): void;
+  openQRShareModal(opts?: { text?: string; file?: string }): void;
+  closeQRShareModal(): void;
   renderApproval(): void;
   updateApprovalCountdown(): void;
   respondApproval(approved: boolean): void;
@@ -47,9 +55,29 @@ export interface ModalsController {
 }
 
 export function createModalsController(store: AppStore, client: CyberdeckClient): ModalsController {
+  let ambientCtrl: AmbientController | null = null;
+  let onArmChangedCb: (() => void) | null = null;
+  let onOpenThemeStudioCb: (() => void) | null = null;
+
+  const setAmbient = (amb: AmbientController): void => {
+    ambientCtrl = amb;
+  };
+  const setOnArmChanged = (fn: () => void): void => {
+    onArmChangedCb = fn;
+  };
+  const setOnOpenThemeStudio = (fn: () => void): void => {
+    onOpenThemeStudioCb = fn;
+  };
+
   const applyTheme = (next: string): void => {
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem(THEME_KEY, next);
+    if (store.state.activeThemePack) {
+      store.state.activeThemePack = { ...store.state.activeThemePack, baseTheme: next };
+      setRuntimeThemePack(store.state.activeThemePack);
+      applyThemePackVars(store.state.activeThemePack);
+      persistThemePack(store.state.activeThemePack);
+    }
     setBtnContent(el("btn-theme"), themeIconName(next), next.toUpperCase());
     invalidateClockCache();
     renderClocks(true);
@@ -110,6 +138,27 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       opt.appendChild(sw);
       frag.appendChild(opt);
     }
+    const studioOpt = document.createElement("button");
+    studioOpt.type = "button";
+    studioOpt.className = "theme-opt theme-studio-launch";
+    studioOpt.setAttribute("role", "menuitem");
+    const stLeft = document.createElement("span");
+    stLeft.className = "theme-opt-left";
+    const stName = document.createElement("span");
+    stName.className = "theme-opt-name";
+    stName.textContent = "THEME STUDIO // ACCENTS";
+    const stSub = document.createElement("span");
+    stSub.className = "theme-opt-sub";
+    stSub.textContent = "Export .cyberdeck-theme.json & Deck Card";
+    stLeft.appendChild(stName);
+    stLeft.appendChild(stSub);
+    studioOpt.appendChild(stLeft);
+    studioOpt.appendChild(createIcon("sliders", 16));
+    studioOpt.onclick = () => {
+      closeThemeMenu({ immediate: true });
+      if (onOpenThemeStudioCb) onOpenThemeStudioCb();
+    };
+    frag.appendChild(studioOpt);
     menu.appendChild(frag);
   };
 
@@ -148,6 +197,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         document.body.classList.add("aod-open");
         screen.focus();
         renderClocks(true);
+        if (ambientCtrl) ambientCtrl.onOpen();
       },
       { type: "aod-toggle" }
     );
@@ -157,6 +207,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     const screen = el("oled-screen");
     if (!screen || screen.classList.contains("hidden")) return;
     nativeKeepScreenOn(false);
+    if (ambientCtrl) ambientCtrl.onClose();
     runViewTransition(
       () => {
         screen.classList.add("hidden");
@@ -172,6 +223,35 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       },
       { type: "aod-toggle" }
     );
+  };
+
+  const closeQRShareModal = (): void => {
+    const modal = document.getElementById("qr-share-modal");
+    if (modal) modal.classList.add("hidden");
+  };
+
+  const openQRShareModal = (opts?: { text?: string; file?: string }): void => {
+    const modal = document.getElementById("qr-share-modal");
+    if (!modal) return;
+    const textInp = document.getElementById("qr-share-text") as HTMLTextAreaElement | null;
+    const fileInp = document.getElementById("qr-share-file") as HTMLInputElement | null;
+    const img = document.getElementById("qr-share-img") as HTMLImageElement | null;
+    const urlOut = document.getElementById("qr-share-url");
+    const statusOut = document.getElementById("qr-share-status");
+    if (textInp && typeof opts?.text === "string") textInp.value = opts.text;
+    if (fileInp && typeof opts?.file === "string") fileInp.value = opts.file;
+    if (img) {
+      img.removeAttribute("src");
+      img.classList.add("hidden");
+    }
+    if (urlOut) urlOut.textContent = "";
+    if (statusOut) statusOut.textContent = "Ephemeral 5-minute LAN share token.";
+    modal.classList.remove("hidden");
+
+    if (opts?.text || opts?.file) {
+      const genBtn = document.getElementById("btn-qr-generate");
+      if (genBtn) genBtn.click();
+    }
   };
 
   const updateApprovalCountdown = (): void => {
@@ -246,34 +326,54 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     setBtnContent(btn, "lock", "LOCKED");
     btn.setAttribute("aria-pressed", "false");
     btn.classList.remove("armed");
+    if (onArmChangedCb) onArmChangedCb();
   };
 
   const toggleArm = (): void => {
     nativeVibrate(15);
     const btn = el("btn-arm");
     if (store.state.armToken) {
+      playSound("click");
       client.requestJSON("POST", "/api/v1/interlock/lock", {}, () => {
         resetArmUI();
       });
       return;
     }
-    const scope = store.state.activePageId === "ops" ? "terminal:pty" : "ops:admin";
-    client.requestJSON("POST", "/api/v1/interlock/arm", { scope }, (err, _st, data) => {
-      if (err || !data || !data.armToken) {
-        setBtnContent(btn, "lock", "DENIED");
-        window.setTimeout(() => {
-          if (!store.state.armToken) setBtnContent(btn, "lock", "LOCKED");
-        }, 1200);
-        return;
-      }
-      store.state.armToken = data.armToken;
+    const applyArmed = (armToken: string): void => {
+      playSound("arm");
+      store.state.armToken = armToken;
       setBtnContent(btn, "unlock", "ARMED");
       btn.setAttribute("aria-pressed", "true");
       btn.classList.add("armed");
+      if (onArmChangedCb) onArmChangedCb();
       if (store.state.armTimer !== null) window.clearTimeout(store.state.armTimer);
       store.state.armTimer = window.setTimeout(() => {
         resetArmUI();
       }, 28000);
+    };
+    const showDenied = (): void => {
+      playSound("alert");
+      setBtnContent(btn, "lock", "DENIED");
+      window.setTimeout(() => {
+        if (!store.state.armToken) setBtnContent(btn, "lock", "LOCKED");
+      }, 1200);
+    };
+    client.requestJSON("POST", "/api/v1/interlock/arm", { scope: "ops:admin" }, (err, st, data) => {
+      if (!err && data && data.armToken) {
+        applyArmed(data.armToken);
+        return;
+      }
+      if (st === 403 && store.state.activePageId === "ops") {
+        client.requestJSON("POST", "/api/v1/interlock/arm", { scope: "terminal:pty" }, (fbErr, _fbSt, fbData) => {
+          if (!fbErr && fbData && fbData.armToken) {
+            applyArmed(fbData.armToken);
+            return;
+          }
+          showDenied();
+        });
+        return;
+      }
+      showDenied();
     });
   };
 
@@ -331,7 +431,11 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     });
 
     el("btn-oled").onclick = openAOD;
-    el("oled-screen").onclick = closeAOD;
+    el("oled-screen").onclick = (ev) => {
+      const target = ev.target as HTMLElement;
+      if (target && target.closest(".oled-controls, .oled-slide-dots")) return;
+      closeAOD();
+    };
     el("oled-screen").onkeydown = (ev) => {
       if (ev.key === "Escape" || ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
@@ -342,7 +446,53 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       if (ev.key === "Escape" && !el("oled-screen").classList.contains("hidden")) {
         closeAOD();
       }
+      if (ev.key === "Escape") {
+        closeQRShareModal();
+        const tsModal = document.getElementById("theme-studio-modal");
+        if (tsModal) tsModal.classList.add("hidden");
+      }
     });
+
+    const qrModal = document.getElementById("qr-share-modal");
+    const qrClose = document.getElementById("btn-qr-close");
+    const qrGen = document.getElementById("btn-qr-generate");
+    if (qrClose) qrClose.onclick = closeQRShareModal;
+    if (qrModal) {
+      qrModal.addEventListener("click", (ev) => {
+        if (ev.target === qrModal) closeQRShareModal();
+      });
+    }
+    if (qrGen) {
+      qrGen.onclick = () => {
+        const textInp = document.getElementById("qr-share-text") as HTMLTextAreaElement | null;
+        const fileInp = document.getElementById("qr-share-file") as HTMLInputElement | null;
+        const img = document.getElementById("qr-share-img") as HTMLImageElement | null;
+        const urlOut = document.getElementById("qr-share-url");
+        const statusOut = document.getElementById("qr-share-status");
+        const textVal = textInp ? textInp.value.trim() : "";
+        const fileVal = fileInp ? fileInp.value.trim() : "";
+        if (!textVal && !fileVal) {
+          showToast("Enter text or a filedrop filename to share", "error");
+          return;
+        }
+        client.createShareQR(
+          fileVal ? { file: fileVal } : { text: textVal },
+          (err, _st, res) => {
+            if (err || !res) {
+              if (statusOut) statusOut.textContent = "Share error: " + (err?.message || "failed");
+              showToast("QR share failed: " + (err?.message || "failed"), "error");
+              return;
+            }
+            if (img && res.qrPngDataUri) {
+              img.src = res.qrPngDataUri;
+              img.classList.remove("hidden");
+            }
+            if (urlOut) urlOut.textContent = res.url;
+            if (statusOut) statusOut.textContent = `EXPIRES: ${res.expiresAt}`;
+          }
+        );
+      };
+    }
 
     el("btn-arm").onclick = toggleArm;
     el("btn-approve").onclick = () => respondApproval(true);
@@ -352,12 +502,17 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
   };
 
   return {
+    setAmbient,
+    setOnArmChanged,
+    setOnOpenThemeStudio,
     renderThemeMenu,
     toggleThemeMenu,
     closeThemeMenu,
     applyTheme,
     openAOD,
     closeAOD,
+    openQRShareModal,
+    closeQRShareModal,
     renderApproval,
     updateApprovalCountdown,
     respondApproval,

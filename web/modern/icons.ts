@@ -29,6 +29,10 @@ const SVG_PATHS: Record<string, string> = {
   flip: '<polyline points="7,7 3,12 7,17"/><polyline points="17,7 21,12 17,17"/><line x1="12" y1="4" x2="12" y2="20" stroke-dasharray="2 2"/>',
   camera: '<path d="M4 8h4l2-2h4l2 2h4v11H4z"/><circle cx="12" cy="13.5" r="3"/>',
   sync: '<polyline points="17,4 20,7 17,10"/><path d="M4 11V9a2 2 0 0 1 2-2h14"/><polyline points="7,20 4,17 7,14"/><path d="M20 13v2a2 2 0 0 1-2 2H4"/>',
+  qr: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM19 14h2v2M14 19h2v2M19 19h2v2"/>',
+  shield: '<path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6z"/>',
+  sliders: '<line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/>',
+  server: '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="7" cy="17" r="1" fill="currentColor" stroke="none"/>',
 };
 
 export function createIcon(name: string, size = 18): SVGSVGElement {

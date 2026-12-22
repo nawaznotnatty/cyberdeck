@@ -15,6 +15,7 @@ import { createEmptyState, el, showToast } from "./ui";
 import { runViewTransition } from "./view-transition";
 
 const SPARK_METRICS = ["cpu", "mem", "disk", "gpu", "net_rx", "net_tx", "cpu_temp", "gpu_temp", "battery"];
+const DIAL_MODES = ["volume", "timeline", "zoom", "brightness", "windows"];
 const WIDGET_TYPES = Object.keys(KNOWN_WIDGET_TYPES);
 const ACTION_KINDS = ["none", "macro", "page", "audio", "media", "command", "plugin"];
 
@@ -380,6 +381,15 @@ export function createEditorController(
         if (w.type === "sparkline" || w.type === "gauge") {
           const curMetric = String(w.config?.metric || (w.type === "gauge" ? "mem" : "cpu"));
           coords.appendChild(makeSelect(w.id, i, "metric", "METRIC", SPARK_METRICS, curMetric));
+        } else if (w.type === "dial") {
+          const curMode = String(w.config?.mode || "volume");
+          coords.appendChild(makeSelect(w.id, i, "dialMode", "MODE", DIAL_MODES, curMode));
+        } else if (w.type === "git_status") {
+          coords.appendChild(makeText(w.id, i, "repoPath", "REPO PATH", String(w.config?.repoPath || "")));
+        } else if (w.type === "mirror_watch") {
+          coords.appendChild(makeText(w.id, i, "crop", "CROP X,Y,W,H", String(w.config?.crop || "0,0,480,320")));
+        } else if (w.type === "wol") {
+          coords.appendChild(makeText(w.id, i, "mac", "MAC", String(w.config?.mac || "")));
         }
 
         const actKind = (w.action && w.action.kind) || "none";
@@ -575,6 +585,22 @@ export function createEditorController(
       } else if (field === "metric") {
         if (!w.config) w.config = {};
         w.config.metric = target.value;
+        deps.syncRenderedDeckFromCanonical();
+      } else if (field === "dialMode") {
+        if (!w.config) w.config = {};
+        w.config.mode = target.value;
+        deps.syncRenderedDeckFromCanonical();
+      } else if (field === "repoPath") {
+        if (!w.config) w.config = {};
+        w.config.repoPath = target.value.trim();
+        deps.syncRenderedDeckFromCanonical();
+      } else if (field === "crop") {
+        if (!w.config) w.config = {};
+        w.config.crop = target.value.trim();
+        deps.syncRenderedDeckFromCanonical();
+      } else if (field === "mac") {
+        if (!w.config) w.config = {};
+        w.config.mac = target.value.trim();
         deps.syncRenderedDeckFromCanonical();
       } else if (field === "action") {
         const v = target.value;

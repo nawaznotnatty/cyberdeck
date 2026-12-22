@@ -109,6 +109,11 @@ type Deck struct {
 	AllowlistedMCP []string              `json:"allowlistedMcpActions"`
 	ServiceProbes  []ServiceProbe        `json:"serviceProbes,omitempty"`
 	AudioProfiles  []AudioRoutingProfile `json:"audioProfiles"`
+	ThemePack      *ThemePack            `json:"themePack,omitempty"`
+	Snippets       []SnippetDef          `json:"snippets,omitempty"`
+	Calendar       *CalendarConfig       `json:"calendar,omitempty"`
+	Integrations   *IntegrationConfig    `json:"integrations,omitempty"`
+	FleetHosts     []FleetHostRef        `json:"fleetHosts,omitempty"`
 	UpdatedAt      time.Time             `json:"updatedAt"`
 }
 
@@ -177,7 +182,7 @@ type Page struct {
 // MultiSpanWidget represents a tile occupying (col, row) spanning (colSpan, rowSpan) cells.
 type MultiSpanWidget struct {
 	ID        string         `json:"id"`
-	Type      string         `json:"type"` // button | toggle | fader | sparkline | gauge | media | mixer | touchpad | mirror | terminal | feed | agent_status | clock | files | notes | processes | sensors
+	Type      string         `json:"type"` // 33 canonical widget types (see IsValidWidgetType)
 	Title     string         `json:"title"`
 	Col       int            `json:"col"`
 	Row       int            `json:"row"`
@@ -248,7 +253,7 @@ type Trigger struct {
 
 // TriggerStep is a single step inside a trigger action sequence.
 type TriggerStep struct {
-	Kind   string         `json:"kind"` // page.select | set_var | set_tile | macro.exec | notify | audio.mute
+	Kind   string         `json:"kind"` // page.select | set_var | set_tile | set_glyph | set_beacon | macro.exec | notify | audio.mute
 	Target string         `json:"target,omitempty"`
 	Value  any            `json:"value,omitempty"`
 	Params map[string]any `json:"params,omitempty"`
@@ -256,7 +261,7 @@ type TriggerStep struct {
 
 // MacroStep defines a single action step inside a multi-step macro sequence.
 type MacroStep struct {
-	Kind    string   `json:"kind"` // macro | media | audio | note | delay
+	Kind    string   `json:"kind"` // macro | media | audio | note | delay | glyph
 	Target  string   `json:"target,omitempty"`
 	Args    []string `json:"args,omitempty"`
 	DelayMs int      `json:"delayMs,omitempty"` // [0..5000]
@@ -475,6 +480,13 @@ func (d *Deck) Validate() error {
 			if tr.MaxLoops < 0 || tr.MaxLoops > 10 {
 				return fmt.Errorf("trigger %q maxLoops %d out of range [0..10]", tr.ID, tr.MaxLoops)
 			}
+			for i, step := range tr.Actions {
+				switch step.Kind {
+				case "page.select", "set_var", "set_tile", "set_glyph", "set_beacon", "macro.exec", "notify", "audio.mute":
+				default:
+					return fmt.Errorf("trigger %q action[%d] invalid kind %q", tr.ID, i, step.Kind)
+				}
+			}
 		}
 	}
 	if len(d.ServiceProbes) > 32 {
@@ -515,7 +527,7 @@ func (d *Deck) Validate() error {
 		totalDelay := 0
 		for i, step := range m.Steps {
 			switch step.Kind {
-			case "macro", "media", "audio", "note", "delay":
+			case "macro", "media", "audio", "note", "delay", "glyph":
 			default:
 				return fmt.Errorf("macro %q step[%d] invalid kind %q", m.ID, i, step.Kind)
 			}
@@ -549,6 +561,23 @@ func (d *Deck) Validate() error {
 		if err := validateMacroGraph(m.ID, 0, make(map[string]bool), macroMap); err != nil {
 			return err
 		}
+	}
+	if d.ThemePack != nil {
+		if err := d.ThemePack.Validate(); err != nil {
+			return err
+		}
+	}
+	if err := validateSnippets(d.Snippets); err != nil {
+		return err
+	}
+	if err := validateAndNormalizeCalendar(d.Calendar); err != nil {
+		return err
+	}
+	if err := validateIntegrations(d.Integrations); err != nil {
+		return err
+	}
+	if err := validateFleetHosts(d.FleetHosts); err != nil {
+		return err
 	}
 	return nil
 }
@@ -600,6 +629,47 @@ func validateMacroGraph(id string, depth int, visiting map[string]bool, macroMap
 	return nil
 }
 
+var knownWidgetTypes = map[string]bool{
+	"button":         true,
+	"toggle":         true,
+	"fader":          true,
+	"sparkline":      true,
+	"gauge":          true,
+	"media":          true,
+	"mixer":          true,
+	"touchpad":       true,
+	"mirror":         true,
+	"terminal":       true,
+	"feed":           true,
+	"agent_status":   true,
+	"clock":          true,
+	"files":          true,
+	"notes":          true,
+	"processes":      true,
+	"sensors":        true,
+	"dial":           true,
+	"tally_vu":       true,
+	"safety_switch":  true,
+	"control_strip":  true,
+	"fleet_swimlane": true,
+	"git_status":     true,
+	"meeting_bar":    true,
+	"snippet_vault":  true,
+	"beacon":         true,
+	"mirror_watch":   true,
+	"split_flap":     true,
+	"glyph_matrix":   true,
+	"core_matrix":    true,
+	"obs_scene":      true,
+	"scene_bridge":   true,
+	"wol":            true,
+}
+
+// IsValidWidgetType reports whether t is one of the 33 canonical widget types.
+func IsValidWidgetType(t string) bool {
+	return knownWidgetTypes[t]
+}
+
 func validateWidget(w MultiSpanWidget, cols, rows int, seen map[string]bool) error {
 	if strings.TrimSpace(w.ID) == "" {
 		return errors.New("widget id is required")
@@ -610,6 +680,9 @@ func validateWidget(w MultiSpanWidget, cols, rows int, seen map[string]bool) err
 	seen[w.ID] = true
 	if strings.TrimSpace(w.Type) == "" {
 		return errors.New("widget type is required")
+	}
+	if !IsValidWidgetType(w.Type) {
+		return fmt.Errorf("unknown widget type %q", w.Type)
 	}
 	if w.ColSpan < 1 {
 		w.ColSpan = 1

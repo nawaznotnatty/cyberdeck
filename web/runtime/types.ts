@@ -19,7 +19,7 @@ export interface ProcessStat {
 export type AgentStepStatus = "running" | "done" | "error" | "info";
 export type AgentState = "idle" | "running" | "blocked" | "done" | "error";
 export type ApprovalStatus = "pending" | "approved" | "denied" | "timeout";
-export type MacroStepKind = "macro" | "media" | "audio" | "note" | "delay";
+export type MacroStepKind = "macro" | "media" | "audio" | "note" | "delay" | "glyph";
 export type FeedbackKind = "boolean" | "advanced";
 export type WidgetActionKind = "macro" | "page" | "audio" | "media" | "command" | "plugin" | "none";
 export type MirrorMode = "auto" | "webrtc" | "mjpeg";
@@ -41,6 +41,22 @@ export type WidgetType =
   | "notes"
   | "processes"
   | "sensors"
+  | "dial"
+  | "tally_vu"
+  | "safety_switch"
+  | "control_strip"
+  | "fleet_swimlane"
+  | "git_status"
+  | "meeting_bar"
+  | "snippet_vault"
+  | "beacon"
+  | "mirror_watch"
+  | "split_flap"
+  | "glyph_matrix"
+  | "core_matrix"
+  | "obs_scene"
+  | "scene_bridge"
+  | "wol"
   | "unknown";
 
 export interface AgentStep {
@@ -242,6 +258,206 @@ export interface WebRTCAnswerResponse {
   iceServers: string[];
 }
 
+export interface ThemePack {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  baseTheme: string;
+  accentPreset: string;
+  accentHex: string;
+  dotDensity: string;
+  cornerRadiusScale: number;
+  fontScale: number;
+}
+
+export interface SnippetDef {
+  id: string;
+  title: string;
+  body: string;
+  category?: string;
+  tags?: string[];
+  shell?: boolean;
+}
+
+export interface CalendarConfig {
+  icsPaths?: string[];
+  caldavUrl?: string;
+  caldavUser?: string;
+  pollSec?: number;
+}
+
+export interface CalendarEvent {
+  uid: string;
+  summary: string;
+  start: string;
+  end: string;
+  source?: string;
+}
+
+export interface OBSConfig {
+  enabled: boolean;
+  url: string;
+  autoReconnect?: boolean;
+}
+
+export interface MQTTScene {
+  id: string;
+  label: string;
+  topic: string;
+  payload: string;
+  qos?: number;
+}
+
+export interface MQTTConfig {
+  enabled: boolean;
+  broker: string;
+  clientId?: string;
+  username?: string;
+  topicPrefix?: string;
+  scenes?: MQTTScene[];
+}
+
+export interface IntegrationConfig {
+  obs?: OBSConfig;
+  mqtt?: MQTTConfig;
+}
+
+export interface FleetHostRef {
+  id: string;
+  name: string;
+  origin: string;
+  hostId?: string;
+  certFp?: string;
+  tls?: boolean;
+  mac?: string;
+  broadcast?: string;
+  hasCredential?: boolean;
+}
+
+export interface GlyphFrame {
+  pixels: string[];
+  palette?: Record<string, string>;
+  durationMs?: number;
+}
+
+export interface GlyphAnimation {
+  tileId: string;
+  name?: string;
+  loop?: boolean;
+  frames: GlyphFrame[];
+  updatedAt?: string;
+}
+
+export interface BeaconStatus {
+  tileId: string;
+  state: "idle" | "running" | "pass" | "fail" | string;
+  command: string;
+  exitCode?: number;
+  durationMs?: number;
+  lastLine?: string;
+  startedAt?: string;
+  updatedAt?: string;
+}
+
+export interface TallyState {
+  onAir: boolean;
+  onCall: boolean;
+  muted: boolean;
+  micMuted?: boolean;
+  pendingApprovals?: number;
+  agentsRunning?: number;
+  updatedAt?: string;
+}
+
+export interface FocusState {
+  mode: "idle" | "work" | "break" | string;
+  workSec: number;
+  breakSec: number;
+  remainingSec: number;
+  endsAt?: string;
+  batchLowPriority: boolean;
+  bufferedCount: number;
+  inMeeting: boolean;
+  nextMeeting?: CalendarEvent | null;
+}
+
+export interface AgentBudgetBucket {
+  tokens: number;
+  costUsd: number;
+}
+
+export interface DailyAgentBudget {
+  day: string;
+  totalTokens: number;
+  totalCostUsd: number;
+  byModel?: Record<string, AgentBudgetBucket>;
+  byAgent?: Record<string, AgentBudgetBucket>;
+}
+
+export interface AudioPeak {
+  peak: number;
+  rms: number;
+  available: boolean;
+  source?: string;
+  updatedAt?: string;
+}
+
+export interface GitStatus {
+  available: boolean;
+  repo: string;
+  branch: string;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+  dirtyFiles: number;
+  stagedFiles?: number;
+  untracked?: number;
+  insertions: number;
+  deletions: number;
+  lastCommit?: string;
+  lastSubject?: string;
+  updatedAt?: string;
+  error?: string;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface OBSStateSnapshot {
+  connected: boolean;
+  currentScene: string;
+  scenes?: string[];
+  streaming: boolean;
+  recording: boolean;
+  replayBufferActive?: boolean;
+  inputs?: Array<{ name: string; muted: boolean }>;
+  error?: string;
+}
+
+export interface MQTTStateSnapshot {
+  connected: boolean;
+  broker?: string;
+  lastScene?: string;
+  error?: string;
+}
+
+export interface ShareQRResponse {
+  token: string;
+  url: string;
+  qrPngDataUri: string;
+  expiresAt: string;
+}
+
+export interface WindowInfo {
+  appId?: string;
+  title?: string;
+  class?: string;
+}
+
 export interface DeckDef {
   version: number;
   name: string;
@@ -258,6 +474,11 @@ export interface DeckDef {
   serviceProbes?: ServiceProbe[];
   audioProfiles?: AudioRoutingProfile[];
   allowlistedMcpActions?: string[];
+  themePack?: ThemePack;
+  snippets?: SnippetDef[];
+  calendar?: CalendarConfig;
+  integrations?: IntegrationConfig;
+  fleetHosts?: FleetHostRef[];
 }
 
 export interface AgentTileStatus {
@@ -316,6 +537,22 @@ export const KNOWN_WIDGET_TYPES: Record<string, boolean> = {
   notes: true,
   processes: true,
   sensors: true,
+  dial: true,
+  tally_vu: true,
+  safety_switch: true,
+  control_strip: true,
+  fleet_swimlane: true,
+  git_status: true,
+  meeting_bar: true,
+  snippet_vault: true,
+  beacon: true,
+  mirror_watch: true,
+  split_flap: true,
+  glyph_matrix: true,
+  core_matrix: true,
+  obs_scene: true,
+  scene_bridge: true,
+  wol: true,
 };
 
 export const MAX_CHART_POINTS = 60;

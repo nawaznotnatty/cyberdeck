@@ -85,12 +85,13 @@ func (e *WebRTCValidationError) Unwrap() error {
 
 // WebRTCOfferRequest carries an SDP offer and capture parameters for WebRTC mirroring.
 type WebRTCOfferRequest struct {
-	Type    string `json:"type"`
-	SDP     string `json:"sdp"`
-	Display string `json:"display,omitempty"`
-	W       int    `json:"w,omitempty"`
-	FPS     int    `json:"fps,omitempty"`
-	Q       int    `json:"q,omitempty"`
+	Type    string    `json:"type"`
+	SDP     string    `json:"sdp"`
+	Display string    `json:"display,omitempty"`
+	W       int       `json:"w,omitempty"`
+	FPS     int       `json:"fps,omitempty"`
+	Q       int       `json:"q,omitempty"`
+	Crop    *CropRect `json:"crop,omitempty"`
 }
 
 // WebRTCAnswerResponse carries the SDP answer and DataChannel session metadata.
@@ -329,10 +330,7 @@ func (m *WebRTCManager) HandleOffer(ctx context.Context, req WebRTCOfferRequest)
 		return WebRTCAnswerResponse{}, ErrWebRTCClosed
 	}
 	m.peers[sessionID] = sess
-	m.wg.Add(1)
 	m.mu.Unlock()
-
-	go m.waitHandshakeTimeout(sess)
 
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		switch state {
@@ -392,6 +390,22 @@ func (m *WebRTCManager) HandleOffer(ctx context.Context, req WebRTCOfferRequest)
 		}
 		return WebRTCAnswerResponse{}, context.DeadlineExceeded
 	}
+
+	// Start the idle handshake timer only after SDP creation & ICE gathering succeed,
+	// so heavy CPU load during candidate gathering never prematurely reaps the session.
+	m.mu.Lock()
+	_, stillActive := m.peers[sessionID]
+	if m.closed {
+		m.mu.Unlock()
+		return WebRTCAnswerResponse{}, ErrWebRTCClosed
+	}
+	if !stillActive || sess.ctx.Err() != nil {
+		m.mu.Unlock()
+		return WebRTCAnswerResponse{}, context.DeadlineExceeded
+	}
+	m.wg.Add(1)
+	m.mu.Unlock()
+	go m.waitHandshakeTimeout(sess)
 
 	localDesc := pc.LocalDescription()
 	if localDesc == nil {
@@ -602,12 +616,27 @@ func (m *WebRTCManager) streamFrames(sess *webrtcSession, dc *webrtc.DataChannel
 					sentError = true
 				}
 			} else if len(jpg) > 0 {
-				consecutiveErrors = 0
-				sentError = false
-				frameID++
-				if err := sendChunkedJPEG(dc, frameID, jpg); err != nil {
-					m.reapSession(sess.id)
-					return
+				var cropErr error
+				if req.Crop != nil {
+					jpg, cropErr = CropJPEG(jpg, *req.Crop, req.Q)
+				}
+				if cropErr != nil {
+					consecutiveErrors++
+					if consecutiveErrors >= defaultCaptureErrThreshold && !sentError {
+						if sendErr := sendMirrorError(dc, cropErr.Error()); sendErr != nil {
+							m.reapSession(sess.id)
+							return
+						}
+						sentError = true
+					}
+				} else {
+					consecutiveErrors = 0
+					sentError = false
+					frameID++
+					if err := sendChunkedJPEG(dc, frameID, jpg); err != nil {
+						m.reapSession(sess.id)
+						return
+					}
 				}
 			}
 		}
@@ -670,6 +699,13 @@ func normalizeAndValidateOffer(req WebRTCOfferRequest) (WebRTCOfferRequest, erro
 	typ := strings.TrimSpace(req.Type)
 	if typ != "" && typ != "offer" {
 		return WebRTCOfferRequest{}, &WebRTCValidationError{Message: "type must be \"offer\""}
+	}
+	if req.Crop != nil {
+		if err := req.Crop.Validate(); err != nil {
+			return WebRTCOfferRequest{}, &WebRTCValidationError{Message: "invalid crop: " + err.Error()}
+		}
+		cp := *req.Crop
+		req.Crop = &cp
 	}
 	req.Type = "offer"
 	req.W = clampOrDefault(req.W, defaultWebRTCWidth, 1, maxWebRTCWidth)

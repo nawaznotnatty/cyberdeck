@@ -52,14 +52,15 @@
 
 One static `cyberdeck` daemon replaces Electron macro apps, cloud telemetry dashboards, unauthenticated LAN remotes, and brittle headless-browser e-ink scrapers.
 
-| Pillar | What Ships in `v1.1.0` |
+| Pillar | What Ships in `v1.1.0` & Expansion |
 | :--- | :--- |
-| **Companion & Macro Deck** | Multi-span widget grid, Sticky Widgets, responsive `phone`/`tablet`/`desktop` profile projection (non-mutating), active-window auto-routing, cached feedback `style` + `labelFormat`, safe expression engine (cycle-guarded & rate-limited), trigger collections, multi-step `MacroStep` sequences (`<= 16` steps, `<= 10s` delay budget, DFS cycle check, transitive `ARMED` interlock), built-in Visual Deck Editor, and `/plugin/v1` host (`--safe` bypass). |
-| **Hardware Telemetry HUD** | Live CPU (including per-core `cpuCores`), memory, disk, network Rx/Tx, GPU, temperatures, fan RPM, battery, Docker/Podman container counts, uptime/load, and top processes (`topProcs`). Dedicated `sparkline`, `gauge`, `sensors`, and `processes` tiles, bounded ring buffer + SQLite WAL history (`modernc.org/sqlite`), configurable Service Radar probes (`http://`, `https://`, `tcp://`), and optional read-only `--sensor-bridge-url` on Windows. |
-| **Remote Input & Second Screen** | Touchpad with tap-to-click, middle-click, scroll strip (`kind: "scroll"`), sensitivity toggle, virtual keyboard & hotkeys (`input.keyboard`), bidirectional clipboard sync (`clipboard.read`/`clipboard.write`, `64 KB` cap, never logged), MJPEG screen mirror with display selector (`mirror.displays`), Teleprompter **Flip Horizontal**, width/FPS/quality controls, sandboxed LAN file drop (`50 MB` cap), and POSIX PTY / Windows ConPTY. |
-| **AI-Agent Status Deck & MCP** | Loopback-only JSON-RPC 2.0 MCP server (`/mcp`) with **9 tools**, rich `agent_status` fleet cards (`agentName`, `model`, `repo`, `branch`, `currentTool`, token budget, cost, 5-step milestone ring), concurrent **Approval Queue** with live countdown + optional reason, non-blocking `notify` toasts, `cyberdeck --emit-mcp-config`, and zero-secret stdio bridge (`scripts/cyberdeck-mcp-bridge.sh`). |
-| **Ambient E-Ink & TRMNL Host** | Pure-Go paletted PNG renderer (`<= 90 KB`, 6-color palette — zero headless Chromium) with **4 selectable layouts** (`?layout=hud\|focus\|agent\|radar`), deterministic SHA-256 `ETag` + `If-None-Match` → `304 Not Modified`, and TRMNL-compatible `/api/v1/display` with `filename` hash parity, adaptive `refresh_rate`, and `full_refresh` anti-ghosting hints. |
-| **Zero-Bloat Cross-Platform Core** | Single static `CGO_ENABLED=0` binary for `linux/{amd64,arm64}` (`-tags osusergo,netgo`), `windows/{amd64,arm64}` (PE `VSVersionInfo`, uncompressed), and `darwin/{amd64,arm64}`, plus `cyberdeck-satellite` for ARM Linux (`armv7`, `arm64`). Automatic system tray with `--headless` fallback. |
+| **Companion & Macro Deck** | **33 canonical widget types** (17 core + 16 new: `dial`, `tally_vu`, `safety_switch`, `control_strip`, `fleet_swimlane`, `git_status`, `meeting_bar`, `snippet_vault`, `beacon`, `mirror_watch`, `split_flap`, `glyph_matrix`, `core_matrix`, `obs_scene`, `scene_bridge`, `wol`), Sticky Widgets, responsive `phone`/`tablet`/`desktop` profile projection, active-window auto-routing (`control_strip` packs), Theme Studio & `.cyberdeck-theme.json` packs, Web Audio soundpack, Export Deck Card (`card.svg`/`card.png`), and `/plugin/v1` host (`--safe` bypass). |
+| **Hardware Telemetry HUD** | Live CPU (including per-core `cpuCores` + `core_matrix` LED wall), memory, disk, network Rx/Tx, GPU, temperatures, fan RPM, battery, Docker/Podman containers, uptime/load, top processes (`topProcs`), `AudioPeakProvider` monitor-only VU peak (`/api/v1/audio/peak`), read-only `git_status` (`GIT_OPTIONAL_LOCKS=0`), SQLite WAL history (`modernc.org/sqlite`), Service Radar probes, and `--demo` synthetic provider. |
+| **Remote Input & Second Screen** | Touchpad, virtual keyboard & hotkeys, bidirectional clipboard sync (`64 KB` cap, never logged), MJPEG + WebRTC screen mirror with `?crop=x,y,w,h` sub-rect `mirror_watch` zones, Teleprompter **Flip Horizontal**, sandboxed LAN file drop, POSIX/ConPTY terminal, `snippet_vault` tap-to-inject, and ephemeral LAN QR Share (`/api/v1/share/qr`). |
+| **AI-Agent Status Deck & MCP** | Loopback-only JSON-RPC 2.0 MCP server (`/mcp`) with **13 tools**, `fleet_swimlane` + SQLite WAL daily token/USD budget (`/api/v1/agents/budget`), concurrent **Approval Queue**, `.ics`/CalDAV `meeting_bar` + Pomodoro notification batching, `beacon` + `cyberdeck watch -- <cmd>`, zero-secret `install-hooks` (`claude\|codex\|gemini`), `cyberdeck tui`, and `cyberdeck status --short`. |
+| **Integrations & Multi-Host Fleet** | Pure-Go OBS WebSocket v5 (`obs_scene` + `ON AIR` tally), LAN-only pure-Go MQTT v3.1.1 (`scene_bridge` with RFC1918/Tailscale/ULA & DNS-rebinding guardrails), UDP Wake-on-LAN (`wol` behind `ARMED`), and TOFU-pinned Multi-Host Fleet proxy (`/api/v1/fleet/*`). |
+| **Ambient E-Ink & TRMNL Host** | Pure-Go paletted PNG renderer (`<= 90 KB`, 6-color palette — zero headless Chromium) with **4 layouts** (`hud\|focus\|agent\|radar`), `[IN MEETING]` & `ON AIR` badges, `16x16` `glyph_matrix`, `split_flap` rows, `core_matrix` grid, `DailyBudget` summary, `ETag`/`304`, and TRMNL `/api/v1/display` + local OTA firmware. |
+| **Zero-Bloat Cross-Platform Core** | Single static `CGO_ENABLED=0` binary for `linux/{amd64,arm64}` (`-tags osusergo,netgo`), `windows/{amd64,arm64}` (PE `VSVersionInfo`, uncompressed), and `darwin/{amd64,arm64}`, plus `cyberdeck-satellite` for ARM Linux (`armv7`, `arm64`). First-run loopback onboarding wizard (`--open-onboarding`). |
 
 ---
 
@@ -73,7 +74,7 @@ One static `cyberdeck` daemon replaces Electron macro apps, cloud telemetry dash
 │   • /admin/v1/ui  Full Operator Console            • Mandatory Pairing + Ed25519/TLS TOFU Pinning │
 │   • Pairing Queue, Scopes, Revoke, Backups         • 9 Scopes + single-use LOCKED -> ARMED token  │
 │   • GET/POST /admin/v1/deck (Service Probes)       • WS (coder/websocket) -> SSE -> XHR Polling   │
-│   • /mcp (9 policy-gated JSON-RPC 2.0 tools)       • /app/ (ES2020+)  |  /legacy/ (Strict ES5)    │
+│   • /mcp (13 policy-gated JSON-RPC 2.0 tools)      • /app/ (ES2020+)  |  /legacy/ (Strict ES5)    │
 │   • /plugin/v1/* (PLUGIN_QUEUES, --safe bypass)    • /api/v1/render/frame.png  (hud|focus|agent|  │
 │   • /admin/* & /mcp return 404 on Public             radar, <=90KB, <=16-col, ETag/304, /display) │
 │                                                                                                   │
@@ -122,6 +123,9 @@ go run ./cmd/cyberdeck --doctor
 
 # 4. Start daemon (refuses UID 0 without --allow-root; add --allow-legacy-http only for Android 4.4 / iOS 9)
 go run ./cmd/cyberdeck --headless
+
+# 5. Or launch synthetic demo mode with ephemeral temp state & first-run onboarding wizard
+go run ./cmd/cyberdeck --demo --headless --open-onboarding
 ```
 
 ### Pair Your First Device
@@ -176,6 +180,49 @@ The generated snippet invokes [`scripts/cyberdeck-mcp-bridge.sh`](scripts/cyberd
 | `cyberdeck_get_telemetry` | Return sanitized host telemetry (`cpuPercent`, `netRxBps`, `netTxBps`, `fanRpm`, `gpuName`, `containers`, `uptimeSec`, `load1`, `topProcs`) |
 | `cyberdeck_list_pages` | List deck pages and active page state |
 | `cyberdeck_trigger_action` | Run strictly allowlisted action IDs configured in `Deck.AllowlistedMCP` |
+| `cyberdeck_set_glyph` | Update a `glyph_matrix` `16x16` sprite or preset (`pulse \| check \| warn \| rocket \| heart`) |
+| `cyberdeck_set_beacon` | Report build/test beacon status (`idle \| running \| pass \| fail`, command, exitCode, durationMs, lastLine) |
+| `cyberdeck_get_budget` | Query daily UTC AI token & USD cost burn aggregated from SQLite WAL (`agent_usage`) |
+| `cyberdeck_set_focus` | Control Pomodoro / meeting focus state (`start \| pause \| reset \| call_mode \| end_meeting`) |
+
+---
+
+## Widget Types, Themes & Integrations
+
+### 33 Canonical Widget Types
+
+In addition to the 17 core widgets (`button`, `toggle`, `fader`, `sparkline`, `gauge`, `media`, `mixer`, `touchpad`, `mirror`, `terminal`, `feed`, `agent_status`, `clock`, `files`, `notes`, `processes`, `sensors`), Cyberdeck supports 16 expansion widgets across `/app/`, `/legacy/` (strict ES5 parity), and E-Ink:
+
+| Widget `type` | Default Scope | Purpose |
+| :--- | :--- | :--- |
+| `dial` | `audio:write` / `macros:exec` | Tactile rotary dial (`volume`, `timeline`, `zoom`, `brightness`, `windows`); `-/+` fallback on `/legacy/` |
+| `tally_vu` | `telemetry:read` | `ON AIR` / `ON CALL` / `MUTED` studio tally perimeter + 20-dot `AudioPeakProvider` VU meter |
+| `safety_switch` | `ops:admin` | 2-step flip-cover switch enforcing single-use `ARMED` (`X-Cyberdeck-Arm-Token`) |
+| `control_strip` | `input:keyboard` | Auto-morphing context strip (`code`, `creative`, `media`, `browser`) driven by active window |
+| `fleet_swimlane` | `hud:view` | Parallel AI agent lanes (`RUNNING`/`BLOCKED`/`DONE`) + daily token/USD burn bar |
+| `git_status` | `telemetry:read` | Read-only repo/branch, `+ins/-del` churn, ahead/behind, and dirty file count |
+| `meeting_bar` | `hud:view` | `NEXT: MM:SS` / `IN MEETING` countdown + Pomodoro timer + low-priority notification batching |
+| `snippet_vault` | `input:keyboard` | Pinned snippets tap-to-inject (`ARMED` required for shell snippets) + ephemeral QR Share |
+| `beacon` | `hud:view` | Build/test traffic-light status card (`IDLE` / `RUNNING` / `PASS` / `FAIL`) |
+| `mirror_watch` | `mirror:view` | Live screen-crop sub-region watch zone (`?crop=x,y,w,h` on MJPEG/snapshot/WebRTC) |
+| `split_flap` | `hud:view` | Mechanical Solari split-flap 4-row status board |
+| `glyph_matrix` | `hud:view` | `16x16` dot-matrix LED sprite animation tile |
+| `core_matrix` | `telemetry:read` | Per-core CPU LED matrix wall snapping `#D71921` at `>= 90%` |
+| `obs_scene` | `macros:exec` | OBS WebSocket v5 scene pills, Stream/Rec/Replay transport, and source mute |
+| `scene_bridge` | `macros:exec` | Home Assistant / LAN-only MQTT scene trigger pills |
+| `wol` | `ops:admin` | 2-step `ARMED` Wake-on-LAN host trigger |
+
+### Theme Studio & `.cyberdeck-theme.json`
+
+Theme packs (`<= 32 KiB`, `schemaVersion: 1`) customize accent presets (`signal_red`, `braun_orange`, `amber_crt`, `phosphor_green`, `pure_mono`, `custom`), `baseTheme` (`dark|light|braun|field|eink`), `dotDensity` (`sparse|normal|dense`), `cornerRadiusScale` (`0.0..1.5`), and `fontScale` (`0.85..1.25`). Validate packs via `POST /api/v1/theme/validate`, and export sanitized share cards (with hostnames, IPs, MACs, and tokens stripped) via `GET /api/v1/deck/card.svg` and `GET /api/v1/deck/card.png`.
+
+### OBS, MQTT, CalDAV, Wake-on-LAN & E-Ink Setup
+
+- **OBS WebSocket v5**: Configure via Loopback Admin `POST /admin/v1/integrations/obs` (`ws://` or `wss://` URL; password stored encrypted in `SecretEscrow` as `obs_password`, never in `deck.json`).
+- **LAN-Only MQTT Bridge**: Configure via `POST /admin/v1/integrations/mqtt` (`tcp://host:port` validated strictly to loopback, RFC1918, Tailscale CGNAT `100.64.0.0/10`, or IPv6 ULA at both validation and dial time; password stored in `SecretEscrow` as `mqtt_password`).
+- **Calendar & Meeting Bar**: Configure local `.ics` paths (`icsPaths`) or opt-in CalDAV (`caldavUrl`, SSRF/redirect-validated, `caldav_password` in `SecretEscrow`) via `POST /admin/v1/calendar/config`.
+- **Wake-on-LAN**: Configure target hosts in `Deck.FleetHosts` (with `mac` and optional private subnet `broadcast`) and trigger via `POST /api/v1/wol/wake` or the `wol` tile while `ARMED`.
+- **E-Ink Updates**: `/api/v1/render/frame.png` renders `[IN MEETING]` and `ON AIR` header badges, `ActiveBeacon` status, `NextMeeting`, `16x16` `glyph_matrix`, `split_flap` rows, `DailyBudget`, and `core_matrix` dot grids within the `<= 90 KB` 6-color PNG cap.
 
 ---
 
@@ -201,6 +248,8 @@ The generated snippet invokes [`scripts/cyberdeck-mcp-bridge.sh`](scripts/cyberd
 | `--bind-admin` | `127.0.0.1:9444` | Loopback-only admin & MCP listener address |
 | `--bind-public` | `0.0.0.0:9443` | Public LAN / Tailscale / `adb reverse` listener address |
 | `--headless` | `false` | Disable system tray GUI and log to stdout |
+| `--demo` | `false` | Run with synthetic `DemoProvider` bundle (uses ephemeral temp state dir unless `--config` is passed) |
+| `--open-onboarding` | `false` | Print ephemeral single-use loopback onboarding URL on startup and attempt local browser open |
 | `--safe` | `false` | Bypass all `/plugin/v1` plugins and run core host only |
 | `--allow-legacy-http` | `false` | Opt-in HTTP fallback for Android 4.4 / iOS 9 (HMAC token still required) |
 | `--allow-root` | `false` | Explicitly permit running as UID 0 on Unix |
@@ -209,6 +258,16 @@ The generated snippet invokes [`scripts/cyberdeck-mcp-bridge.sh`](scripts/cyberd
 | `--list-plugins` | `false` | List installed plugins and exit |
 | `--emit-mcp-config` | `false` | Print zero-secret MCP client JSON snippet and exit |
 | `--version` | `false` | Print version and exit |
+
+#### `cyberdeck` Subcommands
+
+| Command | Description |
+| :--- | :--- |
+| `cyberdeck install-hooks <claude\|codex\|gemini> [--config <dir>] [--bind-admin <addr>] [--dry-run] [--uninstall]` | Idempotently install or remove zero-secret agent lifecycle hooks into `~/.claude/settings.json`, `~/.codex/config.toml`, or `~/.gemini/settings.json` |
+| `cyberdeck hook-event --agent <claude\|codex\|gemini> [--config <dir>] [--bind-admin <addr>]` | Read hook JSON on stdin and push live agent tile/step updates to Loopback Admin `/mcp` using `launch.secret` |
+| `cyberdeck status --short [--config <dir>] [--bind-admin <addr>] [--json] [--strict]` | Print compact single-line host/fleet status (`CPU 24% · 2 AGENTS · 1 APPROVAL`) or JSON for shell prompts/tmux |
+| `cyberdeck tui [--config <dir>] [--bind-admin <addr>]` | Launch pure-Go ANSI/VT100 terminal dashboard polling `/admin/v1/summary` |
+| `cyberdeck watch [--tile <id>] [--config <dir>] [--bind-admin <addr>] -- <cmd> [args...]` | Execute `<cmd>`, stream stdio, update the live build `beacon` (`running`/`pass`/`fail`), and preserve exit code |
 
 ### `cyberdeck-satellite` (Optional ARM Edge Daemon)
 

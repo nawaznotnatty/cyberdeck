@@ -95,31 +95,45 @@ func ParseEInkQuery(r *http.Request) (width, height int, theme, layout string) {
 func einkCacheKey(opts EInkOptions) string {
 	// e-ink layouts display date and HH:MM clock granularity.
 	keyObj := struct {
-		Width      int
-		Height     int
-		Theme      string
-		Layout     string
-		HostState  string
-		Minute     string
-		Telemetry  any
-		AgentTile  any
-		Tiles      any
-		Approvals  any
-		Services   any
-		MediaTitle string
+		Width         int
+		Height        int
+		Theme         string
+		Layout        string
+		HostState     string
+		Minute        string
+		Telemetry     any
+		AgentTile     any
+		Tiles         any
+		Approvals     any
+		Services      any
+		MediaTitle    string
+		InMeeting     bool
+		NextMeeting   string
+		Tally         any
+		ActiveGlyph   any
+		ActiveBeacon  any
+		SplitFlapRows []string
+		DailyBudget   any
 	}{
-		Width:      opts.Width,
-		Height:     opts.Height,
-		Theme:      opts.Theme,
-		Layout:     opts.Layout,
-		HostState:  opts.HostState,
-		Minute:     opts.Now.Format("2006-01-02T15:04"),
-		Telemetry:  opts.Telemetry,
-		AgentTile:  opts.AgentTile,
-		Tiles:      opts.Tiles,
-		Approvals:  opts.Approvals,
-		Services:   opts.Services,
-		MediaTitle: opts.MediaTitle,
+		Width:         opts.Width,
+		Height:        opts.Height,
+		Theme:         opts.Theme,
+		Layout:        opts.Layout,
+		HostState:     opts.HostState,
+		Minute:        opts.Now.Format("2006-01-02T15:04"),
+		Telemetry:     opts.Telemetry,
+		AgentTile:     opts.AgentTile,
+		Tiles:         opts.Tiles,
+		Approvals:     opts.Approvals,
+		Services:      opts.Services,
+		MediaTitle:    opts.MediaTitle,
+		InMeeting:     opts.InMeeting,
+		NextMeeting:   opts.NextMeeting,
+		Tally:         opts.Tally,
+		ActiveGlyph:   opts.ActiveGlyph,
+		ActiveBeacon:  opts.ActiveBeacon,
+		SplitFlapRows: opts.SplitFlapRows,
+		DailyBudget:   opts.DailyBudget,
 	}
 	raw, _ := json.Marshal(keyObj)
 	sum := sha256.Sum256(raw)

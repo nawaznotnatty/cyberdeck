@@ -1,7 +1,16 @@
 import {
+  AudioPeak,
   AudioRoutingProfile,
+  CalendarEvent,
+  CropRect,
+  DailyAgentBudget,
+  FleetHostRef,
+  FocusState,
+  GitStatus,
+  ShareQRResponse,
   StarterTemplate,
   StreamDeckImportReport,
+  ThemePack,
   WebRTCAnswerResponse,
   WireEnvelope,
 } from "./types";
@@ -146,10 +155,180 @@ export class CyberdeckClient {
   }
 
   public sendWebRTCOffer(
-    req: { type: string; sdp: string; display?: string; w?: number; fps?: number; q?: number },
+    req: { type: string; sdp: string; display?: string; w?: number; fps?: number; q?: number; crop?: CropRect },
     cb: (err: Error | null, status: number, data: WebRTCAnswerResponse | null) => void
   ): void {
     this.requestJSON("POST", "/api/v1/mirror/webrtc/offer", req, cb);
+  }
+
+  public getAudioPeak(
+    cb: (err: Error | null, status: number, data: AudioPeak | null) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/audio/peak", null, cb);
+  }
+
+  public getAgentBudget(
+    cb: (err: Error | null, status: number, data: DailyAgentBudget | null) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/agents/budget", null, cb);
+  }
+
+  public getGitStatus(
+    widgetId: string,
+    cb: (err: Error | null, status: number, data: GitStatus | null) => void
+  ): void {
+    var path = "/api/v1/git/status";
+    if (widgetId) {
+      path += "?widgetId=" + encodeURIComponent(widgetId);
+    }
+    this.requestJSON("GET", path, null, cb);
+  }
+
+  public getCalendarNext(
+    cb: (
+      err: Error | null,
+      status: number,
+      data: { next: CalendarEvent | null; inMeeting: boolean; focus: FocusState } | null
+    ) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/calendar/next", null, cb);
+  }
+
+  public focusPomodoro(
+    action: string,
+    params: Record<string, unknown> | null,
+    cb: (err: Error | null, status: number, data: FocusState | null) => void
+  ): void {
+    var payload: Record<string, unknown> = { action: action };
+    if (params) {
+      for (var k in params) {
+        if (Object.prototype.hasOwnProperty.call(params, k)) {
+          payload[k] = params[k];
+        }
+      }
+    }
+    this.requestJSON("POST", "/api/v1/focus/pomodoro", payload, cb);
+  }
+
+  public injectSnippet(
+    id: string,
+    armToken: string | undefined,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    var extraHeaders: Record<string, string> | undefined = undefined;
+    if (armToken) {
+      extraHeaders = { "X-Cyberdeck-Arm-Token": armToken };
+    }
+    this.requestJSON(
+      "POST",
+      "/api/v1/snippets/" + encodeURIComponent(id) + "/inject",
+      armToken ? { armToken: armToken } : {},
+      cb,
+      extraHeaders
+    );
+  }
+
+  public createShareQR(
+    req: { text?: string; file?: string },
+    cb: (err: Error | null, status: number, data: ShareQRResponse | null) => void
+  ): void {
+    this.requestJSON("POST", "/api/v1/share/qr", req, cb);
+  }
+
+  public validateThemePack(
+    pack: ThemePack,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    this.requestJSON("POST", "/api/v1/theme/validate", pack, cb);
+  }
+
+  public wakeHost(
+    req: { hostId?: string; mac?: string; broadcast?: string },
+    armToken: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    var extraHeaders: Record<string, string> = {};
+    if (armToken) {
+      extraHeaders["X-Cyberdeck-Arm-Token"] = armToken;
+    }
+    this.requestJSON("POST", "/api/v1/wol/wake", req, cb, extraHeaders);
+  }
+
+  public listFleetHosts(
+    cb: (err: Error | null, status: number, data: { hosts: FleetHostRef[] } | null) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/fleet/hosts", null, cb);
+  }
+
+  public getFleetTelemetry(
+    hostId: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/fleet/" + encodeURIComponent(hostId) + "/telemetry", null, cb);
+  }
+
+  public getFleetDeck(
+    hostId: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    this.requestJSON("GET", "/api/v1/fleet/" + encodeURIComponent(hostId) + "/deck", null, cb);
+  }
+
+  public sendFleetCommand(
+    hostId: string,
+    action: string,
+    target: string,
+    params: Record<string, unknown> | undefined,
+    cb: (err: Error | null, status: number, data: any) => void,
+    armToken?: string
+  ): void {
+    var payload: Record<string, unknown> = {
+      id: String(Date.now()),
+      action: action,
+      target: target,
+      params: params || {},
+    };
+    var extraHeaders: Record<string, string> | undefined = undefined;
+    if (armToken) {
+      payload.armToken = armToken;
+      extraHeaders = { "X-Cyberdeck-Arm-Token": armToken };
+    }
+    this.requestJSON(
+      "POST",
+      "/api/v1/fleet/" + encodeURIComponent(hostId) + "/command",
+      payload,
+      cb,
+      extraHeaders
+    );
+  }
+
+  public setFleetCredential(
+    hostId: string,
+    credential: string,
+    armToken: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    this.requestJSON(
+      "POST",
+      "/api/v1/fleet/hosts/" + encodeURIComponent(hostId) + "/credential",
+      { credential: credential },
+      cb,
+      armToken ? { "X-Cyberdeck-Arm-Token": armToken } : undefined
+    );
+  }
+
+  public deleteFleetCredential(
+    hostId: string,
+    armToken: string,
+    cb: (err: Error | null, status: number, data: any) => void
+  ): void {
+    this.requestJSON(
+      "DELETE",
+      "/api/v1/fleet/hosts/" + encodeURIComponent(hostId) + "/credential",
+      null,
+      cb,
+      armToken ? { "X-Cyberdeck-Arm-Token": armToken } : undefined
+    );
   }
 
   public listAudioProfiles(

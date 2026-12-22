@@ -384,3 +384,44 @@ func TestLogRedactorNestedGroupAndHeaders(t *testing.T) {
 		t.Fatalf("expected non-sensitive fields preserved, got: %s", out)
 	}
 }
+
+func TestLogRedactorExpansionSecretKeys(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&buf, nil)))
+
+	logger.Info("integration auth check obs_password=obs-inline mqtt_password=mqtt-inline caldav_password=cal-inline bootstrap_token=boot-inline share_token=share-inline url=https://alice:urlpass123@cal.example.com/dav?bootstrap=qsboot",
+		"obs_password", "obs-attr-secret",
+		"mqtt_password", "mqtt-attr-secret",
+		"caldav_password", "caldav-attr-secret",
+		"bootstrap_token", "bootstrap-attr-secret",
+		"share_token", "share-attr-secret",
+		"armToken", "arm-attr-secret",
+		"displayToken", "display-attr-secret",
+		"launch_secret", "launch-attr-secret",
+		"fleet_cred_node1", "fleet-attr-secret",
+		"x-cyberdeck-onboard-token", "onboard-attr-secret",
+		"pin", "998877",
+		"Authorization", "Basic dXNlcjpwYXNz",
+		"Cookie", "session=cookie-attr-secret",
+		"safe_host", "192.168.1.10",
+	)
+
+	out := buf.String()
+	leaks := []string{
+		"obs-inline", "mqtt-inline", "cal-inline", "boot-inline", "share-inline",
+		"urlpass123", "qsboot",
+		"obs-attr-secret", "mqtt-attr-secret", "caldav-attr-secret",
+		"bootstrap-attr-secret", "share-attr-secret", "arm-attr-secret",
+		"display-attr-secret", "launch-attr-secret", "fleet-attr-secret",
+		"onboard-attr-secret", "998877", "dXNlcjpwYXNz", "cookie-attr-secret",
+	}
+	for _, leaked := range leaks {
+		if strings.Contains(out, leaked) {
+			t.Fatalf("secret %q leaked in log output: %s", leaked, out)
+		}
+	}
+	if !strings.Contains(out, "192.168.1.10") {
+		t.Fatalf("expected non-sensitive safe_host preserved, got: %s", out)
+	}
+}

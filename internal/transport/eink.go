@@ -25,18 +25,25 @@ type EInkServiceStatus struct {
 
 // EInkOptions configures pure-Go paletted PNG dashboard rendering (<= 16 colors, <= 90 KB).
 type EInkOptions struct {
-	Width      int
-	Height     int
-	Theme      string // eink | light | dark
-	Layout     string // hud (default) | focus | agent | radar
-	HostState  string // active | locked | sleeping
-	Now        time.Time
-	Telemetry  domain.TelemetrySnapshot
-	AgentTile  domain.AgentTileStatus
-	Tiles      map[string]domain.AgentTileStatus
-	Approvals  []domain.ApprovalPrompt
-	Services   []EInkServiceStatus
-	MediaTitle string
+	Width         int
+	Height        int
+	Theme         string // eink | light | dark
+	Layout        string // hud (default) | focus | agent | radar
+	HostState     string // active | locked | sleeping
+	Now           time.Time
+	Telemetry     domain.TelemetrySnapshot
+	AgentTile     domain.AgentTileStatus
+	Tiles         map[string]domain.AgentTileStatus
+	Approvals     []domain.ApprovalPrompt
+	Services      []EInkServiceStatus
+	MediaTitle    string
+	InMeeting     bool
+	NextMeeting   string
+	Tally         domain.TallyState
+	ActiveGlyph   *domain.GlyphAnimation
+	ActiveBeacon  *domain.BeaconStatus
+	SplitFlapRows []string
+	DailyBudget   *domain.DailyAgentBudget
 }
 
 // DirtyRect describes a changed bounding box within a named e-ink layout region.
@@ -229,7 +236,9 @@ func renderEInkPaletted(opts EInkOptions) (*image.Paletted, error) {
 	if rightX-8 < leftMaxX {
 		leftMaxX = rightX - 8
 	}
-	drawText5x7Bounded(img, 50, 32, "CYBERDECK // "+strings.ToUpper(layout), 2, bgIdx, headerLeft, leftMaxX)
+	titleStr := "CYBERDECK // " + strings.ToUpper(layout)
+	drawText5x7Bounded(img, 50, 32, titleStr, 2, bgIdx, headerLeft, leftMaxX)
+	renderEInkHeaderBadges(img, w, opts, 50+len(titleStr)*12, leftMaxX, accentIdx)
 	drawText5x7Bounded(img, rightX, 32, rightLabel, 2, badgeColor, headerLeft, headerRight)
 
 	primaryTile := resolvePrimaryAgentTile(opts)
@@ -268,13 +277,18 @@ func einkLayoutRegions(w, h int, layout string) []einkRegion {
 			{name: "agent", rect: image.Rect(14, divY, w-14, h-14)},
 		}
 	case "agent":
-		return []einkRegion{
+		footY := h - 62
+		regions := []einkRegion{
 			{name: "header", rect: image.Rect(14, 14, w-14, 64)},
 			{name: "agent-0", rect: image.Rect(14, 86, w-14, 186)},
 			{name: "agent-1", rect: image.Rect(14, 186, w-14, 286)},
 			{name: "agent-2", rect: image.Rect(14, 286, w-14, 386)},
-			{name: "approvals", rect: image.Rect(14, h-62, w-14, h-14)},
 		}
+		if footY > 386 {
+			regions = append(regions, einkRegion{name: "agent-extra", rect: image.Rect(14, 386, w-14, footY)})
+		}
+		regions = append(regions, einkRegion{name: "approvals", rect: image.Rect(14, footY, w-14, h-14)})
+		return regions
 	case "radar":
 		divX := w / 2
 		return []einkRegion{
@@ -515,13 +529,16 @@ func renderEInkHUD(img *image.Paletted, w, h int, now time.Time, opts EInkOption
 		stateColor = accentIdx
 	}
 	fillCircle(img, 36, footY+27, 6, stateColor)
-	drawText5x7(img, 52, footY+20, "AGENT: "+agentState+"  //  "+strings.ToUpper(agentMsg), 2, fgIdx)
+	maxTextX := renderEInkHUDFooterExtras(img, w, footY, opts, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
+	drawText5x7Bounded(img, 52, footY+20, "AGENT: "+agentState+"  //  "+strings.ToUpper(agentMsg), 2, fgIdx, 30, maxTextX)
 
-	mediaLine := truncateASCII(opts.MediaTitle, 48)
-	if mediaLine == "" {
-		mediaLine = "NO ACTIVE MEDIA"
+	if opts.ActiveBeacon == nil {
+		mediaLine := truncateASCII(opts.MediaTitle, 48)
+		if mediaLine == "" {
+			mediaLine = "NO ACTIVE MEDIA"
+		}
+		drawText5x7Bounded(img, 30, footY+52, "MEDIA: "+strings.ToUpper(mediaLine), 2, mutedIdx, 30, maxTextX)
 	}
-	drawText5x7(img, 30, footY+52, "MEDIA: "+strings.ToUpper(mediaLine), 2, mutedIdx)
 }
 
 func renderEInkFocus(img *image.Paletted, w, h int, now time.Time, opts EInkOptions, tile domain.AgentTileStatus, pendingApprovals int, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx uint8) {
@@ -538,6 +555,7 @@ func renderEInkFocus(img *image.Paletted, w, h int, now time.Time, opts EInkOpti
 		cx = 24
 	}
 	drawRoundClock5x7(img, cx, 98, clockStr, pitch, rad, fgIdx, accentIdx)
+	renderEInkFocusExtras(img, w, opts, accentIdx)
 
 	divY := 98 + 7*pitch + 28
 	drawDashedHLine(img, 36, divY, w-72, 6, 5, borderIdx)
@@ -587,7 +605,7 @@ func renderEInkAgent(img *image.Paletted, w, h int, opts EInkOptions, fallback d
 			break
 		}
 	}
-	if len(tiles) == 0 {
+	if len(tiles) == 0 && len(opts.SplitFlapRows) == 0 {
 		tiles = append(tiles, fallback)
 	}
 
@@ -631,6 +649,7 @@ func renderEInkAgent(img *image.Paletted, w, h int, opts EInkOptions, fallback d
 	}
 
 	footY := h - 62
+	renderEInkAgentExtras(img, w, h, y, opts, fgIdx, mutedIdx, borderIdx, trackIdx, accentIdx)
 	drawDashedHLine(img, 28, footY, w-56, 6, 5, borderIdx)
 	apCol := mutedIdx
 	if pendingApprovals > 0 {
@@ -669,10 +688,11 @@ func renderEInkRadar(img *image.Paletted, w, h int, opts EInkOptions, fgIdx, mut
 	}
 	upH := opts.Telemetry.UptimeSec / 3600
 	upM := (opts.Telemetry.UptimeSec % 3600) / 60
+	divX := w / 2
 	drawText5x7(img, 32, y+8, fmt.Sprintf("FAN %dRPM  UP %02dH%02dM", opts.Telemetry.FanRPM, upH, upM), 2, mutedIdx)
 	drawText5x7(img, 32, y+34, fmt.Sprintf("RX %s  TX %s", fmtRateCompact(opts.Telemetry.NetRxBps), fmtRateCompact(opts.Telemetry.NetTxBps)), 2, mutedIdx)
+	renderEInkRadarCoreMatrix(img, divX, y+60, h, opts.Telemetry.CPUCores, fgIdx, trackIdx, accentIdx)
 
-	divX := w / 2
 	drawDashedVLine(img, divX, 82, h-120, 6, 6, borderIdx)
 
 	// Right column: Service Radar probe statuses.
@@ -924,4 +944,10 @@ var font5x7 = map[rune][7]uint8{
 	'<': {0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02},
 	'=': {0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00},
 	'_': {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F},
+	'[': {0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E},
+	']': {0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E},
+	'$': {0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04},
+	'!': {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04},
+	',': {0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08},
+	'*': {0x00, 0x15, 0x0E, 0x1F, 0x0E, 0x15, 0x00},
 }

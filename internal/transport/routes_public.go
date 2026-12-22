@@ -148,6 +148,11 @@ func (s *Server) registerPublicRoutes() {
 			WriteError(w, http.StatusNotImplemented, "mirror unavailable")
 			return
 		}
+		cropRect, cropErr := mirror.ParseCropParam(r.URL.Query().Get("crop"))
+		if cropErr != nil {
+			WriteError(w, http.StatusBadRequest, cropErr.Error())
+			return
+		}
 		_ = r.URL.Query().Get("display") // accepted cleanly for display-aware backends
 		maxW, _ := strconv.Atoi(r.URL.Query().Get("w"))
 		if maxW <= 0 || maxW > 1920 {
@@ -161,6 +166,14 @@ func (s *Server) registerPublicRoutes() {
 		if err != nil {
 			WriteError(w, http.StatusServiceUnavailable, err.Error())
 			return
+		}
+		if cropRect.W > 0 && cropRect.H > 0 {
+			cropped, err := mirror.CropJPEG(jpg, cropRect, q)
+			if err != nil {
+				WriteError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			jpg = cropped
 		}
 		w.Header().Set("Content-Type", "image/jpeg")
 		w.Header().Set("Cache-Control", "no-store")

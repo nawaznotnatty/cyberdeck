@@ -7,10 +7,13 @@ import {
   TelemetrySnapshot,
   WireEnvelope,
 } from "../runtime/types";
+import { AmbientController } from "./ambient";
 import { EditorController } from "./editor";
+import { FleetController } from "./fleet";
 import { ModalsController } from "./modals";
 import { nativeVibrate } from "./native-bridge";
 import { PairingController } from "./pairing";
+import { playSound } from "./soundpack";
 import {
   AppStore,
   DEFAULT_AUDIO_PROFILES,
@@ -43,6 +46,9 @@ export interface TransportDeps {
 }
 
 export interface TransportController {
+  setFleet(fleet: FleetController): void;
+  setAmbient(ambient: AmbientController): void;
+  syncTopbarTallyAndPulse(): void;
   loadInitialState(): void;
   handleEnvelope(env: WireEnvelope): void;
   handleTransport(kind: TransportKind): void;
@@ -65,6 +71,53 @@ export function createTransportController(
   let pendingDeckRender = false;
   let liveMetersRAF: number | null = null;
   let pendingLiveMeters = false;
+  let fleetCtrl: FleetController | null = null;
+  let ambientCtrl: AmbientController | null = null;
+
+  const setFleet = (fleet: FleetController): void => {
+    fleetCtrl = fleet;
+  };
+  const setAmbient = (ambient: AmbientController): void => {
+    ambientCtrl = ambient;
+  };
+
+  const syncTopbarTallyAndPulse = (): void => {
+    const s = store.state;
+    const bar = document.getElementById("topbar-tally");
+    const muted = Boolean(s.tally.muted || s.audioState.masterMuted);
+    const onCall = Boolean(s.tally.onCall || s.focus.inMeeting);
+    const onAir = Boolean(s.tally.onAir || s.obs.streaming || s.obs.recording);
+
+    if (bar) {
+      bar.innerHTML = "";
+      const items: Array<[string, boolean]> = [];
+      if (onAir) items.push(["ON AIR", true]);
+      if (onCall || s.focus.inMeeting) items.push([s.focus.inMeeting ? "IN MEETING" : "ON CALL", true]);
+      if (muted) items.push(["MUTED", false]);
+      if (items.length === 0) {
+        bar.classList.add("hidden");
+      } else {
+        bar.classList.remove("hidden");
+        for (const [label, isAccent] of items) {
+          const pill = document.createElement("span");
+          pill.className = "tag mono" + (isAccent ? " tag-accent" : "");
+          pill.textContent = label;
+          bar.appendChild(pill);
+        }
+      }
+    }
+
+    const pulse = document.getElementById("edge-pulse");
+    if (pulse) {
+      const hasAgentAlert = Object.values(s.agentTiles || {}).some(
+        (a) => a.state === "blocked" || a.state === "error"
+      );
+      const hasBeaconFail = Object.values(s.beacons || {}).some((b) => b.state === "fail");
+      const active = onAir || s.approvalQueue.length > 0 || hasAgentAlert || hasBeaconFail;
+      pulse.classList.toggle("is-active", active);
+      pulse.classList.toggle("is-critical", s.approvalQueue.length > 0 || hasAgentAlert || hasBeaconFail);
+    }
+  };
 
   const findGridNodeById = (grid: HTMLElement, widgetId: string): HTMLElement | null => {
     const children = grid.children;
@@ -90,33 +143,48 @@ export function createTransportController(
       out.textContent += "[ERROR] Switch LOCKED -> ARMED first.\n";
       return;
     }
-    const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
-    const url =
-      proto +
-      window.location.host +
-      "/api/v1/pty/ws?token=" +
-      encodeURIComponent(client.getToken()) +
-      "&armToken=" +
-      encodeURIComponent(store.state.armToken);
-    deps.modals.resetArmUI();
-    const ws = new WebSocket(url);
-    store.state.ptyWS = ws;
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data));
-        if (msg.type === "pty.data") {
-          store.state.ptyBuffer = (store.state.ptyBuffer + String(msg.payload)).slice(-8000);
-          out.textContent = store.state.ptyBuffer;
-          out.scrollTop = out.scrollHeight;
-        }
-      } catch (_e) {}
-    };
-    ws.onclose = () => {
-      if (store.state.ptyWS === ws) store.state.ptyWS = null;
+    conn.disabled = true;
+    client.requestJSON("POST", "/api/v1/interlock/arm", { scope: "terminal:pty" }, (err, _st, data) => {
+      conn.disabled = false;
+      deps.modals.resetArmUI();
+      if (err || !data || !data.armToken) {
+        const msg = err ? err.message : "terminal:pty arm denied";
+        out.textContent += "[ERROR] " + msg + "\n";
+        out.scrollTop = out.scrollHeight;
+        showToast("PTY connect failed: " + msg, "error");
+        return;
+      }
+      const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
+      const url =
+        proto +
+        window.location.host +
+        "/api/v1/pty/ws?token=" +
+        encodeURIComponent(client.getToken()) +
+        "&armToken=" +
+        encodeURIComponent(String(data.armToken));
+      const ws = new WebSocket(url);
+      store.state.ptyWS = ws;
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === "pty.data") {
+            store.state.ptyBuffer = (store.state.ptyBuffer + String(msg.payload)).slice(-8000);
+            out.textContent = store.state.ptyBuffer;
+            out.scrollTop = out.scrollHeight;
+          }
+        } catch (_e) {}
+      };
+      ws.onerror = () => {
+        out.textContent += "[ERROR] PTY WebSocket connection failed.\n";
+        out.scrollTop = out.scrollHeight;
+      };
+      ws.onclose = () => {
+        if (store.state.ptyWS === ws) store.state.ptyWS = null;
+        patchTilesByType("terminal");
+      };
+      conn.textContent = "DISCONNECT";
       patchTilesByType("terminal");
-    };
-    conn.textContent = "DISCONNECT";
-    patchTilesByType("terminal");
+    });
   };
 
   const cleanupMirror = (): void => {
@@ -151,6 +219,21 @@ export function createTransportController(
         uploadStatus: s.uploadStatus,
         touchpadSens: s.touchpadSens,
         currentProfile: s.currentProfile,
+        glyphs: s.glyphs,
+        beacons: s.beacons,
+        tally: s.tally,
+        focus: s.focus,
+        audioPeak: s.audioPeak,
+        agentBudget: s.agentBudget,
+        obs: s.obs,
+        mqtt: s.mqtt,
+        gitStatus: s.gitStatus,
+        activeWindow: s.activeWindow,
+        activePage: getActivePage(s),
+        snippets: (s.canonicalDeck && s.canonicalDeck.snippets) || (s.deck && s.deck.snippets) || [],
+        integrations: (s.canonicalDeck && s.canonicalDeck.integrations) || (s.deck && s.deck.integrations) || undefined,
+        fleetHosts: s.fleetHosts,
+        armToken: s.armToken,
       },
       actions: {
         vibrate: nativeVibrate,
@@ -161,6 +244,10 @@ export function createTransportController(
             if (s.ptyWS && s.ptyWS.readyState === 1) {
               s.ptyWS.send(JSON.stringify({ type: "pty.data", data: target }));
             }
+            return;
+          }
+          if (fleetCtrl) {
+            fleetCtrl.sendActiveCommand(action, target, params, cb, armTok);
             return;
           }
           client.sendCommand(action, target, params, cb, armTok);
@@ -179,9 +266,12 @@ export function createTransportController(
         },
         setAudioState: (next) => {
           s.audioState = next;
+          syncTopbarTallyAndPulse();
         },
         setAudioMasterMuted: (muted) => {
           s.audioState.masterMuted = muted;
+          s.tally.muted = muted;
+          syncTopbarTallyAndPulse();
         },
         setAudioProfiles: (profiles: AudioRoutingProfile[], activeId?: string) => {
           s.audioProfiles = profiles;
@@ -212,6 +302,34 @@ export function createTransportController(
           s.files = nextFiles;
         },
         syncVinylAnimation: () => syncVinylAnimation(store),
+        resetArmUI: () => deps.modals.resetArmUI(),
+        openQRShareModal: (opts) => deps.modals.openQRShareModal(opts),
+        setFocusState: (next) => {
+          s.focus = next;
+          patchTilesByType("meeting_bar");
+          syncTopbarTallyAndPulse();
+        },
+        setGitStatus: (next) => {
+          s.gitStatus = next;
+          patchTilesByType("git_status");
+        },
+        setOBSState: (next) => {
+          s.obs = next;
+          patchTilesByType("obs_scene");
+          syncTopbarTallyAndPulse();
+        },
+        setMQTTState: (next) => {
+          s.mqtt = next;
+          patchTilesByType("scene_bridge");
+        },
+        setTallyState: (next) => {
+          s.tally = next;
+          patchTilesByType("tally_vu");
+          syncTopbarTallyAndPulse();
+        },
+        focusPomodoro: (action, params, cb) => client.focusPomodoro(action, params, cb),
+        injectSnippet: (id, armToken, cb) => client.injectSnippet(id, armToken, cb),
+        wakeHost: (req, armToken, cb) => client.wakeHost(req, armToken, cb),
       },
       meta: {
         theme: getTheme(),
@@ -584,6 +702,7 @@ export function createTransportController(
           if (syncData.agentTiles) {
             s.agentTiles = syncData.agentTiles;
             patchTilesByType("agent_status");
+            patchTilesByType("fleet_swimlane");
           }
           if (syncData.feedbacks) {
             const changed = applyFeedbackMap(s, syncData.feedbacks);
@@ -603,10 +722,81 @@ export function createTransportController(
           if (typeof syncData.activeAudioProfile === "string") {
             s.activeAudioProfile = syncData.activeAudioProfile;
           }
+          if (syncData.glyphs) {
+            s.glyphs = syncData.glyphs;
+            patchTilesByType("glyph_matrix");
+          }
+          if (syncData.beacons) {
+            s.beacons = syncData.beacons;
+            patchTilesByType("beacon");
+          }
+          if (syncData.tally) {
+            s.tally = syncData.tally;
+            patchTilesByType("tally_vu");
+          }
+          if (syncData.focus) {
+            s.focus = syncData.focus;
+            patchTilesByType("meeting_bar");
+          }
+          if (syncData.audioPeak) {
+            s.audioPeak = syncData.audioPeak;
+            patchTilesByType("tally_vu");
+          }
+          if (syncData.agentBudget) {
+            s.agentBudget = syncData.agentBudget;
+            patchTilesByType("fleet_swimlane");
+          }
+          if (syncData.obs) {
+            s.obs = syncData.obs;
+            patchTilesByType("obs_scene");
+          }
+          if (syncData.mqtt) {
+            s.mqtt = syncData.mqtt;
+            patchTilesByType("scene_bridge");
+          }
+          if (Array.isArray(syncData.fleetHosts)) {
+            s.fleetHosts = syncData.fleetHosts;
+            if (fleetCtrl) fleetCtrl.renderSwitcher();
+          }
+          if (syncData.window) {
+            s.activeWindow = syncData.window;
+            patchTilesByType("control_strip");
+          }
+          if (typeof syncData.hostState === "string") {
+            s.hostState = syncData.hostState;
+          }
           patchTilesByType("fader");
           patchTilesByType("mixer");
+          patchTilesByType("dial");
+          syncTopbarTallyAndPulse();
         }
       });
+      client.getAudioPeak((pkErr, _ps, pk) => {
+        if (!pkErr && pk) {
+          s.audioPeak = pk;
+          patchTilesByType("tally_vu");
+        }
+      });
+      client.getAgentBudget((bErr, _bs, bd) => {
+        if (!bErr && bd) {
+          s.agentBudget = bd;
+          patchTilesByType("fleet_swimlane");
+        }
+      });
+      client.getGitStatus("", (gErr, _gs, gt) => {
+        if (!gErr && gt) {
+          s.gitStatus = gt;
+          patchTilesByType("git_status");
+        }
+      });
+      client.getCalendarNext((calErr, _cs, cal) => {
+        if (!calErr && cal && cal.focus) {
+          s.focus = cal.focus;
+          patchTilesByType("meeting_bar");
+          syncTopbarTallyAndPulse();
+        }
+      });
+      if (fleetCtrl) fleetCtrl.refreshHosts();
       client.sendCommand("media.state", "", {}, (mErr, m) => {
         if (!mErr && m) {
           s.mediaState = m;
@@ -641,6 +831,9 @@ export function createTransportController(
           s.telemetry = env.payload;
           pushSnapshotHistories(s, s.telemetry);
           scheduleLiveMeters();
+          patchTilesByType("core_matrix");
+          patchTilesByType("split_flap");
+          if (ambientCtrl) ambientCtrl.render();
         }
         break;
       case "deck.updated":
@@ -650,6 +843,10 @@ export function createTransportController(
           s.activePageId = s.canonicalDeck!.activePageId || s.activePageId;
           if (Array.isArray(s.canonicalDeck!.audioProfiles) && s.canonicalDeck!.audioProfiles.length > 0) {
             s.audioProfiles = s.canonicalDeck!.audioProfiles.slice();
+          }
+          if (Array.isArray(s.canonicalDeck!.fleetHosts)) {
+            s.fleetHosts = s.canonicalDeck!.fleetHosts.slice();
+            if (fleetCtrl) fleetCtrl.renderSwitcher();
           }
           scheduleRenderDeck();
           if (s.editMode) deps.editor.renderEditor();
@@ -666,18 +863,102 @@ export function createTransportController(
           patchTilesByType("fader");
           patchTilesByType("mixer");
           patchTilesByType("toggle");
+          patchTilesByType("dial");
+          patchTilesByType("tally_vu");
+          syncTopbarTallyAndPulse();
+        }
+        break;
+      case "audio.peak":
+        if (env.payload) {
+          s.audioPeak = env.payload;
+          patchTilesByType("tally_vu");
+          if (ambientCtrl) ambientCtrl.render();
+        }
+        break;
+      case "tally.updated":
+        if (env.payload) {
+          s.tally = env.payload;
+          patchTilesByType("tally_vu");
+          syncTopbarTallyAndPulse();
+        }
+        break;
+      case "focus.update":
+        if (env.payload) {
+          s.focus = env.payload;
+          patchTilesByType("meeting_bar");
+          syncTopbarTallyAndPulse();
+        }
+        break;
+      case "glyph.updated":
+        if (env.payload && env.payload.tileId) {
+          s.glyphs[env.payload.tileId] = env.payload;
+          patchTilesByType("glyph_matrix");
+        }
+        break;
+      case "beacon.updated":
+        if (env.payload) {
+          const tid = env.payload.tileId || "default";
+          s.beacons[tid] = env.payload;
+          if (env.payload.state === "fail") playSound("alert");
+          patchTilesByType("beacon");
+          syncTopbarTallyAndPulse();
+        }
+        break;
+      case "obs.updated":
+        if (env.payload) {
+          s.obs = env.payload;
+          patchTilesByType("obs_scene");
+          syncTopbarTallyAndPulse();
+        }
+        break;
+      case "mqtt.updated":
+        if (env.payload) {
+          s.mqtt = env.payload;
+          patchTilesByType("scene_bridge");
+        }
+        break;
+      case "window.active":
+        if (env.payload) {
+          s.activeWindow = env.payload;
+          patchTilesByType("control_strip");
+        }
+        break;
+      case "host.state":
+        if (env.payload && env.payload.state) {
+          const prev = s.hostState;
+          s.hostState = String(env.payload.state);
+          if (prev === "locked" && s.hostState === "active") {
+            deps.modals.closeAOD();
+          }
+        }
+        break;
+      case "git.updated":
+        if (env.payload) {
+          s.gitStatus = env.payload;
+          patchTilesByType("git_status");
+        }
+        break;
+      case "budget.updated":
+        if (env.payload) {
+          s.agentBudget = env.payload;
+          patchTilesByType("fleet_swimlane");
         }
         break;
       case "agent.status":
         if (env.payload && env.payload.tileId) {
           s.agentTiles[env.payload.tileId] = env.payload;
           patchTilesByType("agent_status");
+          patchTilesByType("fleet_swimlane");
+          patchTilesByType("split_flap");
+          syncTopbarTallyAndPulse();
         }
         break;
       case "agent.cleared":
         if (env.payload && env.payload.tileId) {
           delete s.agentTiles[env.payload.tileId];
           patchTilesByType("agent_status");
+          patchTilesByType("fleet_swimlane");
+          syncTopbarTallyAndPulse();
         }
         break;
       case "feedback.update":
@@ -692,12 +973,15 @@ export function createTransportController(
         if (env.payload) {
           upsertPendingApproval(s, env.payload);
           deps.modals.renderApproval();
+          syncTopbarTallyAndPulse();
+          playSound("alert");
         }
         break;
       case "approval.resolved":
         if (env.payload && env.payload.id) {
           s.approvalQueue = s.approvalQueue.filter((item) => item.id !== env.payload.id);
           deps.modals.renderApproval();
+          syncTopbarTallyAndPulse();
         }
         break;
       case "notify":
@@ -764,6 +1048,7 @@ export function createTransportController(
       const widgets = getResolvedPageWidgets(store.state);
       for (let i = 0; i < widgets.length; i++) {
         if (widgets[i].id === btn.dataset.id) {
+          playSound("click");
           nativeVibrate(15);
           dispatchWidgetAction(widgets[i]);
           return;
@@ -773,6 +1058,9 @@ export function createTransportController(
   };
 
   return {
+    setFleet,
+    setAmbient,
+    syncTopbarTallyAndPulse,
     loadInitialState,
     handleEnvelope,
     handleTransport,

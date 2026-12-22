@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -25,6 +26,7 @@ type encryptedEnvelope struct {
 
 // SecretEscrow encrypts user secrets under a user-exportable 256-bit recovery key.
 type SecretEscrow struct {
+	mu      sync.Mutex
 	keyPath string
 	encPath string
 	key     []byte
@@ -60,6 +62,12 @@ func OpenSecretEscrow(stateDir string) (escrow *SecretEscrow, recoveryKeyHex str
 
 // Save encrypts and atomically persists secrets map.
 func (e *SecretEscrow) Save(secrets map[string]string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.saveLocked(secrets)
+}
+
+func (e *SecretEscrow) saveLocked(secrets map[string]string) error {
 	plain, err := json.Marshal(secrets)
 	if err != nil {
 		return err
@@ -97,6 +105,12 @@ func (e *SecretEscrow) Save(secrets map[string]string) error {
 
 // Load decrypts and returns the stored secrets map (empty map if file doesn't exist).
 func (e *SecretEscrow) Load() (map[string]string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.loadLocked()
+}
+
+func (e *SecretEscrow) loadLocked() (map[string]string, error) {
 	raw, err := os.ReadFile(e.encPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return map[string]string{}, nil
@@ -142,7 +156,9 @@ func (e *SecretEscrow) Load() (map[string]string, error) {
 
 // Rotate generates a fresh recovery key, re-encrypts existing secrets, and returns the new hex key.
 func (e *SecretEscrow) Rotate() (string, error) {
-	existing, err := e.Load()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	existing, err := e.loadLocked()
 	if err != nil {
 		return "", err
 	}
@@ -156,7 +172,7 @@ func (e *SecretEscrow) Rotate() (string, error) {
 	}
 	e.key = newKey
 	if len(existing) > 0 {
-		if err := e.Save(existing); err != nil {
+		if err := e.saveLocked(existing); err != nil {
 			return "", err
 		}
 	}
@@ -165,6 +181,8 @@ func (e *SecretEscrow) Rotate() (string, error) {
 
 // HMACKey returns a domain-separated key derived from the escrow root for legacy HMAC tokens.
 func (e *SecretEscrow) HMACKey() []byte {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	mac := hmac.New(sha256.New, e.key)
 	mac.Write([]byte("cyberdeck-legacy-hmac-v1"))
 	return mac.Sum(nil)

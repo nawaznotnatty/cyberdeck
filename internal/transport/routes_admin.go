@@ -173,6 +173,7 @@ func (s *Server) registerAdminRoutes() {
 			WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.arm.Disarm(id)
 		s.hub.UpdateDeviceScopes(id, updated.Scopes)
 		WriteJSON(w, http.StatusOK, updated)
 	})

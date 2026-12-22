@@ -10,7 +10,10 @@ import (
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
 	"github.com/nawaznotnatty/cyberdeck/internal/infra/store"
+	"github.com/nawaznotnatty/cyberdeck/internal/integrations/mqtt"
+	"github.com/nawaznotnatty/cyberdeck/internal/integrations/obs"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers/feeds"
 	"github.com/nawaznotnatty/cyberdeck/internal/transport"
 )
 
@@ -19,6 +22,7 @@ type Engine struct {
 	mu          sync.RWMutex
 	store       *store.Store
 	metrics     *store.MetricStore
+	escrow      *store.SecretEscrow
 	hub         *transport.Hub
 	bundle      providers.Bundle
 	logger      *slog.Logger
@@ -43,6 +47,39 @@ type Engine struct {
 	onArmVerify      func(token, deviceID string, scope domain.Scope) bool
 	onProbeSync      func([]domain.ServiceProbe)
 	lastSyncedProbes []domain.ServiceProbe
+
+	glyphs          map[string]domain.GlyphAnimation
+	beacons         map[string]domain.BeaconStatus
+	tally           domain.TallyState
+	tallyManualAir  bool
+	tallyManualCall bool
+	tallyMuted      bool
+	tallyMicMuted   bool
+	focus           domain.FocusState
+	bufferedNotifs  []bufferedNotification
+	lastAlertMeet   string
+	manualInMeet    *bool
+	audioPeak       providers.AudioPeak
+	obsState        OBSStateSnapshot
+	obsClient       *obs.Client
+	obsConnKey      string
+	mqttState       MQTTStateSnapshot
+	mqttClient      *mqtt.Client
+	mqttConnKey     string
+	nextMeeting     *domain.CalendarEvent
+	gitStatus       *feeds.GitStatus
+
+	bgMu     sync.Mutex
+	bgCancel context.CancelFunc
+	bgWG     sync.WaitGroup
+	calWake  chan struct{}
+}
+
+// SetEscrow attaches the encrypted SecretEscrow used for integration and fleet credentials.
+func (e *Engine) SetEscrow(esc *store.SecretEscrow) {
+	e.mu.Lock()
+	e.escrow = esc
+	e.mu.Unlock()
 }
 
 // SetArmVerifier wires the single-use LOCKED -> ARMED interlock checker for high-risk macros.
@@ -106,6 +143,17 @@ func NewEngine(st *store.Store, ms *store.MetricStore, hub *transport.Hub, bundl
 		customVars:          make(map[string]any),
 		approvals:           make(map[string]*approvalWaiter),
 		activeAudioProfiles: make(map[string]string),
+		glyphs:              make(map[string]domain.GlyphAnimation),
+		beacons:             make(map[string]domain.BeaconStatus),
+		focus: domain.FocusState{
+			Mode:     "idle",
+			WorkSec:  1500,
+			BreakSec: 300,
+		},
+		obsState: OBSStateSnapshot{
+			MutedInputs: make(map[string]bool),
+		},
+		calWake: make(chan struct{}, 1),
 	}
 }
 
@@ -417,6 +465,7 @@ func (e *Engine) StateSyncPayload(deviceID string) map[string]any {
 	if e.store != nil {
 		notes = e.store.ListNotes()
 	}
+	budget, _ := e.DailyAgentBudget(context.Background())
 	return map[string]any{
 		"agentTiles":         e.AgentTiles(),
 		"approvals":          e.ListApprovals(),
@@ -427,6 +476,15 @@ func (e *Engine) StateSyncPayload(deviceID string) map[string]any {
 		"vars":               e.CachedExprVars(),
 		"audioProfiles":      profiles,
 		"activeAudioProfile": activeProfile,
+		"glyphs":             e.Glyphs(),
+		"beacons":            e.Beacons(),
+		"tally":              e.Tally(),
+		"focus":              e.Focus(),
+		"audioPeak":          e.AudioPeak(),
+		"agentBudget":        budget,
+		"obs":                e.OBSState(),
+		"mqtt":               e.MQTTState(),
+		"fleetHosts":         e.FleetHostsWithCredentialStatus(),
 	}
 }
 

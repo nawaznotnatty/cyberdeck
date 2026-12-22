@@ -15,6 +15,15 @@ import (
 // SetTileStatus updates an agent_status tile and broadcasts the delta to connected clients.
 // If status.Steps is empty and the tile already exists, existing Steps are preserved.
 func (e *Engine) SetTileStatus(status domain.AgentTileStatus) domain.AgentTileStatus {
+	return e.SetTileStatusContext(context.Background(), status)
+}
+
+// SetTileStatusContext updates an agent_status tile, persists positive usage deltas to SQLite WAL,
+// recomputes studio tally state, and broadcasts the delta to connected clients.
+func (e *Engine) SetTileStatusContext(ctx context.Context, status domain.AgentTileStatus) domain.AgentTileStatus {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if status.TileID == "" {
 		status.TileID = "agent-1"
 	}
@@ -43,9 +52,18 @@ func (e *Engine) SetTileStatus(status domain.AgentTileStatus) domain.AgentTileSt
 	e.agentTiles[status.TileID] = status
 	out := cloneAgentTile(status)
 	e.mu.Unlock()
+
+	if e.metrics != nil && (out.TokensUsed > 0 || out.CostUSD > 0) {
+		if err := e.metrics.RecordAgentUsage(ctx, out); err == nil && e.hub != nil {
+			if budget, bErr := e.metrics.QueryDailyAgentBudget(ctx, time.Now().UTC()); bErr == nil {
+				e.hub.Publish(transport.Envelope{Type: "budget.updated", Payload: budget}, domain.ScopeTelemetryRead)
+			}
+		}
+	}
 	if e.hub != nil {
 		e.hub.Publish(transport.Envelope{Type: "agent.status", Payload: out}, domain.ScopeHUDView)
 	}
+	e.RecomputeTally()
 	return out
 }
 
@@ -104,6 +122,9 @@ func (e *Engine) ClearTileStatus(tileID string) bool {
 			Payload: map[string]string{"tileId": tileID},
 		}, domain.ScopeHUDView)
 	}
+	if ok {
+		e.RecomputeTally()
+	}
 	return ok
 }
 
@@ -135,7 +156,8 @@ func (e *Engine) ActiveAgentTiles(maxAge time.Duration) map[string]domain.AgentT
 	return filtered
 }
 
-// SendNotification broadcasts a normalized, rune-safe notification toast envelope to clients with hud:view.
+// SendNotification broadcasts a normalized, rune-safe notification toast envelope to clients with hud:view,
+// or buffers non-alert notifications up to 32 items when Pomodoro focus batching is active.
 func (e *Engine) SendNotification(title, message, level string) {
 	title = TruncateUTF8(title, 120)
 	message = TruncateUTF8(message, 512)
@@ -145,12 +167,7 @@ func (e *Engine) SendNotification(title, message, level string) {
 	default:
 		level = "info"
 	}
-	if e.hub != nil {
-		e.hub.Publish(transport.Envelope{
-			Type:    "notify",
-			Payload: map[string]any{"title": title, "message": message, "level": level},
-		}, domain.ScopeHUDView)
-	}
+	e.dispatchNotification(title, message, level)
 }
 
 func cloneAgentTile(t domain.AgentTileStatus) domain.AgentTileStatus {
@@ -211,6 +228,7 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 	if e.hub != nil {
 		e.hub.Publish(transport.Envelope{Type: "approval.request", Payload: promptCopy}, domain.ScopeHUDView)
 	}
+	e.RecomputeTally()
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -219,6 +237,7 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 		e.mu.RLock()
 		res := w.prompt
 		e.mu.RUnlock()
+		e.RecomputeTally()
 		return res, nil
 	case <-timer.C:
 		e.mu.Lock()
@@ -231,6 +250,7 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 		if e.hub != nil {
 			e.hub.Publish(transport.Envelope{Type: "approval.resolved", Payload: res}, domain.ScopeHUDView)
 		}
+		e.RecomputeTally()
 		return res, nil
 	case <-ctx.Done():
 		e.mu.Lock()
@@ -241,6 +261,7 @@ func (e *Engine) RequestApproval(ctx context.Context, title, detail, source stri
 		}
 		res := w.prompt
 		e.mu.Unlock()
+		e.RecomputeTally()
 		return res, ctx.Err()
 	}
 }
@@ -271,6 +292,7 @@ func (e *Engine) RespondApproval(id, deviceID string, approved bool, reason stri
 	if e.hub != nil {
 		e.hub.Publish(transport.Envelope{Type: "approval.resolved", Payload: res}, domain.ScopeHUDView)
 	}
+	e.RecomputeTally()
 	return res, nil
 }
 

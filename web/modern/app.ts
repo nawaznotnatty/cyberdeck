@@ -1,11 +1,15 @@
 import { CyberdeckClient } from "../runtime/client";
+import { createAmbientController } from "./ambient";
 import { createEditorController } from "./editor";
+import { createFleetController } from "./fleet";
 import { createDotWordmark, createIcon, setBtnContent } from "./icons";
 import { createModalsController, initSavedTheme, themeIconName } from "./modals";
 import { nativeVibrate, refreshNativeBadges } from "./native-bridge";
 import { createPairingController, getStoredToken } from "./pairing";
-import { createAppStore, getTheme, getViewportProfile } from "./store";
-import { renderClocks } from "./tiles/telemetry-tiles";
+import { isSoundpackEnabled, toggleSoundpack } from "./soundpack";
+import { createAppStore, getTheme, getViewportProfile, setRuntimeThemePack } from "./store";
+import { createThemeStudioController } from "./theme-studio";
+import { renderClocks, updateLiveMeters } from "./tiles/telemetry-tiles";
 import { createTransportController, TransportController } from "./transport";
 import { el, showToast } from "./ui";
 
@@ -16,6 +20,14 @@ function mountWordmarks(): void {
   const pairBrand = el("pair-wordmark");
   pairBrand.innerHTML = "";
   pairBrand.appendChild(createDotWordmark("CYBERDECK", 1.4, 3.8));
+}
+
+function syncSoundButton(btn: HTMLElement | null): void {
+  if (!btn) return;
+  const on = isSoundpackEnabled();
+  setBtnContent(btn, on ? "volume" : "mute", on ? "SFX: ON" : "SFX");
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.classList.toggle("btn-inverted", on);
 }
 
 function bootstrap(): void {
@@ -40,6 +52,44 @@ function bootstrap(): void {
   });
   transport = createTransportController(store, client, { modals, pairing, editor });
 
+  const ambient = createAmbientController(store, () => modals.closeAOD());
+  const fleet = createFleetController(
+    store,
+    client,
+    () => {
+      updateLiveMeters(store);
+      transport.patchTilesByType("core_matrix");
+      transport.patchTilesByType("split_flap");
+    },
+    () => transport.syncTopbarTallyAndPulse()
+  );
+  const themeStudio = createThemeStudioController(
+    store,
+    client,
+    (base) => modals.applyTheme(base),
+    () => {
+      setRuntimeThemePack(store.state.activeThemePack);
+      renderClocks(true);
+      updateLiveMeters(store);
+      transport.patchTilesByType("dial");
+      transport.patchTilesByType("tally_vu");
+      transport.patchTilesByType("fleet_swimlane");
+      transport.patchTilesByType("meeting_bar");
+      transport.patchTilesByType("core_matrix");
+      transport.patchTilesByType("glyph_matrix");
+    }
+  );
+
+  modals.setAmbient(ambient);
+  modals.setOnArmChanged(() => {
+    transport.patchTilesByType("safety_switch");
+    transport.patchTilesByType("wol");
+    transport.patchTilesByType("snippet_vault");
+  });
+  modals.setOnOpenThemeStudio(() => themeStudio.open());
+  transport.setFleet(fleet);
+  transport.setAmbient(ambient);
+
   mountWordmarks();
   refreshNativeBadges();
 
@@ -50,6 +100,27 @@ function bootstrap(): void {
   el("btn-edit").appendChild(createIcon("edit", 18));
   el("btn-legacy").innerHTML = "";
   el("btn-legacy").appendChild(createIcon("legacy", 18));
+  const studioBtn = document.getElementById("btn-theme-studio");
+  if (studioBtn) {
+    studioBtn.innerHTML = "";
+    studioBtn.appendChild(createIcon("sliders", 18));
+  }
+  const qrBtn = document.getElementById("btn-qr-share");
+  if (qrBtn) {
+    qrBtn.innerHTML = "";
+    qrBtn.appendChild(createIcon("qr", 18));
+    qrBtn.onclick = () => modals.openQRShareModal();
+  }
+  const soundBtn = document.getElementById("btn-sound");
+  syncSoundButton(soundBtn);
+  if (soundBtn) {
+    soundBtn.onclick = () => {
+      nativeVibrate(10);
+      toggleSoundpack();
+      syncSoundButton(soundBtn);
+    };
+  }
+
   setBtnContent(el("btn-sync-host"), "sync", "SYNC HOST");
   setBtnContent(el("btn-add-widget"), "plus", "TILE");
   setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
@@ -57,6 +128,9 @@ function bootstrap(): void {
 
   modals.renderThemeMenu();
   modals.initListeners();
+  ambient.initListeners();
+  themeStudio.initListeners();
+  setRuntimeThemePack(store.state.activeThemePack);
   editor.initListeners();
   transport.initListeners();
 
@@ -108,6 +182,13 @@ function bootstrap(): void {
   window.setInterval(() => {
     renderClocks();
     modals.updateApprovalCountdown();
+    const isPomodoro = store.state.focus.mode === "work" || store.state.focus.mode === "break";
+    if (isPomodoro && (store.state.focus.remainingSec || 0) > 0) {
+      store.state.focus.remainingSec = Math.max(0, store.state.focus.remainingSec - 1);
+    }
+    if (isPomodoro || store.state.focus?.nextMeeting) {
+      transport.patchTilesByType("meeting_bar");
+    }
   }, 1000);
 
   document.addEventListener("visibilitychange", () => {

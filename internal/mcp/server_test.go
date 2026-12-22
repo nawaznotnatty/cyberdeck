@@ -261,3 +261,120 @@ func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
 }
+
+func TestMCPExpansionTools(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	st, err := store.New(dir, 2)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	ms, err := store.OpenMetricStore(dir, 20)
+	if err != nil {
+		t.Fatalf("OpenMetricStore: %v", err)
+	}
+	defer ms.Close()
+
+	hub := transport.NewHub(64)
+	eng := app.NewEngine(st, ms, hub, providers.Bundle{}, nil)
+	h := NewServer(eng, st).Handler()
+
+	// tools/list includes all 4 new tools.
+	listRaw := string(mustJSON(callMCP(t, h, map[string]any{"jsonrpc": "2.0", "id": 100, "method": "tools/list"}).Result))
+	for _, name := range []string{"cyberdeck_set_glyph", "cyberdeck_set_beacon", "cyberdeck_get_budget", "cyberdeck_set_focus"} {
+		if !strings.Contains(listRaw, name) {
+			t.Fatalf("tools/list missing %s", name)
+		}
+	}
+
+	// cyberdeck_set_glyph preset succeeds and emits glyph.updated.
+	gPreset := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 101, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "cyberdeck_set_glyph",
+			"arguments": map[string]any{"tileId": "glyph-1", "preset": "rocket"},
+		},
+	})
+	if strings.Contains(string(mustJSON(gPreset.Result)), `"isError":true`) {
+		t.Fatalf("cyberdeck_set_glyph preset failed: %+v", gPreset.Result)
+	}
+
+	// cyberdeck_set_glyph rejects invalid non-16x16 frame.
+	gBad := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 102, "method": "tools/call",
+		"params": map[string]any{
+			"name": "cyberdeck_set_glyph",
+			"arguments": map[string]any{
+				"tileId": "glyph-bad",
+				"frames": []map[string]any{{"pixels": []string{"...."}}},
+			},
+		},
+	})
+	if !strings.Contains(string(mustJSON(gBad.Result)), `"isError":true`) {
+		t.Fatalf("expected isError for invalid 16x16 glyph, got %+v", gBad.Result)
+	}
+
+	// cyberdeck_set_beacon updates beacon and emits beacon.updated.
+	bResp := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 103, "method": "tools/call",
+		"params": map[string]any{
+			"name": "cyberdeck_set_beacon",
+			"arguments": map[string]any{
+				"tileId": "b1", "state": "fail", "command": "go test ./...", "exitCode": 1, "lastLine": "FAIL",
+			},
+		},
+	})
+	if strings.Contains(string(mustJSON(bResp.Result)), `"isError":true`) {
+		t.Fatalf("cyberdeck_set_beacon failed: %+v", bResp.Result)
+	}
+
+	// cyberdeck_set_tile_status records usage into SQLite WAL, read back by cyberdeck_get_budget.
+	callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 104, "method": "tools/call",
+		"params": map[string]any{
+			"name": "cyberdeck_set_tile_status",
+			"arguments": map[string]any{
+				"tileId": "agent-budget", "state": "running", "agentName": "Claude", "model": "claude-sonnet",
+				"tokensUsed": 2400, "costUsd": 0.12,
+			},
+		},
+	})
+	budgetResp := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 105, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_get_budget"},
+	})
+	budgetRaw := string(mustJSON(budgetResp.Result))
+	if !strings.Contains(budgetRaw, `"totalTokens":2400`) {
+		t.Fatalf("expected totalTokens=2400 in cyberdeck_get_budget, got %s", budgetRaw)
+	}
+
+	// cyberdeck_set_focus updates Pomodoro and meeting state.
+	fStart := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 106, "method": "tools/call",
+		"params": map[string]any{
+			"name":      "cyberdeck_set_focus",
+			"arguments": map[string]any{"action": "start", "workMin": 20, "breakMin": 5},
+		},
+	})
+	if !strings.Contains(string(mustJSON(fStart.Result)), `"mode":"work"`) {
+		t.Fatalf("expected mode=work, got %+v", fStart.Result)
+	}
+	fMeet := callMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 107, "method": "tools/call",
+		"params": map[string]any{"name": "cyberdeck_set_focus", "arguments": map[string]any{"action": "call_mode"}},
+	})
+	if !strings.Contains(string(mustJSON(fMeet.Result)), `"inMeeting":true`) {
+		t.Fatalf("expected inMeeting=true, got %+v", fMeet.Result)
+	}
+
+	_, evs := hub.PollSince(context.Background(), 0, domain.AllScopes(), 0)
+	seen := map[string]bool{}
+	for _, ev := range evs {
+		seen[ev.Type] = true
+	}
+	for _, want := range []string{"glyph.updated", "beacon.updated", "budget.updated", "focus.update"} {
+		if !seen[want] {
+			t.Fatalf("missing hub event %q (got %v)", want, seen)
+		}
+	}
+}
