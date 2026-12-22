@@ -21,6 +21,7 @@ type openDevice struct {
 	info     DeviceInfo
 	dev      HIDDevice
 	mu       sync.Mutex
+	ioMu     sync.Mutex
 	prevKeys []bool
 	keyMap   map[int]domain.MultiSpanWidget
 }
@@ -169,6 +170,18 @@ func (m *Manager) Start(ctx context.Context, onKeyPress func(keyIdx int)) error 
 	}
 
 	m.mu.Lock()
+	if runCtx.Err() != nil || !m.running {
+		m.mu.Unlock()
+		for _, od := range opened {
+			if err := od.dev.Close(); err != nil {
+				m.logger.Debug("streamdeck close error after cancel", "path", od.info.Path, "error", err)
+			}
+		}
+		if runCtx.Err() != nil {
+			return runCtx.Err()
+		}
+		return errors.New("streamdeck manager stopped")
+	}
 	for _, od := range opened {
 		m.openDevs[od.info.Path] = od
 	}
@@ -297,7 +310,10 @@ func (m *Manager) SetBrightness(devicePath string, pct int) error {
 		var firstErr error
 		for _, od := range targets {
 			report := BuildSetBrightnessFeature(od.info.Model, pct)
-			if err := od.dev.SendFeatureReport(report); err != nil && firstErr == nil {
+			od.ioMu.Lock()
+			err := od.dev.SendFeatureReport(report)
+			od.ioMu.Unlock()
+			if err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -410,6 +426,10 @@ func syncDevicePage(spec ModelSpec, dev HIDDevice, page domain.Page, resolver Ic
 		od.mu.Unlock()
 	}
 
+	if od != nil {
+		od.ioMu.Lock()
+		defer od.ioMu.Unlock()
+	}
 	for keyIdx := 0; keyIdx < spec.KeyCount; keyIdx++ {
 		var label string
 		var active bool

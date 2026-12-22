@@ -3,6 +3,7 @@
 package streamdeck
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
+
+const maxIORegOutputBytes = 4 << 20 // 4 MiB cap on ioreg output
 
 // darwinBackend enumerates Elgato Stream Deck devices via `ioreg -r -c IOHIDDevice -l`
 // without importing purego or goffi to avoid the Darwin CGO_ENABLED=0 _cgo_init collision.
@@ -38,11 +41,30 @@ func (b *darwinBackend) Enumerate() ([]DeviceInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "ioreg", "-r", "-c", "IOHIDDevice", "-l").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "ioreg", "-r", "-c", "IOHIDDevice", "-l")
+	out := &boundedBuf{limit: maxIORegOutputBytes}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("ioreg IOHIDDevice enumeration: %w", err)
 	}
-	return parseDarwinIOReg(string(out)), nil
+	return parseDarwinIOReg(out.buf.String()), nil
+}
+
+type boundedBuf struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *boundedBuf) Write(p []byte) (int, error) {
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
 }
 
 func (b *darwinBackend) Open(path string) (HIDDevice, error) {

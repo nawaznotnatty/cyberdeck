@@ -174,6 +174,16 @@ func TestNormalizeAndValidateOffer(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects oversized sdp", func(t *testing.T) {
+		t.Parallel()
+		big := string(bytes.Repeat([]byte("a"), maxWebRTCSDPBytes+1))
+		_, err := normalizeAndValidateOffer(WebRTCOfferRequest{Type: "offer", SDP: big})
+		var valErr *WebRTCValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("expected WebRTCValidationError for oversized SDP, got %v", err)
+		}
+	})
+
 	t.Run("rejects non-offer type", func(t *testing.T) {
 		t.Parallel()
 		_, err := normalizeAndValidateOffer(WebRTCOfferRequest{Type: "answer", SDP: "v=0\r\n"})

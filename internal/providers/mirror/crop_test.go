@@ -122,3 +122,22 @@ func TestNormalizeOfferCropValidation(t *testing.T) {
 		t.Fatalf("unexpected normalized crop: %+v", norm.Crop)
 	}
 }
+
+func TestCropJPEGRejectsAbsurdDimensions(t *testing.T) {
+	t.Parallel()
+	// Minimal JPEG header declaring SOF0 10000x10000 (exceeds maxDecodeDimension=8192 and 36MP).
+	crafted := []byte{
+		0xFF, 0xD8, // SOI
+		0xFF, 0xC0, // SOF0
+		0x00, 0x0B, // length 11
+		0x08,       // precision
+		0x27, 0x10, // height = 10000
+		0x27, 0x10, // width = 10000
+		0x01, // components
+		0x01, 0x11, 0x00,
+		0xFF, 0xD9, // EOI
+	}
+	if _, err := CropJPEG(crafted, CropRect{X: 0, Y: 0, W: 64, H: 64}, 80); err == nil {
+		t.Fatal("expected oversized JPEG header to be rejected before decode")
+	}
+}

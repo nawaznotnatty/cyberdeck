@@ -19,11 +19,6 @@ import (
 
 var _ providers.AudioPeakProvider = (*Provider)(nil)
 
-var (
-	peakMonitorsMu sync.Mutex
-	peakMonitors   = make(map[*Provider]*linuxPeakMonitor)
-)
-
 type linuxPeakMonitor struct {
 	mu           sync.Mutex
 	client       *proto.Client
@@ -32,22 +27,12 @@ type linuxPeakMonitor struct {
 	streamIndex  atomic.Uint32
 	streamReady  atomic.Bool
 	disconnected atomic.Bool
+	closed       atomic.Bool
 
 	sampleMu  sync.Mutex
 	peak      float64
 	rms       float64
 	updatedAt time.Time
-}
-
-func (p *Provider) getPeakMonitor() *linuxPeakMonitor {
-	peakMonitorsMu.Lock()
-	defer peakMonitorsMu.Unlock()
-	if m, ok := peakMonitors[p]; ok {
-		return m
-	}
-	m := &linuxPeakMonitor{}
-	peakMonitors[p] = m
-	return m
 }
 
 // OutputPeak returns the latest non-blocking output-only monitor VU peak level.
@@ -56,20 +41,12 @@ func (p *Provider) OutputPeak(ctx context.Context) (providers.AudioPeak, error) 
 	if ctx != nil && ctx.Err() != nil {
 		return providers.AudioPeak{}, ctx.Err()
 	}
-	return p.getPeakMonitor().outputPeak(ctx)
+	return p.peak.outputPeak(ctx)
 }
 
 // Close tears down the control and dedicated output-peak PulseAudio connections.
 func (p *Provider) Close() error {
-	peakMonitorsMu.Lock()
-	m := peakMonitors[p]
-	delete(peakMonitors, p)
-	peakMonitorsMu.Unlock()
-
-	var err error
-	if m != nil {
-		err = m.close()
-	}
+	err := p.peak.close()
 	p.mu.Lock()
 	p.resetLocked()
 	p.mu.Unlock()
@@ -114,6 +91,9 @@ func (m *linuxPeakMonitor) ensureConnected() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.closed.Load() {
+		return errors.New("audio peak monitor closed")
+	}
 	if m.client != nil && !m.disconnected.Load() {
 		return nil
 	}
@@ -125,13 +105,8 @@ func (m *linuxPeakMonitor) ensureConnected() error {
 	if err != nil {
 		return fmt.Errorf("pulse peak connect: %w", err)
 	}
-	auth := &proto.Auth{Version: proto.Version(32), Cookie: loadPulseCookie()}
-	var authReply proto.AuthReply
-	if err := client.Request(auth, &authReply); err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("pulse peak auth: %w", err)
-	}
-	client.SetVersion(authReply.Version.Min(proto.Version(32)))
+	// proto.Connect already authenticates; keep negotiated protocol version capped at 32.
+	client.SetVersion(proto.Version(32))
 	props := proto.PropList{"application.name": proto.PropListString("cyberdeck-peak")}
 	_ = client.Request(&proto.SetClientName{Props: props}, &proto.SetClientNameReply{})
 
@@ -149,6 +124,8 @@ func (m *linuxPeakMonitor) ensureConnected() error {
 	m.streamIndex.Store(proto.Undefined)
 	m.disconnected.Store(false)
 
+	// jfreymuth/pulse v0.1.3 does not expose a constructor hook for Callback; assigning it
+	// prior to CreateRecordStream ensures no DataPacket arrives before the handler is set.
 	client.Callback = func(msg any) {
 		switch pkt := msg.(type) {
 		case *proto.DataPacket:
@@ -210,6 +187,7 @@ func (m *linuxPeakMonitor) ensureConnected() error {
 func (m *linuxPeakMonitor) close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.closed.Store(true)
 	m.resetLocked()
 	return nil
 }

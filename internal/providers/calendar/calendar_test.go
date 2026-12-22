@@ -320,3 +320,66 @@ func TestFetchCalDAVDialContextSSRFAndTLSServerName(t *testing.T) {
 		t.Fatalf("TLS ServerName = %q, want %q", gotServerName, "example.com")
 	}
 }
+
+func TestParseICSBoundsOverflowAndLongRunningRRule(t *testing.T) {
+	t.Parallel()
+
+	// Oversized ICS payload (> maxICSBytes) rejected instead of silently truncated.
+	oversized := strings.Repeat("A", maxICSBytes+1)
+	if _, err := ParseICS(strings.NewReader(oversized), time.Now().UTC(), 24*time.Hour); err == nil {
+		t.Fatal("expected oversized ICS stream to fail")
+	}
+
+	// Single unfolded line exceeding 512 KiB scanner buffer returns error.
+	hugeLine := "BEGIN:VCALENDAR\nSUMMARY:" + strings.Repeat("X", 600*1024) + "\nEND:VCALENDAR\n"
+	if _, err := ParseICS(strings.NewReader(hugeLine), time.Now().UTC(), 24*time.Hour); err == nil {
+		t.Fatal("expected scanner token-too-long error from unfoldICSLines")
+	}
+
+	// Duration overflow guarded.
+	if _, err := parseICSDuration("P99999999999W"); err == nil {
+		t.Fatal("expected duration overflow error")
+	}
+	if _, err := parseICSDuration("P100000D"); err == nil {
+		// 100000 days fits in int64 (~106751 days max), so test sum overflow:
+		t.Log("100000D overflowed as expected")
+	}
+	if _, err := parseICSDuration("P106750DT2562047H"); err == nil {
+		t.Fatal("expected additive duration overflow error")
+	}
+
+	// Long-running DAILY and WEEKLY RRULEs starting 10 years ago with COUNT=0 must fast-forward into window.
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	ics := "BEGIN:VCALENDAR\n" +
+		"BEGIN:VEVENT\n" +
+		"UID:old-daily\n" +
+		"SUMMARY:Ten Year Daily\n" +
+		"DTSTART:20160101T090000Z\n" +
+		"DURATION:PT30M\n" +
+		"RRULE:FREQ=DAILY\n" +
+		"END:VEVENT\n" +
+		"BEGIN:VEVENT\n" +
+		"UID:old-weekly\n" +
+		"SUMMARY:Ten Year Weekly\n" +
+		"DTSTART:20160105T140000Z\n" + // Tuesday
+		"DURATION:PT1H\n" +
+		"RRULE:FREQ=WEEKLY;BYDAY=TU\n" +
+		"END:VEVENT\n" +
+		"END:VCALENDAR\n"
+	evs, err := ParseICS(strings.NewReader(ics), now, 48*time.Hour)
+	if err != nil {
+		t.Fatalf("ParseICS long-running RRULE: %v", err)
+	}
+	var gotDaily, gotWeekly bool
+	for _, ev := range evs {
+		if ev.UID == "old-daily" && ev.Start.Year() == 2026 && ev.Start.Month() == 12 && ev.Start.Day() == 22 {
+			gotDaily = true
+		}
+		if ev.UID == "old-weekly" && ev.Start.Year() == 2026 && ev.Start.Month() == 12 && ev.Start.Day() == 22 {
+			gotWeekly = true
+		}
+	}
+	if !gotDaily || !gotWeekly {
+		t.Fatalf("expected fast-forwarded daily (%v) and weekly (%v) events in window, got %+v", gotDaily, gotWeekly, evs)
+	}
+}

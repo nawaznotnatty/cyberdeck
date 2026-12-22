@@ -57,6 +57,6 @@ func (p *Provider) Command(ctx context.Context, cmd string, value float64) error
 	default:
 		return fmt.Errorf("unsupported media command: %q", cmd)
 	}
-	script := fmt.Sprintf(`$m = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]::RequestAsync().GetAwaiter().GetResult(); $s = $m.GetCurrentSession(); if ($null -ne $s) { $s.%s().GetAwaiter().GetResult() | Out-Null }`, method)
+	script := fmt.Sprintf(`Add-Type -AssemblyName System.Runtime.WindowsRuntime; $m = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]::RequestAsync().GetAwaiter().GetResult(); $s = $m.GetCurrentSession(); if ($null -ne $s) { $s.%s().GetAwaiter().GetResult() | Out-Null }`, method)
 	return exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", strings.TrimSpace(script)).Run()
 }

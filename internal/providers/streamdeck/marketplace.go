@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -72,6 +73,10 @@ var disallowedExecutableExts = map[string]bool{
 	".bat":   true,
 	".cmd":   true,
 	".ps1":   true,
+	".html":  true,
+	".htm":   true,
+	".vbs":   true,
+	".jar":   true,
 }
 
 var allowedIconExts = map[string]bool{
@@ -192,6 +197,9 @@ func ParseMarketplaceArchive(archiveBytes []byte, opts ImportOptions) (*ParsedMa
 
 		entries[f.Name] = data
 		if allowedIconExts[ext] && len(data) > 0 {
+			if err := validateIconBytes(ext, data); err != nil {
+				return nil, ImportReport{}, fmt.Errorf("unsafe or invalid icon %q: %w", f.Name, err)
+			}
 			iconEntries = append(iconEntries, archiveEntry{name: f.Name, data: data})
 		}
 	}
@@ -289,6 +297,106 @@ func (p *ParsedMarketplacePack) Apply(baseDeck domain.Deck, mode ImportMode) (do
 		return domain.Deck{}, fmt.Errorf("validate resulting deck: %w", err)
 	}
 	return result, nil
+}
+
+func validateIconBytes(ext string, data []byte) error {
+	switch ext {
+	case ".png":
+		if len(data) < 8 || !bytes.HasPrefix(data, []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}) {
+			return errors.New("invalid PNG magic bytes")
+		}
+		return nil
+	case ".jpg", ".jpeg":
+		if len(data) < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF {
+			return errors.New("invalid JPEG magic bytes")
+		}
+		return nil
+	case ".svg":
+		return validateSVG(data)
+	default:
+		return fmt.Errorf("unsupported icon extension %q", ext)
+	}
+}
+
+func validateSVG(data []byte) error {
+	lowerRaw := strings.ToLower(string(data))
+	if strings.Contains(lowerRaw, "<!doctype") || strings.Contains(lowerRaw, "<!entity") {
+		return errors.New("SVG DTD/ENTITY declarations are disallowed")
+	}
+
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.Strict = true
+	sawSVG := false
+
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("malformed SVG XML: %w", err)
+		}
+		switch t := tok.(type) {
+		case xml.Directive:
+			return errors.New("SVG XML directives are disallowed")
+		case xml.StartElement:
+			tag := strings.ToLower(t.Name.Local)
+			switch tag {
+			case "svg":
+				sawSVG = true
+			case "script", "foreignobject", "iframe", "object", "embed":
+				return fmt.Errorf("disallowed SVG element <%s>", t.Name.Local)
+			}
+			for _, attr := range t.Attr {
+				attrName := strings.ToLower(attr.Name.Local)
+				if strings.HasPrefix(attrName, "on") {
+					return fmt.Errorf("disallowed SVG event attribute %q", attr.Name.Local)
+				}
+				val := strings.TrimSpace(attr.Value)
+				compact := stripASCIIWhitespaceAndControl(strings.ToLower(val))
+				if attrName == "href" && val != "" && !strings.HasPrefix(val, "#") {
+					return fmt.Errorf("disallowed non-fragment SVG href %q", val)
+				}
+				if strings.Contains(compact, "javascript:") || strings.Contains(compact, "vbscript:") || strings.Contains(compact, "data:") {
+					return fmt.Errorf("disallowed URI scheme in SVG attribute %q", attr.Name.Local)
+				}
+				if attrName == "style" && hasNonFragmentCSSURL(compact) {
+					return errors.New("disallowed non-fragment url() in SVG style attribute")
+				}
+			}
+		}
+	}
+	if !sawSVG {
+		return errors.New("SVG root element missing")
+	}
+	return nil
+}
+
+func stripASCIIWhitespaceAndControl(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] <= 0x20 || s[i] == 0x7F {
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func hasNonFragmentCSSURL(compactLower string) bool {
+	rest := compactLower
+	for {
+		idx := strings.Index(rest, "url(")
+		if idx < 0 {
+			return false
+		}
+		after := strings.TrimLeft(rest[idx+4:], `"'`)
+		if !strings.HasPrefix(after, "#") {
+			return true
+		}
+		rest = rest[idx+4:]
+	}
 }
 
 func validateZipEntry(f *zip.File) error {

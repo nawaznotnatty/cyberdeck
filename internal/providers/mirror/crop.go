@@ -18,6 +18,9 @@ const (
 	MaxCropWidth = 3840
 	// MaxCropHeight is the maximum allowed crop height.
 	MaxCropHeight = 2160
+	// maxDecodeDimension and maxDecodePixels guard jpeg.Decode against decompression bombs.
+	maxDecodeDimension = 8192
+	maxDecodePixels    = 36_000_000
 )
 
 // CropRect defines a sub-rectangle in source frame coordinates.
@@ -81,6 +84,14 @@ func CropJPEG(jpegBytes []byte, rect CropRect, quality int) ([]byte, error) {
 		quality = 75
 	} else if quality > 100 {
 		quality = 100
+	}
+
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(jpegBytes))
+	if err != nil {
+		return nil, fmt.Errorf("decode jpeg config: %w", err)
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxDecodeDimension || cfg.Height > maxDecodeDimension || int64(cfg.Width)*int64(cfg.Height) > maxDecodePixels {
+		return nil, fmt.Errorf("jpeg dimensions %dx%d exceed safe decode limits", cfg.Width, cfg.Height)
 	}
 
 	img, err := jpeg.Decode(bytes.NewReader(jpegBytes))

@@ -1,11 +1,19 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/netip"
+	"os/exec"
 	"runtime"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +25,12 @@ import (
 	"github.com/shirou/gopsutil/v4/mem"
 	gnet "github.com/shirou/gopsutil/v4/net"
 	"github.com/shirou/gopsutil/v4/process"
+)
+
+const (
+	maxBridgeResponseBytes = 256 * 1024
+	nvidiaSMITimeout       = 2 * time.Second
+	nvidiaSMIMaxBytes      = 64 * 1024
 )
 
 // Provider collects cross-platform pure-Go user-space telemetry (zero CGO, zero kernel drivers).
@@ -32,9 +46,33 @@ type Provider struct {
 // New creates a telemetry provider. bridgeURL is optional (e.g., LibreHardwareMonitor web server).
 func New(bridgeURL string) *Provider {
 	return &Provider{
-		bridgeURL:  bridgeURL,
-		httpClient: &http.Client{Timeout: 800 * time.Millisecond},
+		bridgeURL: bridgeURL,
+		httpClient: &http.Client{
+			Timeout:       800 * time.Millisecond,
+			CheckRedirect: bridgeRedirectPolicy,
+		},
 	}
+}
+
+func bridgeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("redirect to disallowed scheme %q", req.URL.Scheme)
+	}
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(req.URL.Hostname())), ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errors.New("redirect to loopback blocked")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("redirect to restricted IP %s blocked", ip)
+		}
+	}
+	return nil
 }
 
 func (p *Provider) Capability() providers.CapabilityInfo {
@@ -105,14 +143,13 @@ func (p *Provider) Collect(ctx context.Context) (providers.TelemetryData, error)
 	// OS-specific sensors (hwmon, DRM, battery, optional read-only external bridge).
 	p.enrichOS(ctx, &out)
 
-	// Top processes (bounded lightweight scan).
+	// Top processes (scan all processes while respecting ctx cancellation).
 	if procs, err := process.ProcessesWithContext(ctx); err == nil {
-		stats := make([]providers.ProcessStat, 0, 16)
-		limit := len(procs)
-		if limit > 80 {
-			limit = 80
-		}
-		for _, pr := range procs[:limit] {
+		stats := make([]providers.ProcessStat, 0, min(len(procs), 64))
+		for _, pr := range procs {
+			if ctx.Err() != nil {
+				break
+			}
 			name, err := pr.NameWithContext(ctx)
 			if err != nil || name == "" {
 				continue
@@ -137,6 +174,53 @@ func (p *Provider) Collect(ctx context.Context) (providers.TelemetryData, error)
 	return out, nil
 }
 
+type boundedOutput struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	rem := b.limit - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			_, _ = b.buf.Write(p[:rem])
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func queryNvidiaSMI(ctx context.Context, out *providers.TelemetryData) {
+	path, err := exec.LookPath("nvidia-smi")
+	if err != nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	nCtx, cancel := context.WithTimeout(ctx, nvidiaSMITimeout)
+	defer cancel()
+	cmd := exec.CommandContext(nCtx, path, "--query-gpu=name,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits")
+	buf := &boundedOutput{limit: nvidiaSMIMaxBytes}
+	cmd.Stdout = buf
+	if err := cmd.Run(); err != nil {
+		return
+	}
+	line := strings.TrimSpace(strings.Split(buf.buf.String(), "\n")[0])
+	parts := strings.Split(line, ",")
+	if len(parts) < 3 {
+		return
+	}
+	out.GPUName = strings.TrimSpace(parts[0])
+	if u, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
+		out.GPUPercent = u
+	}
+	if t, err := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64); err == nil {
+		out.GPUTempC = t
+	}
+}
+
 // queryReadOnlyBridge fetches optional sensor readings from a user-installed LibreHardwareMonitor / HWiNFO JSON endpoint.
 func (p *Provider) queryReadOnlyBridge(ctx context.Context, out *providers.TelemetryData) {
 	if p.bridgeURL == "" {
@@ -154,8 +238,8 @@ func (p *Provider) queryReadOnlyBridge(ctx context.Context, out *providers.Telem
 	if resp.StatusCode != http.StatusOK {
 		return
 	}
-	var raw map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBridgeResponseBytes+1))
+	if err != nil || len(body) > maxBridgeResponseBytes || !json.Valid(body) {
 		return
 	}
 	if out.Extra == nil {

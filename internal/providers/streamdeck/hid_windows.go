@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
@@ -30,6 +34,7 @@ var (
 	kernel32        = syscall.NewLazyDLL("kernel32.dll")
 	procCreateFileW = kernel32.NewProc("CreateFileW")
 	procCloseHandle = kernel32.NewProc("CloseHandle")
+	procCancelIoEx  = kernel32.NewProc("CancelIoEx")
 	procReadFile    = kernel32.NewProc("ReadFile")
 	procWriteFile   = kernel32.NewProc("WriteFile")
 )
@@ -232,8 +237,8 @@ func decodeUTF16Z(b []byte) string {
 }
 
 func (b *windowsBackend) Open(path string) (HIDDevice, error) {
-	if path == "" {
-		return nil, errors.New("empty HID device path")
+	if path == "" || !strings.HasPrefix(strings.ToLower(path), `\\?\hid#`) {
+		return nil, fmt.Errorf("invalid HID device path %q", path)
 	}
 	pathPtr, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
@@ -255,22 +260,27 @@ func (b *windowsBackend) Open(path string) (HIDDevice, error) {
 }
 
 type windowsHIDDevice struct {
-	mu     sync.Mutex
-	handle syscall.Handle
-	closed bool
+	ioMu         sync.RWMutex
+	hMu          sync.Mutex
+	handle       syscall.Handle
+	closed       bool
+	closing      atomic.Bool
+	closeStarted atomic.Bool
 }
 
 func (d *windowsHIDDevice) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	d.mu.Lock()
-	h := d.handle
-	closed := d.closed
-	d.mu.Unlock()
-	if closed || h == 0 || h == syscall.InvalidHandle {
+	if d.closing.Load() {
 		return 0, os.ErrClosed
 	}
+	d.ioMu.RLock()
+	defer d.ioMu.RUnlock()
+	if d.closed || d.closing.Load() || d.handle == 0 || d.handle == syscall.InvalidHandle {
+		return 0, os.ErrClosed
+	}
+	h := d.handle
 	var n uint32
 	r1, _, err := procReadFile.Call(
 		uintptr(h),
@@ -289,13 +299,15 @@ func (d *windowsHIDDevice) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	d.mu.Lock()
-	h := d.handle
-	closed := d.closed
-	d.mu.Unlock()
-	if closed || h == 0 || h == syscall.InvalidHandle {
+	if d.closing.Load() {
 		return 0, os.ErrClosed
 	}
+	d.ioMu.RLock()
+	defer d.ioMu.RUnlock()
+	if d.closed || d.closing.Load() || d.handle == 0 || d.handle == syscall.InvalidHandle {
+		return 0, os.ErrClosed
+	}
+	h := d.handle
 	var n uint32
 	r1, _, err := procWriteFile.Call(
 		uintptr(h),
@@ -314,13 +326,15 @@ func (d *windowsHIDDevice) SendFeatureReport(report []byte) error {
 	if len(report) == 0 {
 		return errors.New("feature report is empty")
 	}
-	d.mu.Lock()
-	h := d.handle
-	closed := d.closed
-	d.mu.Unlock()
-	if closed || h == 0 || h == syscall.InvalidHandle {
+	if d.closing.Load() {
 		return os.ErrClosed
 	}
+	d.ioMu.RLock()
+	defer d.ioMu.RUnlock()
+	if d.closed || d.closing.Load() || d.handle == 0 || d.handle == syscall.InvalidHandle {
+		return os.ErrClosed
+	}
+	h := d.handle
 	r1, _, err := procHidDSetFeature.Call(
 		uintptr(h),
 		uintptr(unsafe.Pointer(&report[0])),
@@ -333,15 +347,39 @@ func (d *windowsHIDDevice) SendFeatureReport(report []byte) error {
 }
 
 func (d *windowsHIDDevice) Close() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.closing.Store(true)
+	if !d.closeStarted.CompareAndSwap(false, true) {
+		d.ioMu.Lock()
+		d.ioMu.Unlock()
+		return nil
+	}
+	d.hMu.Lock()
+	h := d.handle
+	d.hMu.Unlock()
+
+	// Cancel pending synchronous I/O before waiting for ioMu.Lock so blocked
+	// ReadFile/WriteFile calls return cleanly without closing the handle underneath them.
+	for spins := 0; !d.ioMu.TryLock(); spins++ {
+		if h != 0 && h != syscall.InvalidHandle {
+			_, _, _ = procCancelIoEx.Call(uintptr(h), 0)
+		}
+		if spins < 4 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	defer d.ioMu.Unlock()
 	if d.closed {
 		return nil
 	}
 	d.closed = true
-	if d.handle != 0 && d.handle != syscall.InvalidHandle {
-		r1, _, err := procCloseHandle.Call(uintptr(d.handle))
-		d.handle = syscall.InvalidHandle
+	d.hMu.Lock()
+	h = d.handle
+	d.handle = syscall.InvalidHandle
+	d.hMu.Unlock()
+	if h != 0 && h != syscall.InvalidHandle {
+		r1, _, err := procCloseHandle.Call(uintptr(h))
 		if r1 == 0 && err != nil && !errors.Is(err, syscall.Errno(0)) {
 			return err
 		}

@@ -4,10 +4,18 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
+
+const (
+	maxMJPEGViewers    = 8
+	mjpegWriteDeadline = 5 * time.Second
+)
+
+var activeMJPEGViewers atomic.Int32
 
 // StreamMJPEG serves an adaptive multipart/x-mixed-replace MJPEG stream over HTTP for modern and legacy browsers.
 func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Request) {
@@ -25,6 +33,13 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	if activeMJPEGViewers.Add(1) > maxMJPEGViewers {
+		activeMJPEGViewers.Add(-1)
+		http.Error(w, "too many concurrent mirror viewers", http.StatusServiceUnavailable)
+		return
+	}
+	defer activeMJPEGViewers.Add(-1)
+
 	maxW, _ := strconv.Atoi(r.URL.Query().Get("w"))
 	if maxW <= 0 || maxW > 1920 {
 		maxW = 800
@@ -43,8 +58,14 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
 
-	ticker := time.NewTicker(time.Second / time.Duration(fps))
-	defer ticker.Stop()
+	interval := time.Second / time.Duration(fps)
+	rc := http.NewResponseController(w)
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	wroteFrame := false
 	for {
@@ -65,6 +86,7 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 			}
 			jpg = cropped
 		}
+		_ = rc.SetWriteDeadline(time.Now().Add(mjpegWriteDeadline))
 		if _, err := fmt.Fprintf(w, "--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n", boundary, len(jpg)); err != nil {
 			return
 		}
@@ -77,10 +99,24 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 		wroteFrame = true
 		flusher.Flush()
 
+		if r.Context().Err() != nil {
+			return
+		}
+		if timer == nil {
+			timer = time.NewTimer(interval)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(interval)
+		}
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 	}
 }

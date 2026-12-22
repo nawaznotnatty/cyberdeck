@@ -1052,6 +1052,73 @@ func TestOSBackendSmoke(t *testing.T) {
 	}
 }
 
+func TestMarketplaceIconSanitizationAndBlockedExts(t *testing.T) {
+	stateDir := t.TempDir()
+	manifest, _ := json.Marshal(map[string]any{
+		"Name":     "Icon Test",
+		"UUID":     "com.example.icons",
+		"CodePath": "bin/x.html",
+		"Actions": []map[string]any{
+			{"Name": "A", "UUID": "com.example.icons.a", "Icon": "Images/ok.svg"},
+		},
+	})
+	validSVG := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"/></defs><rect width="24" height="24" fill="url(#g)"/><use href="#g"/></svg>`)
+	okZip := buildZipArchive(t, map[string][]byte{
+		"ok.sdPlugin/manifest.json":   manifest,
+		"ok.sdPlugin/Images/ok.svg":   validSVG,
+		"ok.sdPlugin/ui/panel.html":   []byte("<html></html>"),
+		"ok.sdPlugin/ui/panel.htm":    []byte("<html></html>"),
+		"ok.sdPlugin/scripts/run.vbs": []byte("MsgBox 1"),
+		"ok.sdPlugin/lib/app.jar":     []byte("PK"),
+	})
+	_, report, err := ImportMarketplaceArchive(domain.Deck{}, okZip, ImportOptions{StateDir: stateDir})
+	if err != nil {
+		t.Fatalf("expected valid SVG archive to pass: %v", err)
+	}
+	if len(report.Warnings) != 4 {
+		t.Fatalf("expected 4 ignored extension warnings (.html,.htm,.vbs,.jar), got %v", report.Warnings)
+	}
+
+	unsafeSVGs := map[string]string{
+		"doctype":       `<!DOCTYPE svg [<!ENTITY xxe "evil">]><svg>&xxe;</svg>`,
+		"script":        `<svg><script>alert(1)</script></svg>`,
+		"foreignObject": `<svg><foreignObject><div>x</div></foreignObject></svg>`,
+		"eventAttr":     `<svg onload="alert(1)"><rect width="1" height="1"/></svg>`,
+		"extHref":       `<svg><image href="https://evil.example/x.png"/></svg>`,
+		"xlinkHref":     `<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="https://evil.example/x.svg#a"/></svg>`,
+		"jsURI":         `<svg><a href="java	script:alert(1)"/></svg>`,
+		"dataURI":       `<svg><rect style="fill:data:image/svg+xml,abc"/></svg>`,
+		"styleExtURL":   `<svg><rect style="fill:url(https://evil.example/p)"/></svg>`,
+	}
+	for name, svg := range unsafeSVGs {
+		z := buildZipArchive(t, map[string][]byte{
+			"bad.sdPlugin/manifest.json":   manifest,
+			"bad.sdPlugin/Images/evil.svg": []byte(svg),
+		})
+		if _, _, err := ImportMarketplaceArchive(domain.Deck{}, z, ImportOptions{StateDir: stateDir}); err == nil {
+			t.Errorf("expected unsafe SVG %q to be rejected", name)
+		}
+	}
+
+	// Spoofed PNG and JPEG magic bytes rejected.
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"bad.sdPlugin/Images/fake.png", []byte("NOT_A_PNG_12345")},
+		{"bad.sdPlugin/Images/fake.jpg", []byte("NOT_A_JPEG_1234")},
+		{"bad.sdPlugin/Images/fake.jpeg", []byte{0x89, 0x50, 0x4E, 0x47}},
+	} {
+		z := buildZipArchive(t, map[string][]byte{
+			"bad.sdPlugin/manifest.json": manifest,
+			tc.name:                      tc.data,
+		})
+		if _, _, err := ImportMarketplaceArchive(domain.Deck{}, z, ImportOptions{StateDir: stateDir}); err == nil {
+			t.Errorf("expected invalid magic bytes for %q to be rejected", tc.name)
+		}
+	}
+}
+
 func strconvItoa(n int) string {
 	if n == 0 {
 		return "0"

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,10 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"golang.org/x/sys/unix"
 )
+
+var hidrawPathRE = regexp.MustCompile(`^/dev/hidraw[0-9]+$`)
+
+const maxHIDFeatureReportBytes = 0x3FFF
 
 type linuxBackend struct{}
 
@@ -103,7 +108,7 @@ func parseLinuxUevent(content string) (vid, pid uint16, name, uniq string, ok bo
 }
 
 func (b *linuxBackend) Open(path string) (HIDDevice, error) {
-	if !strings.HasPrefix(path, "/dev/hidraw") || strings.Contains(path, "..") {
+	if !hidrawPathRE.MatchString(path) {
 		return nil, fmt.Errorf("invalid hidraw path %q", path)
 	}
 	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -218,6 +223,9 @@ func (d *linuxHIDDevice) Write(p []byte) (int, error) {
 func (d *linuxHIDDevice) SendFeatureReport(report []byte) error {
 	if len(report) == 0 {
 		return errors.New("feature report is empty")
+	}
+	if len(report) > maxHIDFeatureReportBytes {
+		return fmt.Errorf("feature report length %d exceeds max %d", len(report), maxHIDFeatureReportBytes)
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()

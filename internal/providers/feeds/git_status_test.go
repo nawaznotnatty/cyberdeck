@@ -107,3 +107,45 @@ func TestParseGitPorcelainHeaderAheadBehind(t *testing.T) {
 		t.Fatalf("file counts = %+v", st)
 	}
 }
+
+func TestSanitizedGitEnvAndErrorSanitization(t *testing.T) {
+	t.Parallel()
+	env := sanitizedGitEnv([]string{
+		"PATH=/usr/bin",
+		"GIT_DIR=/evil/.git",
+		"GIT_EXTERNAL_DIFF=/evil/diff.sh",
+		"GIT_CONFIG_PARAMETERS='core.fsmonitor=true'",
+		"LC_ALL=en_US.UTF-8",
+	})
+	seen := make(map[string]string)
+	for _, kv := range env {
+		for i := 0; i < len(kv); i++ {
+			if kv[i] == '=' {
+				seen[kv[:i]] = kv[i+1:]
+				break
+			}
+		}
+	}
+	for _, stripped := range []string{"GIT_DIR", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_PARAMETERS"} {
+		if _, ok := seen[stripped]; ok {
+			t.Errorf("expected %s to be stripped", stripped)
+		}
+	}
+	want := map[string]string{
+		"GIT_OPTIONAL_LOCKS":     "0",
+		"GIT_CONFIG_NOSYSTEM":    "1",
+		"GIT_TERMINAL_PROMPT":    "0",
+		"GIT_NO_REPLACE_OBJECTS": "1",
+		"LC_ALL":                 "C",
+	}
+	for k, v := range want {
+		if seen[k] != v {
+			t.Errorf("env[%s] = %q, want %q", k, seen[k], v)
+		}
+	}
+
+	sanitized := sanitizeGitError("fatal: not a git repository: /secret/home/repo\nmore", "/secret/home/repo")
+	if sanitized != "fatal: not a git repository: <repo> more" {
+		t.Fatalf("unexpected sanitized error: %q", sanitized)
+	}
+}

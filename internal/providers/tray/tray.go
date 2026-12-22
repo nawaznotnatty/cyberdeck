@@ -5,6 +5,7 @@ package tray
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/gogpu/systray"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
@@ -15,6 +16,7 @@ import (
 type Provider struct {
 	headless bool
 	logger   *slog.Logger
+	mu       sync.Mutex
 	st       *systray.SystemTray
 }
 
@@ -43,7 +45,17 @@ func (p *Provider) Run(ctx context.Context, cb providers.TrayCallbacks) error {
 		<-ctx.Done()
 		return nil
 	}
+	p.mu.Lock()
 	p.st = st
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		if p.st == st {
+			p.st = nil
+		}
+		p.mu.Unlock()
+	}()
+
 	menu := systray.NewMenu()
 	menu.Add("Open Admin / Pair QR", func() {
 		if cb.OnOpenAdmin != nil {
@@ -68,18 +80,33 @@ func (p *Provider) Run(ctx context.Context, cb providers.TrayCallbacks) error {
 	})
 
 	st.SetIcon(monochromeIconPNG()).SetTooltip("Cyberdeck").SetMenu(menu).Show()
-	defer st.Remove()
 
+	var removeOnce sync.Once
+	remove := func() {
+		removeOnce.Do(func() {
+			st.Remove()
+		})
+	}
+	done := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		st.Hide()
-		st.Remove()
+		select {
+		case <-ctx.Done():
+			st.Hide()
+			remove()
+		case <-done:
+		}
 	}()
-	return st.Run()
+	err = st.Run()
+	close(done)
+	remove()
+	return err
 }
 
 func (p *Provider) SetStatus(status string) {
-	if p.st != nil {
-		p.st.SetTooltip("Cyberdeck — " + status)
+	p.mu.Lock()
+	st := p.st
+	p.mu.Unlock()
+	if st != nil {
+		st.SetTooltip("Cyberdeck — " + status)
 	}
 }

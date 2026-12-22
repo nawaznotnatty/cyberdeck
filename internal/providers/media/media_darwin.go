@@ -33,10 +33,18 @@ func (p *Provider) State(ctx context.Context) (providers.MediaState, error) {
 	}
 	return providers.MediaState{
 		Player: "Spotify",
-		Status: strings.Title(parts[0]),
+		Status: capitalizeWord(parts[0]),
 		Title:  parts[1],
 		Artist: parts[2],
 	}, nil
+}
+
+func capitalizeWord(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return strings.ToUpper(s[:1]) + strings.ToLower(s[1:])
 }
 
 func (p *Provider) Command(ctx context.Context, cmd string, value float64) error {

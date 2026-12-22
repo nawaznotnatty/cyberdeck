@@ -25,3 +25,15 @@ func TestXdotoolKeyRejectsFlagInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodeInputEventSizes(t *testing.T) {
+	t.Parallel()
+	b64 := encodeInputEvent(evKey, btnMiddle, 1, 64)
+	if len(b64) != 24 || b64[16] != evKey || b64[18] != 0x12 || b64[19] != 0x01 || b64[20] != 1 {
+		t.Fatalf("unexpected 64-bit input_event: %x", b64)
+	}
+	b32 := encodeInputEvent(evRel, relWheel, 1, 32)
+	if len(b32) != 16 || b32[8] != evRel || b32[10] != relWheel || b32[12] != 1 {
+		t.Fatalf("unexpected 32-bit input_event: %x", b32)
+	}
+}

@@ -13,9 +13,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
+)
+
+const (
+	hyprSocketTimeout = 2 * time.Second
+	hyprMaxLineBytes  = 256 * 1024
+	watchRetryInitial = 500 * time.Millisecond
+	watchRetryMax     = 5 * time.Second
 )
 
 // Provider provides event-driven active-window and lock/unlock watching for Hyprland, Sway, and X11.
@@ -47,23 +55,42 @@ func (p *Provider) Capability() providers.CapabilityInfo {
 
 func hyprSocket(name string) string {
 	sig := os.Getenv("HYPRLAND_INSTANCE_SIGNATURE")
-	xdg := os.Getenv("XDG_RUNTIME_DIR")
-	cand := filepath.Join(xdg, "hypr", sig, name)
-	if _, err := os.Stat(cand); err == nil {
-		return cand
+	if sig == "" {
+		return ""
+	}
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+		cand := filepath.Join(xdg, "hypr", sig, name)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
 	}
 	return filepath.Join("/tmp/hypr", sig, name)
 }
 
 func (p *Provider) ActiveWindow(ctx context.Context) (providers.WindowInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	switch p.backend {
 	case "hyprland-ipc":
-		conn, err := net.Dial("unix", hyprSocket(".socket.sock"))
+		sock := hyprSocket(".socket.sock")
+		if sock == "" {
+			return providers.WindowInfo{}, fmt.Errorf("hyprland instance signature is empty")
+		}
+		d := net.Dialer{Timeout: hyprSocketTimeout}
+		conn, err := d.DialContext(ctx, "unix", sock)
 		if err != nil {
 			return providers.WindowInfo{}, err
 		}
 		defer conn.Close()
-		_, _ = conn.Write([]byte("j/activewindow"))
+		deadline := time.Now().Add(hyprSocketTimeout)
+		if cd, ok := ctx.Deadline(); ok && cd.Before(deadline) {
+			deadline = cd
+		}
+		_ = conn.SetDeadline(deadline)
+		if _, err := conn.Write([]byte("j/activewindow")); err != nil {
+			return providers.WindowInfo{}, err
+		}
 		var resp struct {
 			Class     string `json:"class"`
 			Title     string `json:"title"`
@@ -122,42 +149,76 @@ func findSwayFocused(tree []byte) providers.WindowInfo {
 }
 
 func (p *Provider) Watch(ctx context.Context, out chan<- providers.WindowEvent) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	// Event-driven systemd-logind Lock/Unlock listener over D-Bus (zero busy polling).
-	go watchLogindLock(ctx, out)
+	go watchLogindLock(wCtx, out)
 
 	if p.backend == "hyprland-ipc" {
-		conn, err := net.Dial("unix", hyprSocket(".socket2.sock"))
-		if err != nil {
-			<-ctx.Done()
-			return nil
-		}
-		defer conn.Close()
-		wCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		go func() {
-			<-wCtx.Done()
-			_ = conn.Close()
-		}()
-		sc := bufio.NewScanner(conn)
-		for sc.Scan() {
-			line := sc.Text()
-			if strings.HasPrefix(line, "activewindow>>") {
-				rest := strings.TrimPrefix(line, "activewindow>>")
-				parts := strings.SplitN(rest, ",", 2)
-				info := providers.WindowInfo{AppID: parts[0], Class: parts[0]}
-				if len(parts) > 1 {
-					info.Title = parts[1]
+		backoff := watchRetryInitial
+		d := net.Dialer{Timeout: hyprSocketTimeout}
+		for wCtx.Err() == nil {
+			sock := hyprSocket(".socket2.sock")
+			if sock != "" {
+				conn, err := d.DialContext(wCtx, "unix", sock)
+				if err == nil {
+					backoff = watchRetryInitial
+					readDone := make(chan struct{})
+					go func() {
+						select {
+						case <-wCtx.Done():
+							_ = conn.Close()
+						case <-readDone:
+						}
+					}()
+					sc := bufio.NewScanner(conn)
+					sc.Buffer(make([]byte, 0, 16*1024), hyprMaxLineBytes)
+					for sc.Scan() {
+						line := sc.Text()
+						if strings.HasPrefix(line, "activewindow>>") {
+							rest := strings.TrimPrefix(line, "activewindow>>")
+							parts := strings.SplitN(rest, ",", 2)
+							info := providers.WindowInfo{AppID: parts[0], Class: parts[0]}
+							if len(parts) > 1 {
+								info.Title = parts[1]
+							}
+							select {
+							case out <- providers.WindowEvent{Kind: "active_window", Window: info}:
+							case <-wCtx.Done():
+								close(readDone)
+								_ = conn.Close()
+								return nil
+							}
+						}
+					}
+					close(readDone)
+					_ = conn.Close()
 				}
-				select {
-				case out <- providers.WindowEvent{Kind: "active_window", Window: info}:
-				case <-ctx.Done():
-					return nil
+			}
+			if wCtx.Err() != nil {
+				return nil
+			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-wCtx.Done():
+				timer.Stop()
+				return nil
+			case <-timer.C:
+			}
+			if backoff < watchRetryMax {
+				backoff *= 2
+				if backoff > watchRetryMax {
+					backoff = watchRetryMax
 				}
 			}
 		}
 		return nil
 	}
-	<-ctx.Done()
+	<-wCtx.Done()
 	return nil
 }
 
@@ -166,7 +227,11 @@ func watchLogindLock(ctx context.Context, out chan<- providers.WindowEvent) {
 	if err != nil {
 		return
 	}
-	_ = conn.AddMatchSignal(dbus.WithMatchInterface("org.freedesktop.login1.Session"))
+	matchOpt := dbus.WithMatchInterface("org.freedesktop.login1.Session")
+	if err := conn.AddMatchSignal(matchOpt); err != nil {
+		return
+	}
+	defer func() { _ = conn.RemoveMatchSignal(matchOpt) }()
 	ch := make(chan *dbus.Signal, 16)
 	conn.Signal(ch)
 	defer conn.RemoveSignal(ch)

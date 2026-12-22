@@ -5,7 +5,6 @@ package telemetry
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,30 +24,41 @@ func (p *Provider) enrichOS(ctx context.Context, out *providers.TelemetryData) {
 }
 
 func readHwmonSensors(out *providers.TelemetryData) {
-	matches, err := filepath.Glob("/sys/class/hwmon/hwmon*/temp*_input")
-	if err != nil {
-		return
+	readHwmonSensorsFrom("/sys/class/hwmon", out)
+}
+
+func readHwmonSensorsFrom(baseDir string, out *providers.TelemetryData) {
+	matches, err := filepath.Glob(filepath.Join(baseDir, "hwmon*", "temp*_input"))
+	if err == nil {
+		var preferredTempC, fallbackTempC float64
+		for _, path := range matches {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			mc, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
+			if err != nil || mc <= 0 || mc > 150000 {
+				continue
+			}
+			c := mc / 1000.0
+			dir := filepath.Dir(path)
+			nameBytes, _ := os.ReadFile(filepath.Join(dir, "name"))
+			name := strings.ToLower(strings.TrimSpace(string(nameBytes)))
+			if strings.Contains(name, "coretemp") || strings.Contains(name, "k10temp") || strings.Contains(name, "zenpower") || strings.Contains(name, "acpitz") {
+				if c > preferredTempC {
+					preferredTempC = c
+				}
+			} else if fallbackTempC == 0 {
+				fallbackTempC = c
+			}
+		}
+		if preferredTempC > 0 {
+			out.CPUTempC = preferredTempC
+		} else if fallbackTempC > 0 {
+			out.CPUTempC = fallbackTempC
+		}
 	}
-	for _, path := range matches {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		mc, err := strconv.ParseFloat(strings.TrimSpace(string(b)), 64)
-		if err != nil || mc <= 0 || mc > 150000 {
-			continue
-		}
-		c := mc / 1000.0
-		dir := filepath.Dir(path)
-		nameBytes, _ := os.ReadFile(filepath.Join(dir, "name"))
-		name := strings.ToLower(strings.TrimSpace(string(nameBytes)))
-		if (strings.Contains(name, "coretemp") || strings.Contains(name, "k10temp") || strings.Contains(name, "zenpower") || strings.Contains(name, "acpitz")) && c > out.CPUTempC {
-			out.CPUTempC = c
-		} else if out.CPUTempC == 0 {
-			out.CPUTempC = c
-		}
-	}
-	fans, _ := filepath.Glob("/sys/class/hwmon/hwmon*/fan*_input")
+	fans, _ := filepath.Glob(filepath.Join(baseDir, "hwmon*", "fan*_input"))
 	for _, fp := range fans {
 		b, err := os.ReadFile(fp)
 		if err != nil {
@@ -92,20 +102,5 @@ func readDRMOrNvidiaGPU(ctx context.Context, out *providers.TelemetryData) {
 		}
 	}
 	// Optional nvidia-smi query (user-space tool, safe when present).
-	if path, err := exec.LookPath("nvidia-smi"); err == nil {
-		cmd := exec.CommandContext(ctx, path, "--query-gpu=name,utilization.gpu,temperature.gpu", "--format=csv,noheader,nounits")
-		if b, err := cmd.Output(); err == nil {
-			line := strings.TrimSpace(strings.Split(string(b), "\n")[0])
-			parts := strings.Split(line, ",")
-			if len(parts) >= 3 {
-				out.GPUName = strings.TrimSpace(parts[0])
-				if u, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
-					out.GPUPercent = u
-				}
-				if t, err := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64); err == nil {
-					out.GPUTempC = t
-				}
-			}
-		}
-	}
+	queryNvidiaSMI(ctx, out)
 }

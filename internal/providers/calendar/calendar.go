@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -49,12 +50,18 @@ func ParseICS(r io.Reader, now time.Time, horizon time.Duration) ([]domain.Calen
 		horizon = defaultHorizon
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(r, maxICSBytes))
+	raw, err := io.ReadAll(io.LimitReader(r, maxICSBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read ics: %w", err)
 	}
+	if len(raw) > maxICSBytes {
+		return nil, fmt.Errorf("ics payload exceeds max %d bytes", maxICSBytes)
+	}
 
-	lines := unfoldICSLines(string(raw))
+	lines, err := unfoldICSLines(string(raw))
+	if err != nil {
+		return nil, fmt.Errorf("unfold ics lines: %w", err)
+	}
 	windowStart := now.Add(-24 * time.Hour)
 	windowEnd := now.Add(horizon)
 
@@ -226,9 +233,12 @@ func fetchCalDAV(ctx context.Context, cfg domain.CalendarConfig, password string
 		return nil, fmt.Errorf("caldav REPORT returned HTTP %d", resp.StatusCode)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxICSBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxICSBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read caldav response: %w", err)
+	}
+	if len(raw) > maxICSBytes {
+		return nil, fmt.Errorf("caldav response exceeds max %d bytes", maxICSBytes)
 	}
 
 	trimmed := bytes.TrimSpace(raw)
@@ -390,7 +400,7 @@ func extractCalendarDataFromXML(data []byte) ([]string, error) {
 	return out, nil
 }
 
-func unfoldICSLines(raw string) []string {
+func unfoldICSLines(raw string) ([]string, error) {
 	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	scanner := bufio.NewScanner(strings.NewReader(normalized))
@@ -405,7 +415,10 @@ func unfoldICSLines(raw string) []string {
 		}
 		lines = append(lines, line)
 	}
-	return lines
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return lines, nil
 }
 
 func parseICSProperty(line string) (name string, params map[string]string, value string, ok bool) {
@@ -534,6 +547,20 @@ func parseICSTime(val string, params map[string]string, defaultLoc *time.Locatio
 	return parsed, false, nil
 }
 
+func safeAddDuration(total time.Duration, n int64, unit time.Duration) (time.Duration, error) {
+	if n < 0 || unit <= 0 {
+		return 0, errors.New("duration overflow or invalid unit")
+	}
+	if n > int64(math.MaxInt64/unit) {
+		return 0, errors.New("duration overflows int64")
+	}
+	add := time.Duration(n) * unit
+	if total > math.MaxInt64-add {
+		return 0, errors.New("duration overflows int64")
+	}
+	return total + add, nil
+}
+
 func parseICSDuration(raw string) (time.Duration, error) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	if s == "" {
@@ -569,33 +596,38 @@ func parseICSDuration(raw string) (time.Duration, error) {
 		if numStart < 0 {
 			return 0, fmt.Errorf("invalid duration unit in %q", raw)
 		}
-		n, err := strconv.Atoi(s[numStart:i])
+		n, err := strconv.ParseInt(s[numStart:i], 10, 64)
 		if err != nil {
 			return 0, err
 		}
 		numStart = -1
+		var unit time.Duration
 		switch c {
 		case 'W':
-			total += time.Duration(n) * 7 * 24 * time.Hour
+			unit = 7 * 24 * time.Hour
 		case 'D':
-			total += time.Duration(n) * 24 * time.Hour
+			unit = 24 * time.Hour
 		case 'H':
 			if !inTime {
 				return 0, fmt.Errorf("H outside time section in %q", raw)
 			}
-			total += time.Duration(n) * time.Hour
+			unit = time.Hour
 		case 'M':
 			if !inTime {
 				return 0, fmt.Errorf("M outside time section in %q", raw)
 			}
-			total += time.Duration(n) * time.Minute
+			unit = time.Minute
 		case 'S':
 			if !inTime {
 				return 0, fmt.Errorf("S outside time section in %q", raw)
 			}
-			total += time.Duration(n) * time.Second
+			unit = time.Second
 		default:
 			return 0, fmt.Errorf("unsupported duration designator %q", c)
+		}
+		total, err = safeAddDuration(total, n, unit)
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration %q: %w", raw, err)
 		}
 	}
 	if sign < 0 {
@@ -715,6 +747,28 @@ func expandRRule(
 	var out []domain.CalendarEvent
 	if freq == "DAILY" {
 		cur := start
+		if count == 0 && cur.Before(windowStart) {
+			step := int64(interval)
+			for cur.Before(windowStart) {
+				gapDays := int64(windowStart.Sub(cur) / (24 * time.Hour))
+				if gapDays <= step {
+					break
+				}
+				// Subtract one interval as a DST and multi-hour duration safety margin.
+				skip := (gapDays / step) - 1
+				if skip <= 0 {
+					break
+				}
+				if skip > math.MaxInt32/step {
+					return nil
+				}
+				next := cur.AddDate(0, 0, int(skip*step))
+				if !next.After(cur) {
+					break
+				}
+				cur = next
+			}
+		}
 		for i := 0; i < maxExpandedRRuleIter; i++ {
 			if count > 0 && i >= count {
 				break
@@ -752,6 +806,28 @@ func expandRRule(
 	// Walk week-by-week starting from the Sunday-aligned week of start, advancing by interval weeks.
 	emitted := 0
 	weekStart := start.AddDate(0, 0, -int(start.Weekday()))
+	if count == 0 && weekStart.Before(windowStart) {
+		step := int64(interval)
+		for weekStart.Before(windowStart) {
+			gapWeeks := int64(windowStart.Sub(weekStart) / (7 * 24 * time.Hour))
+			if gapWeeks <= step {
+				break
+			}
+			// Subtract one interval week as a DST and multi-day duration safety margin.
+			skip := (gapWeeks / step) - 1
+			if skip <= 0 {
+				break
+			}
+			if skip > (math.MaxInt32/7)/step {
+				return nil
+			}
+			next := weekStart.AddDate(0, 0, int(skip*step)*7)
+			if !next.After(weekStart) {
+				break
+			}
+			weekStart = next
+		}
+	}
 	for w := 0; w < maxExpandedRRuleIter; w++ {
 		if weekStart.After(windowEnd) {
 			break

@@ -1,7 +1,6 @@
 package feeds
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -11,7 +10,11 @@ import (
 	"time"
 )
 
-const gitCmdTimeout = 1500 * time.Millisecond
+const (
+	gitCmdTimeout     = 1500 * time.Millisecond
+	gitMaxStdoutBytes = 1 << 20  // 1 MiB cap on git stdout
+	gitMaxStderrBytes = 16 << 10 // 16 KiB cap on git stderr
+)
 
 // GitStatus holds a read-only summary of a local Git repository's branch, churn, and HEAD commit.
 type GitStatus struct {
@@ -41,11 +44,15 @@ func ReadGitStatus(ctx context.Context, repoDir string) GitStatus {
 	if dir == "" {
 		dir = "."
 	}
+	now := time.Now().UTC()
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
-		absDir = dir
+		return GitStatus{
+			Repo:      filepath.Base(dir),
+			UpdatedAt: now,
+			Error:     "invalid repository path",
+		}
 	}
-	now := time.Now().UTC()
 	out := GitStatus{
 		Repo:      filepath.Base(absDir),
 		UpdatedAt: now,
@@ -56,19 +63,19 @@ func ReadGitStatus(ctx context.Context, repoDir string) GitStatus {
 
 	statusOut, err := runGitReadOnly(gCtx, absDir, "status", "--porcelain=v1", "-b")
 	if err != nil {
-		out.Error = err.Error()
+		out.Error = sanitizeGitError(err.Error(), absDir, dir)
 		return out
 	}
 
 	out.Available = true
 	parseGitPorcelain(statusOut, &out)
 
-	if diffOut, err := runGitReadOnly(gCtx, absDir, "diff", "--numstat"); err == nil {
+	if diffOut, err := runGitReadOnly(gCtx, absDir, "diff", "--no-ext-diff", "--no-textconv", "--numstat"); err == nil {
 		ins, del := parseGitNumstat(diffOut)
 		out.Insertions += ins
 		out.Deletions += del
 	}
-	if cachedOut, err := runGitReadOnly(gCtx, absDir, "diff", "--cached", "--numstat"); err == nil {
+	if cachedOut, err := runGitReadOnly(gCtx, absDir, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--numstat"); err == nil {
 		ins, del := parseGitNumstat(cachedOut)
 		out.Insertions += ins
 		out.Deletions += del
@@ -88,20 +95,63 @@ func ReadGitStatus(ctx context.Context, repoDir string) GitStatus {
 }
 
 func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, error) {
-	fullArgs := append([]string{"-C", dir}, args...)
+	fullArgs := make([]string, 0, len(args)+14)
+	fullArgs = append(fullArgs,
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.pager=cat",
+		"-c", "core.untrackedCache=false",
+		"-c", "diff.external=",
+		"-c", "protocol.file.allow=never",
+		"-C", dir,
+	)
+	fullArgs = append(fullArgs, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Env = sanitizedGitEnv(os.Environ())
+	stdout := newLimitedBuffer(gitMaxStdoutBytes)
+	stderr := newLimitedBuffer(gitMaxStderrBytes)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
+		msg := sanitizeGitError(strings.TrimSpace(stderr.String()), dir)
 		if msg != "" {
 			return "", &gitReadError{msg: msg, err: err}
 		}
 		return "", err
 	}
 	return stdout.String(), nil
+}
+
+func sanitizedGitEnv(environ []string) []string {
+	out := make([]string, 0, len(environ)+5)
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "GIT_") || strings.HasPrefix(kv, "LC_ALL=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out,
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"LC_ALL=C",
+	)
+}
+
+func sanitizeGitError(msg string, paths ...string) string {
+	out := strings.TrimSpace(msg)
+	for _, p := range paths {
+		if p != "" && p != "." {
+			out = strings.ReplaceAll(out, p, "<repo>")
+		}
+	}
+	out = strings.ReplaceAll(out, "\r", " ")
+	out = strings.ReplaceAll(out, "\n", " ")
+	if len(out) > 256 {
+		out = string(truncateUTF8([]byte(out), 256))
+	}
+	return strings.TrimSpace(out)
 }
 
 type gitReadError struct {

@@ -54,6 +54,7 @@ const (
 	defaultCaptureErrThreshold = 3
 	maxBufferedBytes           = 1 << 20 // 1 MiB backpressure cap per DataChannel
 	dataChannelFallbackDelay   = 250 * time.Millisecond
+	maxWebRTCSDPBytes          = 128 * 1024 // 128 KiB cap on client SDP offers
 )
 
 var (
@@ -693,6 +694,9 @@ func sendMirrorError(dc *webrtc.DataChannel, reason string) error {
 }
 
 func normalizeAndValidateOffer(req WebRTCOfferRequest) (WebRTCOfferRequest, error) {
+	if len(req.SDP) > maxWebRTCSDPBytes {
+		return WebRTCOfferRequest{}, &WebRTCValidationError{Message: "sdp exceeds maximum size"}
+	}
 	if strings.TrimSpace(req.SDP) == "" {
 		return WebRTCOfferRequest{}, &WebRTCValidationError{Message: "sdp is required"}
 	}
