@@ -21,12 +21,12 @@ import (
 
 // Provider collects cross-platform pure-Go user-space telemetry (zero CGO, zero kernel drivers).
 type Provider struct {
-	mu           sync.Mutex
-	lastRx       uint64
-	lastTx       uint64
-	lastNetTime  time.Time
-	bridgeURL    string // Optional read-only HTTP JSON bridge for user-installed PawnIO LHM/HWiNFO
-	httpClient   *http.Client
+	mu          sync.Mutex
+	lastRx      uint64
+	lastTx      uint64
+	lastNetTime time.Time
+	bridgeURL   string // Optional read-only HTTP JSON bridge for user-installed PawnIO LHM/HWiNFO
+	httpClient  *http.Client
 }
 
 // New creates a telemetry provider. bridgeURL is optional (e.g., LibreHardwareMonitor web server).

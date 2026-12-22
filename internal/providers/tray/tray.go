@@ -6,8 +6,8 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/gogpu/systray"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider wraps pure-Go github.com/gogpu/systray on Linux (SNI D-Bus) and Windows (Shell_NotifyIconW),

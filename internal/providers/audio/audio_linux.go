@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/jfreymuth/pulse/proto"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 const paNorm = 65536.0

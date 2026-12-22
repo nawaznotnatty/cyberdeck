@@ -11,11 +11,11 @@ import (
 )
 
 var (
-	user32                 = syscall.NewLazyDLL("user32.dll")
-	procGetForegroundWin   = user32.NewProc("GetForegroundWindow")
-	procGetWindowTextW     = user32.NewProc("GetWindowTextW")
-	procPostMessageW       = user32.NewProc("PostMessageW")
-	procSetForegroundWin   = user32.NewProc("SetForegroundWindow")
+	user32               = syscall.NewLazyDLL("user32.dll")
+	procGetForegroundWin = user32.NewProc("GetForegroundWindow")
+	procGetWindowTextW   = user32.NewProc("GetWindowTextW")
+	procPostMessageW     = user32.NewProc("PostMessageW")
+	procSetForegroundWin = user32.NewProc("SetForegroundWindow")
 )
 
 const wmClose = 0x0010
