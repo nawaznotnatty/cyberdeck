@@ -38,7 +38,7 @@ export const controlStripTileRenderer: TileRenderer = {
       const active = manualPackOverride === id || (manualPackOverride === "auto" && id === "auto");
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn btn-pill cstrip-mode-btn" + (active ? " btn-crimson" : "");
+      b.className = "btn btn-pill cstrip-mode-btn" + (active ? " btn-inverted" : "");
       b.textContent = label;
       b.setAttribute("aria-pressed", active ? "true" : "false");
       b.onclick = () => {

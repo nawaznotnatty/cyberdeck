@@ -217,6 +217,35 @@ function buildApprovalRow(apr: any, nowMs: number): HTMLElement {
   return row;
 }
 
+function syncLegacyOledAlerts(): void {
+  var box = byId("l-oled-alerts");
+  if (!box) return;
+  var beaconEl = byId("l-beacon-state");
+  var beaconFail = Boolean(beaconEl && String(beaconEl.textContent || "").toUpperCase().indexOf("FAIL") >= 0);
+  if (!approvalQueue.length && !beaconFail) {
+    box.className = "l-oled-alerts hidden";
+    box.textContent = "";
+    return;
+  }
+  box.className = "l-oled-alerts";
+  box.innerHTML = "";
+  if (approvalQueue.length) {
+    var head = approvalQueue[0];
+    var aprLine = document.createElement("div");
+    aprLine.textContent = "URGENT APPROVAL: " + String(head.title || "MCP Action");
+    box.appendChild(aprLine);
+    var wakeHint = document.createElement("div");
+    wakeHint.className = "l-muted";
+    wakeHint.textContent = "Press WAKE to review and approve/deny.";
+    box.appendChild(wakeHint);
+  }
+  if (beaconFail) {
+    var bLine = document.createElement("div");
+    bLine.textContent = "BUILD BEACON: FAIL";
+    box.appendChild(bLine);
+  }
+}
+
 function renderApprovals(): void {
   var wrap = byId("l-approval");
   var listEl = byId("l-approval-list");
@@ -225,6 +254,7 @@ function renderApprovals(): void {
   listEl.innerHTML = "";
   if (!approvalQueue.length) {
     wrap.className = "l-banner hidden";
+    syncLegacyOledAlerts();
     return;
   }
   wrap.className = "l-banner";
@@ -234,6 +264,7 @@ function renderApprovals(): void {
     frag.appendChild(buildApprovalRow(approvalQueue[i], nowMs));
   }
   listEl.appendChild(frag);
+  syncLegacyOledAlerts();
 }
 
 var legacySatellites: Record<string, SatelliteNodeSnapshot> = {};
@@ -362,17 +393,12 @@ function renderLegacySatellites(): void {
 
   if (nodes.length === 0) {
     stopLegacySatTimer();
-    if (legacySatErrMsg) {
-      rowWrap.className = "l-row";
-      listEl.textContent = "";
-      var errEl = document.createElement("div");
-      errEl.className = "l-sat-row l-muted";
-      errEl.textContent = legacySatErrMsg;
-      listEl.appendChild(errEl);
-      return;
-    }
-    rowWrap.className = "l-row hidden";
+    rowWrap.className = "l-row";
     listEl.textContent = "";
+    var emptyEl = document.createElement("div");
+    emptyEl.className = "l-sat-row l-muted";
+    emptyEl.textContent = legacySatErrMsg || "0 EDGE NODES CONNECTED";
+    listEl.appendChild(emptyEl);
     return;
   }
 
@@ -805,9 +831,11 @@ function start(): void {
       document.documentElement.className = scls;
       document.body.className = scls;
       byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
+      var ptb = byId("l-pair-theme-btn");
+      if (ptb) ptb.textContent = themeList[themeIdx].toUpperCase();
     }
   } catch (_e) {}
-  byId("l-theme-btn").onclick = function () {
+  var cycleTheme = function () {
     vibrateTap();
     themeIdx = (themeIdx + 1) % themeList.length;
     var cls = "theme-" + themeList[themeIdx];
@@ -815,6 +843,8 @@ function start(): void {
     document.documentElement.className = cls;
     document.body.className = cls;
     byId("l-theme-btn").textContent = themeList[themeIdx].toUpperCase();
+    var ptb2 = byId("l-pair-theme-btn");
+    if (ptb2) ptb2.textContent = themeList[themeIdx].toUpperCase();
     invalidateRenderCaches();
     if (ext) {
       ext.syncAccentClass(themeList[themeIdx]);
@@ -825,6 +855,9 @@ function start(): void {
     renderRingsAndSpark();
     if (ext) ext.renderGlyphMatrix(true);
   };
+  var pairThemeBtn = byId("l-pair-theme-btn");
+  if (pairThemeBtn) pairThemeBtn.onclick = cycleTheme;
+  byId("l-theme-btn").onclick = cycleTheme;
   byId("l-modern-btn").onclick = function () {
     window.location.href = "/app/";
   };
@@ -932,9 +965,15 @@ function start(): void {
   };
   byId("l-pair-btn").onclick = function () {
     vibrateTap();
-    var pin = (byId("l-pin").value || "").replace(/^\s+|\s+$/g, "");
-    var pairToken = (byId("l-token").value || "").replace(/^\s+|\s+$/g, "");
+    var pinEl = byId("l-pin");
+    var tokEl = byId("l-token");
+    var pin = (pinEl.value || "").replace(/^\s+|\s+$/g, "");
+    var pairToken = (tokEl.value || "").replace(/^\s+|\s+$/g, "");
+    pinEl.removeAttribute("aria-invalid");
+    tokEl.removeAttribute("aria-invalid");
     if (!pin && !pairToken) {
+      pinEl.setAttribute("aria-invalid", "true");
+      tokEl.setAttribute("aria-invalid", "true");
       byId("l-pair-msg").textContent = "Enter a 6-digit PIN or paste a QR pair token.";
       return;
     }

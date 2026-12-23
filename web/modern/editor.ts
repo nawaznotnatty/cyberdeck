@@ -59,6 +59,13 @@ export function createEditorController(
   };
   let workspacePaneMode: "all" | "inspector" | "canvas" = "all";
   let canvasHostRef: HTMLElement | null = null;
+  let isDirty = false;
+
+  const setDirty = (next: boolean): void => {
+    isDirty = next;
+    const badge = document.getElementById("editor-dirty-badge");
+    if (badge) badge.classList.toggle("hidden", !isDirty);
+  };
 
   const applyUpdatedCanonicalDeck = (nextDeck: DeckDef): void => {
     store.state.canonicalDeck = nextDeck;
@@ -69,6 +76,7 @@ export function createEditorController(
     } else if (!store.state.audioProfiles.length) {
       store.state.audioProfiles = DEFAULT_AUDIO_PROFILES.map((p) => ({ ...p }));
     }
+    setDirty(false);
     deps.syncRenderedDeckFromCanonical();
   };
 
@@ -124,6 +132,7 @@ export function createEditorController(
             w.profileOverrides.desktop.row = w.row;
           }
         }
+        setDirty(true);
         deps.syncRenderedDeckFromCanonical();
         renderEditor();
       },
@@ -150,6 +159,7 @@ export function createEditorController(
             w.profileOverrides.desktop.rowSpan = w.rowSpan;
           }
         }
+        setDirty(true);
         deps.syncRenderedDeckFromCanonical();
         renderEditor();
       },
@@ -248,7 +258,10 @@ export function createEditorController(
     }
 
     const inspectorPane = buildInspectorPanel(cd, page, inspectorState, {
-      onDeckChanged: () => deps.syncRenderedDeckFromCanonical(),
+      onDeckChanged: () => {
+        setDirty(true);
+        deps.syncRenderedDeckFromCanonical();
+      },
       onRerender: () => renderEditor(),
       onRefreshCanvas: () => refreshCanvas(),
     });
@@ -282,9 +295,13 @@ export function createEditorController(
       () => {
         el("btn-edit").setAttribute("aria-pressed", nextEdit ? "true" : "false");
         el("btn-edit").classList.toggle("btn-edit-active", nextEdit);
-        el("editor-panel").classList.toggle("hidden", !nextEdit);
+        const panel = el("editor-panel");
+        panel.classList.toggle("hidden", !nextEdit);
+        const shellBody = document.getElementById("shell-body");
+        if (shellBody) shellBody.classList.toggle("is-editing", nextEdit);
         if (nextEdit) {
           renderEditor();
+          panel.focus();
         }
       },
       { type: "editor-toggle" }
@@ -309,6 +326,8 @@ export function createEditorController(
         el("btn-edit").setAttribute("aria-pressed", "false");
         el("btn-edit").classList.remove("btn-edit-active");
         el("editor-panel").classList.add("hidden");
+        const shellBody = document.getElementById("shell-body");
+        if (shellBody) shellBody.classList.remove("is-editing");
       },
       { type: "editor-toggle" }
     );
@@ -354,6 +373,7 @@ export function createEditorController(
     };
     page.widgets.push(w);
     inspectorState.selectedWidgetId = w.id;
+    setDirty(true);
     deps.syncRenderedDeckFromCanonical();
     renderEditor();
   };
@@ -373,6 +393,7 @@ export function createEditorController(
     cd.serviceProbes.push({ id: "probe-" + Date.now(), name, target });
     nameInp.value = "";
     targetInp.value = "";
+    setDirty(true);
     renderEditor();
   };
 
@@ -398,6 +419,7 @@ export function createEditorController(
           store.state.canonicalDeck = saved as DeckDef;
           deps.syncRenderedDeckFromCanonical();
         }
+        setDirty(false);
         msg.textContent = "Canonical deck saved atomically. Interlock reset to LOCKED.";
         showToast("Deck saved", "ok");
         renderEditor();

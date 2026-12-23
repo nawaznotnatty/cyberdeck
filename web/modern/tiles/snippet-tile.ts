@@ -1,5 +1,5 @@
 import { MultiSpanWidget, SnippetDef } from "../../runtime/types";
-import { setBtnContent } from "../icons";
+import { createIcon, setBtnContent } from "../icons";
 import { playSound } from "../soundpack";
 import { createEmptyState } from "../ui";
 import { TileContext, TileRenderer } from "./context";
@@ -67,8 +67,11 @@ export const snippetTileRenderer: TileRenderer = {
 
         const injBtn = document.createElement("button");
         injBtn.type = "button";
-        injBtn.className = "btn btn-pill" + (shell ? " btn-crimson" : "");
-        injBtn.textContent = shell ? "ARM RUN" : "INJECT";
+        const isArmed = Boolean(ctx.state.armToken);
+        injBtn.className = "btn btn-pill" + (shell && isArmed ? " btn-crimson" : "");
+        injBtn.textContent = shell ? (isArmed ? "RUN SHELL" : "LOCKED (ARM)") : "INJECT";
+        injBtn.disabled = shell && !isArmed;
+        injBtn.title = shell && !isArmed ? "Switch topbar LOCKED -> ARMED to run shell snippets" : "";
         injBtn.onclick = () => {
           const armTok = ctx.state.armToken;
           if (shell && !armTok) {
@@ -93,7 +96,8 @@ export const snippetTileRenderer: TileRenderer = {
         shareBtn.className = "btn btn-circle";
         shareBtn.setAttribute("aria-label", `Share ${s.title} via QR`);
         shareBtn.title = "Share snippet via QR";
-        setBtnContent(shareBtn, "qr", "");
+        shareBtn.innerHTML = "";
+        shareBtn.appendChild(createIcon("qr", 16));
         shareBtn.onclick = () => {
           playSound("click");
           ctx.actions.openQRShareModal({ text: s.body });

@@ -89,6 +89,8 @@ function bootstrap(): void {
     transport.patchTilesByType("safety_switch");
     transport.patchTilesByType("wol");
     transport.patchTilesByType("snippet_vault");
+    transport.patchTilesByType("terminal");
+    splitPane.refreshIfOpen();
   });
   modals.setOnOpenThemeStudio(() => themeStudio.open());
   const notifications = createNotificationsController(store);
@@ -133,10 +135,24 @@ function bootstrap(): void {
   setBtnContent(el("btn-arm"), "lock", "LOCKED", true);
   const opsBtn = document.getElementById("btn-ops");
   if (opsBtn) {
-    setBtnContent(opsBtn, "activity", "OPS", true);
+    setBtnContent(opsBtn, "activity", "DIAG", true);
     opsBtn.onclick = () => {
       nativeVibrate(12);
       openOpsTab("doctor");
+    };
+  }
+  const tallyBtn = document.getElementById("topbar-tally");
+  if (tallyBtn) {
+    tallyBtn.onclick = () => {
+      nativeVibrate(10);
+      const target = document.querySelector<HTMLElement>('.tile[data-type="tally_vu"], .tile[data-type="media"]');
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      const pages = store.state.deck?.pages || [];
+      const ctrlPage = pages.find((p) => (p.widgets || []).some((w) => w.type === "tally_vu" || w.type === "media"));
+      if (ctrlPage) transport.switchPage(ctrlPage.id, false);
     };
   }
   el("btn-edit").innerHTML = "";
@@ -231,6 +247,7 @@ function bootstrap(): void {
   window.setInterval(() => {
     renderClocks();
     modals.updateApprovalCountdown();
+    modals.updateQRShareCountdown();
     const isPomodoro = store.state.focus.mode === "work" || store.state.focus.mode === "break";
     if (isPomodoro && (store.state.focus.remainingSec || 0) > 0) {
       store.state.focus.remainingSec = Math.max(0, store.state.focus.remainingSec - 1);

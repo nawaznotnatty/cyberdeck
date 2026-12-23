@@ -20,7 +20,7 @@
     .deck-chrome {
       position: fixed;
       top: 0; left: 0; right: 0;
-      height: 56px;
+      height: 64px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -33,15 +33,17 @@
     .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); display: inline-block; }
     html[data-theme="braun"] .dot, html[data-theme="field"] .dot { border-radius: 2px; }
     .theme-bar { display: flex; gap: 4px; flex-wrap: wrap; }
+    .theme-cycle-mobile { display: none; }
     .tbtn {
-      min-height: 36px;
-      padding: 0 10px;
+      min-height: 48px;
+      min-width: 48px;
+      padding: 0 12px;
       border: 1px solid var(--border);
       border-radius: var(--radius-pill);
       background: var(--surface);
       color: var(--fg);
       font-family: var(--mono);
-      font-size: 10px;
+      font-size: 11px;
       font-weight: 700;
       letter-spacing: 0.1em;
       cursor: pointer;
@@ -51,7 +53,7 @@
 
     .stage {
       height: 100%;
-      padding: 76px 32px 76px;
+      padding: 84px 32px 84px;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -97,7 +99,7 @@
     .deck-footer {
       position: fixed;
       bottom: 0; left: 0; right: 0;
-      height: 56px;
+      height: 64px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -109,7 +111,7 @@
     .progress-fill { height: 100%; background: var(--accent); width: 10%; transition: width 180ms ease; }
     .nav-group { display: flex; gap: 8px; }
     .nav-btn {
-      min-height: 40px; min-width: 72px;
+      min-height: 48px; min-width: 72px;
       border: 1px solid var(--border);
       border-radius: var(--radius-pill);
       background: var(--surface);
@@ -122,10 +124,26 @@
     }
     .nav-btn:hover { border-color: var(--fg); }
     .nav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .cta-btn {
+      margin-top: 18px;
+      min-height: 48px;
+      padding: 0 20px;
+      border: 1px solid var(--accent);
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: #FFFFFF;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      cursor: pointer;
+    }
+    .cta-btn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
     @media (max-width: 760px) {
       .hero-grid { grid-template-columns: 1fr; }
       .slide { padding: 24px 20px; }
       .theme-bar { display: none; }
+      .theme-cycle-mobile { display: inline-block; }
     }
   </style>
 </head>
@@ -133,12 +151,13 @@
   <header class="deck-chrome">
     <div class="chrome-left"><span class="dot"></span> CYBERDECK // LAUNCH DECK</div>
     <div class="theme-bar" id="theme-bar" role="group" aria-label="Switch deck theme">
-      <button class="tbtn active" data-set-theme="dark" type="button">DARK</button>
-      <button class="tbtn" data-set-theme="light" type="button">LIGHT</button>
-      <button class="tbtn" data-set-theme="braun" type="button">BRAUN</button>
-      <button class="tbtn" data-set-theme="field" type="button">FIELD</button>
-      <button class="tbtn" data-set-theme="eink" type="button">EINK</button>
+      <button class="tbtn active" data-set-theme="dark" type="button" aria-pressed="true">DARK</button>
+      <button class="tbtn" data-set-theme="light" type="button" aria-pressed="false">LIGHT</button>
+      <button class="tbtn" data-set-theme="braun" type="button" aria-pressed="false">BRAUN</button>
+      <button class="tbtn" data-set-theme="field" type="button" aria-pressed="false">FIELD</button>
+      <button class="tbtn" data-set-theme="eink" type="button" aria-pressed="false">EINK</button>
     </div>
+    <button class="tbtn theme-cycle-mobile" id="theme-cycle-btn" type="button" aria-label="Cycle theme">DARK</button>
   </header>
 
   <main class="stage" id="stage">
@@ -156,6 +175,7 @@
             <span class="badge">E-INK</span>
             <span class="badge">MCP</span>
           </div>
+          <div><button class="cta-btn" id="hero-cta-btn" type="button">EXPLORE DECK →</button></div>
         </div>
         <img src="../../assets/mockups/hero-desk-setup.jpg" alt="Cyberdeck docked hardware setup" />
       </div>
@@ -283,7 +303,7 @@
 
   <footer class="deck-footer">
     <span class="mono" id="counter" style="font-size:12px;">01 / 10</span>
-    <div class="progress-track"><div class="progress-fill" id="progress"></div></div>
+    <div class="progress-track" id="progress-track" role="progressbar" aria-label="Slide progress" aria-valuemin="1" aria-valuemax="10" aria-valuenow="1"><div class="progress-fill" id="progress"></div></div>
     <div class="nav-group">
       <button class="nav-btn" id="prev-btn" type="button">PREV</button>
       <button class="nav-btn" id="next-btn" type="button">NEXT</button>
@@ -354,17 +374,34 @@
         }
         counter.textContent = (idx + 1 < 10 ? "0" : "") + (idx + 1) + " / " + slides.length;
         progress.style.width = ((idx + 1) / slides.length * 100) + "%";
+        var pt = document.getElementById("progress-track");
+        if (pt) pt.setAttribute("aria-valuenow", String(idx + 1));
         if (idx === 7) drawCoverageChart();
       }
 
+      var themeOrder = ["dark", "light", "braun", "field", "eink"];
+      var curTheme = "dark";
       function setTheme(t) {
+        curTheme = t;
         document.documentElement.setAttribute("data-theme", t);
-        var btns = document.querySelectorAll(".tbtn");
+        var btns = document.querySelectorAll(".tbtn[data-set-theme]");
         for (var i = 0; i < btns.length; i++) {
-          btns[i].classList.toggle("active", btns[i].getAttribute("data-set-theme") === t);
+          var isAct = btns[i].getAttribute("data-set-theme") === t;
+          btns[i].classList.toggle("active", isAct);
+          btns[i].setAttribute("aria-pressed", isAct ? "true" : "false");
         }
+        var mob = document.getElementById("theme-cycle-btn");
+        if (mob) mob.textContent = t.toUpperCase();
         drawCoverageChart();
       }
+
+      var ctaBtn = document.getElementById("hero-cta-btn");
+      if (ctaBtn) ctaBtn.onclick = function () { show(1); };
+      var mobBtn = document.getElementById("theme-cycle-btn");
+      if (mobBtn) mobBtn.onclick = function () {
+        var next = themeOrder[(themeOrder.indexOf(curTheme) + 1) % themeOrder.length];
+        setTheme(next);
+      };
 
       document.getElementById("prev-btn").onclick = function () { show(idx - 1); };
       document.getElementById("next-btn").onclick = function () { show(idx + 1); };

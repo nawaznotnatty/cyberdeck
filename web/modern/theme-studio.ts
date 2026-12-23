@@ -1,6 +1,9 @@
 import { CyberdeckClient } from "../runtime/client";
 import {
   ACCENT_PRESETS,
+  computeAccentFg,
+  contrastRatio,
+  darkenHex,
   defaultThemePack,
   isValidHexColor,
   resolveAccentHex,
@@ -9,7 +12,7 @@ import {
 import { ThemePack } from "../runtime/types";
 import { playSound } from "./soundpack";
 import { AppStore, getTheme } from "./store";
-import { el, showToast } from "./ui";
+import { showToast, syncBackgroundInert } from "./ui";
 
 export const THEME_PACK_KEY = "cyberdeck_theme_pack";
 
@@ -50,8 +53,11 @@ export function applyThemePackVars(pack: ThemePack): void {
   const root = document.documentElement;
   const theme = pack.baseTheme || getTheme();
   const hex = resolveAccentHex(pack.accentPreset, pack.accentHex, theme);
+  const fgHex = computeAccentFg(hex);
+  const hoverHex = darkenHex(hex, fgHex === "#000000" ? 0.88 : 0.82);
   root.style.setProperty("--accent", hex);
-  root.style.setProperty("--accent-hover", hex);
+  root.style.setProperty("--accent-fg", fgHex);
+  root.style.setProperty("--accent-hover", hoverHex);
 
   const radii = baseRadii(theme);
   const scale = Math.max(0, Math.min(1.5, Number(pack.cornerRadiusScale) || 0));
@@ -71,6 +77,30 @@ export function createThemeStudioController(
   onThemeBaseChange: (baseTheme: string) => void,
   onRedraw: () => void
 ): ThemeStudioController {
+  let resetConfirmArmed = false;
+
+  const setStatus = (msg: string, isError = false): void => {
+    const st = document.getElementById("ts-status");
+    if (!st) return;
+    st.textContent = msg;
+    st.classList.toggle("is-error", isError);
+  };
+
+  const syncContrastWarning = (pack: ThemePack): void => {
+    const warn = document.getElementById("ts-contrast-warn");
+    if (!warn) return;
+    const hex = resolveAccentHex(pack.accentPreset, pack.accentHex, pack.baseTheme || getTheme());
+    const fg = computeAccentFg(hex);
+    const ratio = contrastRatio(hex, fg);
+    if (ratio < 4.5) {
+      warn.textContent = `CONTRAST WARNING: ${hex} vs ${fg} is ${ratio.toFixed(2)}:1 (below 4.5:1 WCAG AA).`;
+      warn.classList.remove("hidden");
+    } else {
+      warn.textContent = "";
+      warn.classList.add("hidden");
+    }
+  };
+
   const loadSavedPack = (): ThemePack => {
     try {
       const raw = localStorage.getItem(THEME_PACK_KEY);
@@ -103,6 +133,7 @@ export function createThemeStudioController(
     if (fontInp) fontInp.value = String(pack.fontScale);
     if (fontVal) fontVal.textContent = Math.round(pack.fontScale * 100) + "%";
     if (hexInp) hexInp.value = pack.accentHex;
+    syncContrastWarning(pack);
 
     const presetsHost = document.getElementById("ts-accent-presets");
     if (presetsHost) {
@@ -156,15 +187,22 @@ export function createThemeStudioController(
   const open = (): void => {
     const modal = document.getElementById("theme-studio-modal");
     if (!modal) return;
+    resetConfirmArmed = false;
+    const rb = document.getElementById("btn-ts-reset");
+    if (rb) rb.textContent = "RESET";
+    setStatus("");
     const cur = store.state.activeThemePack || loadSavedPack();
     store.state.activeThemePack = cur;
     syncFormFromPack(cur);
     modal.classList.remove("hidden");
+    syncBackgroundInert();
   };
 
   const close = (): void => {
     const modal = document.getElementById("theme-studio-modal");
+    resetConfirmArmed = false;
     if (modal) modal.classList.add("hidden");
+    syncBackgroundInert();
   };
 
   const downloadAuthenticatedAsset = (urlPath: string, filename: string): void => {
@@ -309,8 +347,19 @@ export function createThemeStudioController(
     const resetBtn = document.getElementById("btn-ts-reset");
     if (resetBtn) {
       resetBtn.onclick = () => {
+        if (!resetConfirmArmed) {
+          resetConfirmArmed = true;
+          resetBtn.textContent = "CONFIRM RESET";
+          resetBtn.classList.add("btn-crimson");
+          setStatus("Click CONFIRM RESET to restore Signal Red defaults.");
+          return;
+        }
+        resetConfirmArmed = false;
+        resetBtn.textContent = "RESET";
+        resetBtn.classList.remove("btn-crimson");
         const def = defaultThemePack("dark");
         applyPack(def);
+        setStatus("Theme reset to Signal Red defaults.");
         showToast("Theme reset to Signal Red", "ok");
       };
     }

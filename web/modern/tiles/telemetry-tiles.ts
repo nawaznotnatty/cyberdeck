@@ -357,6 +357,8 @@ export function paintTelemetryTileCanvas(node: HTMLElement, w: MultiSpanWidget, 
     const cv = node.querySelector<HTMLCanvasElement>('canvas[data-role="clock-canvas"]');
     if (cv) {
       drawDotClock(cv, timeStr, pal.fg, "transparent", { shape, colonColor: colonCol });
+      cv.setAttribute("role", "img");
+      cv.setAttribute("aria-label", `Clock ${timeStr} ${dateStr}`);
     }
     const ds = node.querySelector<HTMLElement>('[data-role="clock-date"]');
     if (ds) ds.textContent = dateStr;
@@ -391,6 +393,12 @@ export function paintTelemetryTileCanvas(node: HTMLElement, w: MultiSpanWidget, 
         shortGaugeLabel(metric)
       );
       cv.setAttribute("aria-valuenow", String(Math.round(pct)));
+      const metaEl = node.querySelector<HTMLElement>('[data-role="gauge-meta"]');
+      if (metaEl) {
+        const isHot = metric === "battery" ? Boolean(isBatteryLow) : Math.round(pct) >= 85;
+        metaEl.textContent = `${shortGaugeLabel(metric)} ${Math.round(pct)}% ${isHot ? "HIGH" : "OK"}`;
+        metaEl.classList.toggle("core-hot", isHot);
+      }
       node.classList.toggle("alert", metric === "battery" ? Boolean(isBatteryLow) : Math.round(pct) >= 85);
     }
   }
@@ -475,7 +483,13 @@ export function updateLiveMeters(store: AppStore, ctxMeta?: TileContextMeta): vo
         cv.setAttribute("aria-valuenow", String(Math.round(pct)));
         const elCard = findTileElementById(grid, w.id);
         if (elCard) {
-          elCard.classList.toggle("alert", metric === "battery" ? Boolean(isBatteryLow) : Math.round(pct) >= 85);
+          const isHot = metric === "battery" ? Boolean(isBatteryLow) : Math.round(pct) >= 85;
+          elCard.classList.toggle("alert", isHot);
+          const metaEl = elCard.querySelector<HTMLElement>('[data-role="gauge-meta"]');
+          if (metaEl) {
+            metaEl.textContent = `${shortGaugeLabel(metric)} ${Math.round(pct)}% ${isHot ? "HIGH" : "OK"}`;
+            metaEl.classList.toggle("core-hot", isHot);
+          }
         }
       }
     } else if (w.type === "processes") {
@@ -705,7 +719,14 @@ export const telemetryTilesRenderer: TileRenderer = {
         c.setAttribute("aria-valuemin", "0");
         c.setAttribute("aria-valuemax", "100");
         c.setAttribute("aria-label", fb && fb.label ? fb.label : w.title);
+        const meta = document.createElement("div");
+        meta.className = "gauge-meta mono muted";
+        meta.dataset.role = "gauge-meta";
+        const gMetric = String(w.config?.metric || "mem");
+        const gPct = Math.round(metricRawValue(ctx.state.telemetry, gMetric));
+        meta.textContent = `${shortGaugeLabel(gMetric)} ${gPct}% ${gPct >= 85 ? "HIGH" : "OK"}`;
         wrap.appendChild(c);
+        wrap.appendChild(meta);
         body.appendChild(wrap);
         break;
       }

@@ -133,3 +133,58 @@ export function copyTextToClipboard(text: string): void {
   }
   fallbackCopyText(text);
 }
+
+const MODAL_OVERLAY_IDS = [
+  "theme-studio-modal",
+  "qr-share-modal",
+  "cmd-palette-modal",
+  "notifications-drawer",
+  "ops-modal",
+  "oled-screen",
+];
+
+export function syncBackgroundInert(): void {
+  let anyOpen = false;
+  for (let i = 0; i < MODAL_OVERLAY_IDS.length; i++) {
+    const node = document.getElementById(MODAL_OVERLAY_IDS[i]);
+    if (node && !node.classList.contains("hidden")) {
+      anyOpen = true;
+      break;
+    }
+  }
+  const targets = [document.getElementById("shell"), document.getElementById("approval-banner")];
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    if (!t) continue;
+    if (anyOpen) {
+      t.setAttribute("inert", "");
+      t.setAttribute("aria-hidden", "true");
+    } else {
+      t.removeAttribute("inert");
+      t.removeAttribute("aria-hidden");
+    }
+  }
+}
+
+export function formatUtcMillis(iso?: string): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  const hh = String(d.getUTCHours()).padStart(2, "0");
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  const ss = String(d.getUTCSeconds()).padStart(2, "0");
+  const ms = String(d.getUTCMilliseconds()).padStart(3, "0");
+  return `${hh}:${mm}:${ss}.${ms} UTC`;
+}
+
+export function maskLocalPaths(raw: string): string {
+  if (!raw) return "";
+  let s = raw;
+  // Mask Linux/macOS home directories, temp scratch paths, and Windows user profiles.
+  s = s.replace(/\/(?:home|Users)\/[^/\s"'`,;}]+/g, "<home>");
+  s = s.replace(/\/tmp\/(?:cyberdeck|demo)[^\s"'`,;}]*/g, "<state-dir>");
+  s = s.replace(/[A-Za-z]:\\Users\\[^\\\s"'`,;}]+/g, "<home>");
+  // Mask common secret/recovery filenames inside full paths to basename tokens.
+  s = s.replace(/(?:<home>|<state-dir>|\/[^\s"'`,;}]*)\/(launch\.secret|recovery\.key)/g, "<state-dir>/$1");
+  return s;
+}

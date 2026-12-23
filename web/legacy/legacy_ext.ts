@@ -277,7 +277,8 @@ export class LegacyExtController {
         if (scr) {
           scr.className = self.aodOpen ? (self.aodDim ? "l-oled l-oled-dim" : "l-oled") : "l-oled hidden";
         }
-        aodDimBtn.textContent = self.aodDim ? "DIM: ON" : "DIM: OFF";
+        aodDimBtn.textContent = self.aodDim ? "DIM: ON (42%)" : "DIM: OFF";
+        self.renderAOD();
       };
     }
 
@@ -788,9 +789,9 @@ export class LegacyExtController {
     var airBadge = b.byId("l-badge-air");
     var callBadge = b.byId("l-badge-call");
     var muteBadge = b.byId("l-badge-mute");
-    if (airBadge) airBadge.className = onAir ? "l-tag l-tag-hot" : "l-tag";
-    if (callBadge) callBadge.className = onCall ? "l-tag l-tag-hot" : "l-tag";
-    if (muteBadge) muteBadge.className = muted ? "l-tag l-tag-hot" : "l-tag";
+    if (airBadge) airBadge.className = onAir ? "l-tag l-tag-hot" : "l-tag l-tag-off";
+    if (callBadge) callBadge.className = onCall ? "l-tag l-tag-hot" : "l-tag l-tag-off";
+    if (muteBadge) muteBadge.className = muted ? "l-tag l-tag-hot" : "l-tag l-tag-off";
 
     var airBtn = b.byId("l-tally-air-btn");
     if (airBtn) {
@@ -836,7 +837,7 @@ export class LegacyExtController {
     if (sFire) {
       sFire.disabled = !this.safetyCoverOpen;
       sFire.textContent = sw && sw.title ? "FIRE: " + String(sw.title).toUpperCase().slice(0, 14) : (armed ? "ARM & FIRE" : "ARM TO FIRE");
-      sFire.className = this.safetyCoverOpen && armed ? "l-btn l-btn-armed" : "l-btn l-btn-accent";
+      sFire.className = !this.safetyCoverOpen ? "l-btn" : (armed ? "l-btn l-btn-armed" : "l-btn l-btn-accent");
     }
 
     var wState = b.byId("l-wol-state");
@@ -855,7 +856,7 @@ export class LegacyExtController {
     if (wFire) {
       wFire.disabled = !this.wolCoverOpen;
       wFire.textContent = armed ? "WAKE HOST" : "ARM TO WAKE";
-      wFire.className = this.wolCoverOpen && armed ? "l-btn l-btn-armed" : "l-btn l-btn-accent";
+      wFire.className = !this.wolCoverOpen ? "l-btn" : (armed ? "l-btn l-btn-armed" : "l-btn l-btn-accent");
     }
   }
 
@@ -1493,6 +1494,16 @@ export class LegacyExtController {
   private openAOD(): void {
     var b = this.bridge;
     this.aodOpen = true;
+    var appEl = b.byId("l-app");
+    var aprEl = b.byId("l-approval");
+    if (appEl) {
+      appEl.setAttribute("aria-hidden", "true");
+      appEl.setAttribute("inert", "");
+    }
+    if (aprEl) {
+      aprEl.setAttribute("aria-hidden", "true");
+      aprEl.setAttribute("inert", "");
+    }
     var scr = b.byId("l-oled");
     if (scr) scr.className = this.aodDim ? "l-oled l-oled-dim" : "l-oled";
     this.renderAOD();
@@ -1500,31 +1511,49 @@ export class LegacyExtController {
 
   private closeAOD(): void {
     this.aodOpen = false;
-    var scr = this.bridge.byId("l-oled");
+    var b = this.bridge;
+    var appEl = b.byId("l-app");
+    var aprEl = b.byId("l-approval");
+    if (appEl) {
+      appEl.removeAttribute("aria-hidden");
+      appEl.removeAttribute("inert");
+    }
+    if (aprEl) {
+      aprEl.removeAttribute("aria-hidden");
+      aprEl.removeAttribute("inert");
+    }
+    var scr = b.byId("l-oled");
     if (scr) scr.className = "l-oled hidden";
   }
 
   private renderAOD(): void {
     var b = this.bridge;
+    var now = new Date();
     var cv = b.byId("l-oled-clock");
     var p = b.palette();
     if (cv) {
-      drawGlyphDialClock(cv, new Date(), "#F4F4F4", "#1F1F1F", p.accent);
+      drawGlyphDialClock(cv, now, "#F4F4F4", "#1F1F1F", p.accent);
+      cv.setAttribute("aria-label", "Ambient clock " + pad2(now.getHours()) + ":" + pad2(now.getMinutes()));
     }
+    var clbl = b.byId("l-oled-clock-label");
+    if (clbl) clbl.textContent = pad2(now.getHours()) + ":" + pad2(now.getMinutes());
     var sub = b.byId("l-oled-sub");
     if (sub) {
       var t = b.getTelemetry() || {};
       var parts: string[] = ["CPU " + Math.round(Number(t.cpuPercent) || 0) + "%", "MEM " + Math.round(Number(t.memPercent) || 0) + "%"];
       if (this.tally.onAir) parts.push("ON AIR");
       if (this.focus.inMeeting) parts.push("IN MEETING");
-      sub.textContent = parts.join(" // ");
+      parts.push("PIXEL SHIFT: ON // DIM: " + (this.aodDim ? "42%" : "OFF"));
+      sub.textContent = parts.join(" · ");
     }
     var banner = b.byId("l-oled-banner");
     if (banner && this.focus && this.focus.inMeeting) {
       drawDotText5x7(banner, "IN MEETING", p.accent, "transparent", { shape: "circle" });
+      banner.setAttribute("aria-label", "In meeting");
     } else if (banner) {
       var ctx = banner.getContext("2d");
       if (ctx) ctx.clearRect(0, 0, banner.width, banner.height);
+      banner.setAttribute("aria-label", "");
     }
   }
 }

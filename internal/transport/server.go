@@ -430,7 +430,13 @@ func (s *Server) buildDoctorReport(ctx context.Context, includeConfigDir bool) D
 	}
 	rep = NormalizeDoctorReport(rep)
 	if !includeConfigDir {
+		stateDir := strings.TrimSpace(s.store.Dir())
 		rep.ConfigDir = ""
+		for i := range rep.Capabilities {
+			if stateDir != "" && strings.Contains(rep.Capabilities[i].Detail, stateDir) {
+				rep.Capabilities[i].Detail = strings.ReplaceAll(rep.Capabilities[i].Detail, stateDir, "<state-dir>")
+			}
+		}
 	}
 	return rep
 }

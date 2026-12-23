@@ -6,22 +6,52 @@ import "net/http"
 // No secret is ever embedded in this markup; the operator pastes launch.secret into
 // browser memory only for authenticated /admin/v1/* API requests.
 const adminConsoleHTML = `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CYBERDECK // LOOPBACK ADMIN</title>
   <style>
+    :root, html[data-theme="dark"] {
+      --bg: #0A0A0A; --bg-inset: #050505; --surface: #141414; --surface-2: #1E1E1E;
+      --border: #2A2A2A; --fg: #F4F4F4; --muted: #9A9A9A; --accent: #D71921; --accent-hover: #B8141B;
+      --accent-fg: #FFFFFF; --radius-card: 20px; --radius-ctrl: 14px; --radius-pill: 999px;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --dot-color: %231E1E1E;
+    }
+    html[data-theme="light"] {
+      --bg: #EFEFEC; --bg-inset: #E5E5E0; --surface: #FFFFFF; --surface-2: #EAEAE5;
+      --border: #CFCFC9; --fg: #0A0A0A; --muted: #525252; --accent: #D71921; --accent-hover: #B01219;
+      --accent-fg: #FFFFFF; --radius-card: 20px; --radius-ctrl: 14px; --radius-pill: 999px;
+    }
+    html[data-theme="braun"] {
+      --bg: #E3E4DF; --bg-inset: #D5D6D0; --surface: #F4F4F1; --surface-2: #EAEBE6;
+      --border: #B8B9B2; --fg: #111110; --muted: #4E4F4A; --accent: #D71921; --accent-hover: #B01219;
+      --accent-fg: #FFFFFF; --radius-card: 2px; --radius-ctrl: 2px; --radius-pill: 2px;
+    }
+    html[data-theme="field"] {
+      --bg: #161614; --bg-inset: #0E0E0D; --surface: #22221F; --surface-2: #2E2E2A;
+      --border: #3D3D37; --fg: #F4F3EE; --muted: #A5A49B; --accent: #D71921; --accent-hover: #B01219;
+      --accent-fg: #FFFFFF; --radius-card: 6px; --radius-ctrl: 4px; --radius-pill: 4px;
+    }
+    html[data-theme="eink"] {
+      --bg: #FFFFFF; --bg-inset: #FFFFFF; --surface: #FFFFFF; --surface-2: #F0F0F0;
+      --border: #000000; --fg: #000000; --muted: #000000; --accent: #D71921; --accent-hover: #B01219;
+      --accent-fg: #FFFFFF; --radius-card: 12px; --radius-ctrl: 8px; --radius-pill: 999px;
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      background-color: #0A0A0A;
-      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='2' cy='2' r='1' fill='%231E1E1E'/%3E%3C/svg%3E");
-      background-repeat: repeat;
-      color: #F4F4F4;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background-color: var(--bg);
+      color: var(--fg);
+      font-family: var(--sans);
       padding: 24px;
       line-height: 1.45;
+    }
+    html[data-theme="dark"] body {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='2' cy='2' r='1' fill='%231E1E1E'/%3E%3C/svg%3E");
+      background-repeat: repeat;
     }
     .topbar {
       max-width: 1200px;
@@ -32,16 +62,18 @@ const adminConsoleHTML = `<!doctype html>
       justify-content: space-between;
       gap: 10px;
     }
-    h1 { font-size: 16px; letter-spacing: 0.16em; margin: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: #D71921; display: inline-block; flex-shrink: 0; }
-    .tag { font-size: 10px; border: 1px solid #2A2A2A; background: #141414; padding: 3px 9px; border-radius: 999px; letter-spacing: 0.12em; color: #9A9A9A; }
-    .tag-locked { border-color: #D71921; color: #F4F4F4; background: #1E0A0B; }
-    .tag-unlocked { border-color: #F4F4F4; color: #F4F4F4; background: #1E1E1E; }
+    .topbar-right { display: flex; align-items: center; gap: 8px; }
+    h1 { font-family: var(--mono); font-size: 16px; letter-spacing: 0.16em; margin: 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); display: inline-block; flex-shrink: 0; }
+    html[data-theme="braun"] .dot, html[data-theme="field"] .dot { border-radius: 2px; }
+    .tag { font-family: var(--mono); font-size: 11px; border: 1px solid var(--border); background: var(--surface); padding: 3px 9px; border-radius: var(--radius-pill); letter-spacing: 0.1em; color: var(--muted); }
+    .tag-locked { border-color: var(--accent); color: var(--fg); background: var(--surface-2); }
+    .tag-unlocked { border-color: var(--fg); color: var(--bg); background: var(--fg); font-weight: 700; }
     .unlock-bar {
       max-width: 1200px;
-      background: #141414;
-      border: 1px solid #2A2A2A;
-      border-radius: 20px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
       padding: 16px 18px;
       margin-bottom: 14px;
     }
@@ -50,38 +82,43 @@ const adminConsoleHTML = `<!doctype html>
     .err-banner {
       margin-top: 10px;
       padding: 10px 14px;
-      border: 1px solid #D71921;
-      border-radius: 12px;
-      background: #1A0809;
-      color: #F4F4F4;
+      border: 1px solid var(--accent);
+      border-radius: var(--radius-ctrl);
+      background: var(--bg-inset);
+      color: var(--fg);
+      font-family: var(--mono);
       font-size: 12px;
     }
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; max-width: 1200px; }
-    .card { background: #141414; border: 1px solid #2A2A2A; border-radius: 20px; padding: 18px; min-width: 0; }
-    .label { font-size: 10px; font-weight: 700; color: #9A9A9A; letter-spacing: 0.14em; padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px dashed #2A2A2A; display: block; }
-    .input { width: 100%; min-height: 48px; background: #050505; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 14px; padding: 10px 14px; font-family: inherit; font-size: 13px; margin-bottom: 12px; }
-    .input:focus { outline: 2px solid #D71921; outline-offset: -1px; border-color: #D71921; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 18px; min-width: 0; }
+    .label { font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--muted); letter-spacing: 0.12em; padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1px dashed var(--border); display: block; }
+    .input { width: 100%; min-height: 48px; background: var(--bg-inset); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-ctrl); padding: 10px 14px; font-family: var(--mono); font-size: 13px; margin-bottom: 12px; }
+    .input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+    .input:disabled { opacity: 0.45; cursor: not-allowed; }
     .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .btn { min-height: 48px; min-width: 48px; padding: 0 16px; background: #1E1E1E; color: #F4F4F4; border: 1px solid #2A2A2A; border-radius: 999px; font-family: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.1em; cursor: pointer; text-transform: uppercase; }
-    .btn:hover { border-color: #F4F4F4; }
-    .btn:active { background: #F4F4F4; color: #0A0A0A; }
-    .btn:focus-visible { outline: 2px solid #D71921; outline-offset: 2px; }
-    .btn-crimson { background: #D71921; border-color: #D71921; color: #F4F4F4; }
-    .btn-crimson:hover { background: #B8141B; border-color: #B8141B; }
-    .qr-box { background: #FFFFFF; border: 1px solid #2A2A2A; border-radius: 14px; padding: 14px; display: inline-block; margin-top: 12px; }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .stack .input { margin-bottom: 0; }
+    .btn { min-height: 48px; min-width: 48px; padding: 0 16px; background: var(--surface-2); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-pill); font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.1em; cursor: pointer; text-transform: uppercase; }
+    .btn:hover:not(:disabled) { border-color: var(--fg); }
+    .btn:active:not(:disabled) { background: var(--fg); color: var(--bg); }
+    .btn:focus, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn:disabled { opacity: 0.42; border-style: dashed; cursor: not-allowed; }
+    .btn-crimson { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+    .btn-crimson:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .qr-box { background: #FFFFFF; border: 1px solid var(--border); border-radius: var(--radius-ctrl); padding: 14px; display: inline-block; margin-top: 12px; }
     .qr-box img { display: block; width: 220px; height: 220px; }
-    .mono-out { word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 12px; min-height: 36px; max-height: 240px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #4A4A4A transparent; white-space: pre-wrap; }
-    .item-box { background: #050505; border: 1px solid #2A2A2A; border-radius: 12px; padding: 12px; margin-top: 10px; }
-    .item-title { font-size: 12px; font-weight: 700; margin-bottom: 6px; word-break: break-word; }
+    .mono-out { font-family: var(--mono); word-break: break-all; overflow-wrap: anywhere; font-size: 12px; background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius-ctrl); padding: 12px; margin-top: 12px; min-height: 36px; max-height: 240px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; white-space: pre-wrap; }
+    .item-box { background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius-ctrl); padding: 12px; margin-top: 10px; }
+    .item-title { font-family: var(--mono); font-size: 12px; font-weight: 700; margin-bottom: 6px; word-break: break-word; }
     .chk-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
-    .chk { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 10px; border: 1px solid #2A2A2A; border-radius: 10px; background: #141414; font-size: 11px; cursor: pointer; }
-    .chk input { width: 18px; height: 18px; accent-color: #D71921; }
-    .badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.1em; padding: 2px 8px; border-radius: 999px; border: 1px solid #2A2A2A; background: #141414; color: #9A9A9A; margin-left: 6px; text-transform: uppercase; }
-    .badge-verified { border-color: #F4F4F4; color: #F4F4F4; background: #1E1E1E; }
-    .badge-unverified { border-color: #D71921; color: #F4F4F4; background: #0A0A0A; }
-    .log-line { padding: 4px 0; border-bottom: 1px dashed #1E1E1E; font-size: 11px; }
+    .chk { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-ctrl); background: var(--surface); font-family: var(--mono); font-size: 11px; cursor: pointer; }
+    .chk input { width: 18px; height: 18px; accent-color: var(--accent); }
+    .badge { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.08em; padding: 2px 8px; border-radius: var(--radius-pill); border: 1px solid var(--border); background: var(--surface); color: var(--muted); margin-left: 6px; text-transform: uppercase; }
+    .badge-verified { border-color: var(--fg); color: var(--fg); background: var(--surface-2); }
+    .badge-unverified { border-color: var(--accent); color: var(--fg); background: var(--bg-inset); }
+    .log-line { font-family: var(--mono); padding: 4px 0; border-bottom: 1px dashed var(--border); font-size: 11px; }
     .log-line:last-child { border-bottom: none; }
-    .muted { color: #9A9A9A; font-size: 12px; }
+    .muted { color: var(--muted); font-size: 12px; }
     .hidden { display: none !important; }
     .span-2 { grid-column: span 2; }
     @media (max-width: 720px) { body { padding: 12px; } .grid { grid-template-columns: 1fr; } .span-2 { grid-column: span 1; } .card { border-radius: 16px; } }
@@ -90,19 +127,22 @@ const adminConsoleHTML = `<!doctype html>
 <body>
   <div class="topbar">
     <h1><span class="dot"></span> CYBERDECK <span class="tag">LOOPBACK ADMIN</span></h1>
-    <span id="auth-status" class="tag tag-locked">LOCKED</span>
+    <div class="topbar-right">
+      <button id="btn-admin-theme" class="btn" type="button" aria-label="Switch theme">DARK</button>
+      <span id="auth-status" class="tag tag-locked">LOCKED</span>
+    </div>
   </div>
 
   <section class="unlock-bar" aria-label="Admin Session Unlock">
     <span class="label">ADMIN SESSION UNLOCK // LAUNCH SECRET (MEMORY ONLY)</span>
     <div class="unlock-row">
-      <input id="sec" class="input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste contents of launch.secret" />
+      <input id="sec" class="input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste contents of launch.secret" aria-label="Launch secret" />
       <button id="btn-unlock" class="btn btn-crimson" type="button">UNLOCK CONSOLE</button>
-      <button id="btn-refresh" class="btn" type="button">LOAD STATUS</button>
-      <button id="btn-lock" class="btn" type="button">LOCK / CLEAR</button>
+      <button id="btn-refresh" class="btn" type="button" data-requires-unlock="1" disabled="disabled">LOAD STATUS</button>
+      <button id="btn-lock" class="btn" type="button" data-requires-unlock="1" disabled="disabled">LOCK / CLEAR</button>
     </div>
     <div id="auth-error" class="err-banner hidden" role="alert"></div>
-    <div id="status-out" class="mono-out muted">Locked. Paste launch.secret and press UNLOCK CONSOLE (stored in JS memory only).</div>
+    <div id="status-out" class="mono-out muted" role="status" aria-live="polite">Locked. Paste launch.secret and press UNLOCK CONSOLE (stored in JS memory only).</div>
   </section>
 
   <div class="grid">
@@ -110,9 +150,9 @@ const adminConsoleHTML = `<!doctype html>
       <span class="label">E-INK DISPLAY TOKEN (/api/v1/render/frame.png)</span>
       <p class="muted">Read-only revocable token for ESP32 / TRMNL panels.</p>
       <div class="row">
-        <button id="btn-dt-rotate" class="btn btn-crimson" type="button">ROTATE TOKEN</button>
-        <button id="btn-dt-copy" class="btn" type="button">COPY FRAME URL</button>
-        <button id="btn-dt-revoke" class="btn" type="button">REVOKE</button>
+        <button id="btn-dt-rotate" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">ROTATE TOKEN</button>
+        <button id="btn-dt-copy" class="btn" type="button" data-requires-unlock="1" disabled="disabled">COPY FRAME URL</button>
+        <button id="btn-dt-revoke" class="btn" type="button" data-requires-unlock="1" disabled="disabled">REVOKE</button>
       </div>
       <div id="dt-url" class="mono-out muted">No token rotated in this session.</div>
     </section>
@@ -120,7 +160,7 @@ const adminConsoleHTML = `<!doctype html>
     <section class="card">
       <span class="label">PAIRING WINDOW (ONE-TIME QR + 6-DIGIT PIN)</span>
       <div class="row">
-        <button id="btn-pair-open" class="btn btn-crimson" type="button">OPEN PAIRING</button>
+        <button id="btn-pair-open" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">OPEN PAIRING</button>
       </div>
       <div id="pair-out" class="mono-out muted">Pairing closed.</div>
       <div id="qr-wrap" class="qr-box hidden"><img id="qr-img" alt="Pairing QR code" /></div>
@@ -134,8 +174,8 @@ const adminConsoleHTML = `<!doctype html>
     <section class="card">
       <span class="label">BACKUPS &amp; EXPORT</span>
       <div class="row">
-        <button id="btn-backup-create" class="btn btn-crimson" type="button">CREATE BACKUP</button>
-        <button id="btn-export" class="btn" type="button">EXPORT JSON</button>
+        <button id="btn-backup-create" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">CREATE BACKUP</button>
+        <button id="btn-export" class="btn" type="button" data-requires-unlock="1" disabled="disabled">EXPORT JSON</button>
       </div>
       <div id="backups-list" class="muted">Unlock console to inspect backups.</div>
     </section>
@@ -149,88 +189,88 @@ const adminConsoleHTML = `<!doctype html>
     <section class="card">
       <span class="label">APPROVALS &amp; PLUGINS</span>
       <div id="approvals-out" class="mono-out muted">No approvals loaded.</div>
-      <div id="plugins-list" class="muted"></div>
+      <div id="plugins-list" class="muted">No plugins loaded.</div>
     </section>
 
     <section class="card">
       <span class="label">TRUSTED PLUGIN KEYS &amp; SIGNATURES</span>
-      <input id="pk-label" class="input" type="text" placeholder="Signer label (e.g. Official Plugin Key)" />
-      <input id="pk-pub" class="input" type="text" placeholder="Ed25519 public key (base64, 64-hex, or PEM)" />
+      <input id="pk-label" class="input" type="text" placeholder="Signer label (e.g. Official Plugin Key)" aria-label="Plugin signer label" data-requires-unlock="1" disabled="disabled" />
+      <input id="pk-pub" class="input" type="text" placeholder="Ed25519 public key (base64, 64-hex, or PEM)" aria-label="Ed25519 public key" data-requires-unlock="1" disabled="disabled" />
       <div class="row">
-        <button id="btn-pk-add" class="btn btn-crimson" type="button">ADD TRUSTED KEY</button>
+        <button id="btn-pk-add" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">ADD TRUSTED KEY</button>
       </div>
       <div id="plugin-keys-list" class="muted" style="margin-top:10px;">Unlock console to inspect trusted plugin keys.</div>
-      <div id="pk-status" class="mono-out muted hidden"></div>
+      <div id="pk-status" class="mono-out muted hidden" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card span-2">
       <span class="label">SERVICE RADAR PROBES (http://, https://, tcp://)</span>
       <div class="row">
-        <input id="probe-name" class="input" style="flex:1;min-width:140px;margin-bottom:0;" type="text" placeholder="Probe name (e.g. Local DNS)" />
-        <input id="probe-target" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="text" placeholder="tcp://127.0.0.1:53 or http://..." />
-        <button id="btn-probe-add" class="btn btn-crimson" type="button">ADD PROBE</button>
-        <button id="btn-probe-save" class="btn" type="button">SAVE DECK PROBES</button>
+        <input id="probe-name" class="input" style="flex:1;min-width:140px;margin-bottom:0;" type="text" placeholder="Probe name (e.g. Local DNS)" aria-label="Probe name" data-requires-unlock="1" disabled="disabled" />
+        <input id="probe-target" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="text" placeholder="tcp://127.0.0.1:53 or http://..." aria-label="Probe target URL" data-requires-unlock="1" disabled="disabled" />
+        <button id="btn-probe-add" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">ADD PROBE</button>
+        <button id="btn-probe-save" class="btn" type="button" data-requires-unlock="1" disabled="disabled">SAVE DECK PROBES</button>
       </div>
       <div id="probes-list" class="muted" style="margin-top:10px;">Unlock console to inspect Service Radar probes.</div>
-      <div id="probes-status" class="mono-out muted hidden"></div>
+      <div id="probes-status" class="mono-out muted hidden" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card span-2">
       <span class="label">STARTER DECK TEMPLATES</span>
       <p class="muted">Merge non-destructively or replace with automatic rolling backup.</p>
       <div id="templates-list" class="muted">Unlock console to inspect starter templates.</div>
-      <div id="templates-status" class="mono-out muted hidden"></div>
+      <div id="templates-status" class="mono-out muted hidden" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card">
       <span class="label">STREAM DECK HID &amp; PACK IMPORT</span>
       <div id="sd-devices-list" class="mono-out muted">Unlock console to enumerate Stream Deck HID devices.</div>
-      <input id="sd-file" class="input" style="margin-top:12px;" type="file" accept=".streamDeckProfile,.streamDeckPlugin,.zip" />
+      <input id="sd-file" class="input" style="margin-top:12px;" type="file" accept=".streamDeckProfile,.streamDeckPlugin,.zip" aria-label="Stream Deck pack file" data-requires-unlock="1" disabled="disabled" />
       <div class="row">
-        <select id="sd-mode" class="input" style="flex:1;min-width:120px;margin-bottom:0;">
+        <select id="sd-mode" class="input" style="flex:1;min-width:120px;margin-bottom:0;" aria-label="Stream Deck import mode" data-requires-unlock="1" disabled="disabled">
           <option value="merge">MERGE (NON-DESTRUCTIVE)</option>
           <option value="replace">REPLACE (BACKUP FIRST)</option>
         </select>
-        <label class="chk"><input id="sd-confirm" type="checkbox" />CONFIRM OVERWRITE</label>
-        <button id="btn-sd-import" class="btn btn-crimson" type="button">IMPORT PACK</button>
+        <label class="chk"><input id="sd-confirm" type="checkbox" data-requires-unlock="1" disabled="disabled" />CONFIRM OVERWRITE</label>
+        <button id="btn-sd-import" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">IMPORT PACK</button>
       </div>
-      <div id="sd-status" class="mono-out muted hidden"></div>
+      <div id="sd-status" class="mono-out muted hidden" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card">
       <span class="label">TRMNL OTA FIRMWARE (LOCAL)</span>
       <div id="fw-status" class="mono-out muted">Unlock console to inspect staged local OTA firmware.</div>
-      <div class="row" style="margin-top:12px;">
-        <input id="fw-file" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="file" accept=".bin,.ota" />
-        <input id="fw-version" class="input" style="flex:1;min-width:130px;margin-bottom:0;" type="text" placeholder="Version (e.g. 1.5.0)" />
-        <input id="fw-sha256" class="input" style="flex:2;min-width:200px;margin-bottom:0;" type="text" placeholder="Optional expected SHA-256" />
+      <div class="stack" style="margin-top:12px;">
+        <input id="fw-file" class="input" type="file" accept=".bin,.ota" aria-label="Firmware binary file" data-requires-unlock="1" disabled="disabled" />
+        <input id="fw-version" class="input" type="text" placeholder="Version (e.g. 1.5.0)" aria-label="Firmware version" data-requires-unlock="1" disabled="disabled" />
+        <input id="fw-sha256" class="input" type="text" placeholder="Optional expected SHA-256" aria-label="Optional expected SHA-256" data-requires-unlock="1" disabled="disabled" />
       </div>
       <div class="chk-row" style="margin-top:10px;">
-        <label class="chk"><input id="fw-update" type="checkbox" />PUSH UPDATE (update_firmware)</label>
-        <label class="chk"><input id="fw-reset" type="checkbox" />RESET FIRMWARE (reset_firmware)</label>
+        <label class="chk"><input id="fw-update" type="checkbox" data-requires-unlock="1" disabled="disabled" />PUSH UPDATE (update_firmware)</label>
+        <label class="chk"><input id="fw-reset" type="checkbox" data-requires-unlock="1" disabled="disabled" />RESET FIRMWARE (reset_firmware)</label>
       </div>
       <div class="row">
-        <button id="btn-fw-upload" class="btn btn-crimson" type="button">UPLOAD FIRMWARE</button>
-        <button id="btn-fw-state" class="btn" type="button">APPLY FLAGS</button>
-        <button id="btn-fw-delete" class="btn" type="button">DELETE FIRMWARE</button>
+        <button id="btn-fw-upload" class="btn btn-crimson" type="button" data-requires-unlock="1" data-armed-crimson="1" disabled="disabled">UPLOAD FIRMWARE</button>
+        <button id="btn-fw-state" class="btn" type="button" data-requires-unlock="1" disabled="disabled">APPLY FLAGS</button>
+        <button id="btn-fw-delete" class="btn" type="button" data-requires-unlock="1" disabled="disabled">DELETE FIRMWARE</button>
       </div>
-      <div id="fw-out" class="mono-out muted hidden"></div>
+      <div id="fw-out" class="mono-out muted hidden" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card span-2">
       <span class="label">DOCTOR DIAGNOSTICS &amp; REDACTED AUDIT LOG (READ-ONLY)</span>
       <div class="row">
-        <button id="btn-doctor-refresh" class="btn" type="button">REFRESH DOCTOR</button>
-        <select id="logs-level" class="input" style="width:auto;min-width:130px;margin-bottom:0;">
+        <button id="btn-doctor-refresh" class="btn" type="button" data-requires-unlock="1" disabled="disabled">REFRESH DOCTOR</button>
+        <select id="logs-level" class="input" style="width:auto;min-width:130px;margin-bottom:0;" aria-label="Filter logs level" data-requires-unlock="1" disabled="disabled">
           <option value="ALL">LEVEL: ALL</option>
           <option value="INFO">INFO</option>
           <option value="WARN">WARN</option>
           <option value="ERROR">ERROR</option>
         </select>
-        <button id="btn-logs-refresh" class="btn" type="button">REFRESH LOGS</button>
+        <button id="btn-logs-refresh" class="btn" type="button" data-requires-unlock="1" disabled="disabled">REFRESH LOGS</button>
       </div>
-      <div id="doctor-out" class="mono-out muted">Unlock console to run diagnostics.</div>
-      <div id="logs-out" class="mono-out muted">Unlock console to inspect redacted audit logs.</div>
+      <div id="doctor-out" class="mono-out muted" role="status" aria-live="polite">Unlock console to run diagnostics.</div>
+      <div id="logs-out" class="mono-out muted" role="status" aria-live="polite">Unlock console to inspect redacted audit logs.</div>
     </section>
   </div>
 
@@ -269,9 +309,36 @@ const adminConsoleJS = `    var ALL_SCOPES = ["hud:view","telemetry:read","macro
       return n;
     }
 
+    var ADMIN_THEMES = ["dark","light","braun","field","eink"];
+    var adminThemeIdx = 0;
+    var fwDeleteArmed = false;
+
+    function syncMutatingControls(unlocked) {
+      var nodes = document.querySelectorAll("[data-requires-unlock]");
+      for (var i = 0; i < nodes.length; i++) {
+        nodes[i].disabled = !unlocked;
+        if (nodes[i].getAttribute("data-armed-crimson") === "1") {
+          nodes[i].className = unlocked ? "btn btn-crimson" : "btn";
+        }
+      }
+      var unlockBtn = document.getElementById("btn-unlock");
+      if (unlockBtn) {
+        unlockBtn.className = unlocked ? "btn" : "btn btn-crimson";
+      }
+      if (!unlocked) {
+        fwDeleteArmed = false;
+        var delBtn = document.getElementById("btn-fw-delete");
+        if (delBtn) {
+          delBtn.textContent = "DELETE FIRMWARE";
+          delBtn.className = "btn";
+        }
+      }
+    }
+
     function setAuthState(unlocked, errMsg) {
       var badge = document.getElementById("auth-status");
       var errBox = document.getElementById("auth-error");
+      syncMutatingControls(!!unlocked);
       if (unlocked) {
         badge.textContent = "UNLOCKED";
         badge.className = "tag tag-unlocked";
@@ -289,6 +356,18 @@ const adminConsoleJS = `    var ALL_SCOPES = ["hud:view","telemetry:read","macro
         }
       }
     }
+
+    (function initAdminTheme() {
+      var btn = document.getElementById("btn-admin-theme");
+      if (!btn) return;
+      btn.onclick = function () {
+        adminThemeIdx = (adminThemeIdx + 1) % ADMIN_THEMES.length;
+        var t = ADMIN_THEMES[adminThemeIdx];
+        document.documentElement.setAttribute("data-theme", t);
+        btn.textContent = t.toUpperCase();
+      };
+    })();
+    syncMutatingControls(false);
 
     function handleApiFailure(err) {
       var msg = (err && err.message) ? err.message : String(err || "unknown error");
@@ -727,7 +806,7 @@ const adminConsoleJS = `    var ALL_SCOPES = ["hud:view","telemetry:read","macro
       document.getElementById("devices-list").textContent = "";
       document.getElementById("backups-list").textContent = "Unlock console to inspect backups.";
       document.getElementById("approvals-out").textContent = "No approvals loaded.";
-      document.getElementById("plugins-list").textContent = "";
+      document.getElementById("plugins-list").textContent = "No plugins loaded.";
       document.getElementById("probes-list").textContent = "Unlock console to inspect Service Radar probes.";
       document.getElementById("templates-list").textContent = "Unlock console to inspect starter templates.";
       document.getElementById("plugin-keys-list").textContent = "Unlock console to inspect trusted plugin keys.";
@@ -955,7 +1034,18 @@ const adminConsoleJS = `    var ALL_SCOPES = ["hud:view","telemetry:read","macro
 
     document.getElementById("btn-fw-delete").onclick = async function () {
       var out = document.getElementById("fw-out");
+      var delBtn = document.getElementById("btn-fw-delete");
       out.classList.remove("hidden");
+      if (!fwDeleteArmed) {
+        fwDeleteArmed = true;
+        delBtn.textContent = "CONFIRM DELETE";
+        delBtn.className = "btn btn-crimson";
+        out.textContent = "Press CONFIRM DELETE again to remove staged local firmware.";
+        return;
+      }
+      fwDeleteArmed = false;
+      delBtn.textContent = "DELETE FIRMWARE";
+      delBtn.className = "btn";
       try {
         await api("DELETE", "/admin/v1/firmware");
         out.textContent = "Deleted staged local firmware.";

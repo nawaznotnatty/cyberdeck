@@ -729,10 +729,14 @@ export const contentTilesRenderer: TileRenderer = {
 
     // files
     const upLabel = document.createElement("label");
-    upLabel.className = "btn btn-pill file-upload-btn";
+    upLabel.className = ctx.state.files.length ? "btn btn-pill file-upload-btn" : "btn file-upload-btn empty-state";
     upLabel.appendChild(createIcon("upload", 15));
     const uTxt = document.createElement("span");
-    uTxt.textContent = ctx.state.isUploading ? "UPLOADING..." : "UPLOAD FILE";
+    uTxt.textContent = ctx.state.isUploading
+      ? "UPLOADING..."
+      : ctx.state.files.length
+        ? "UPLOAD FILE"
+        : "DROP OR UPLOAD FILE";
     upLabel.appendChild(uTxt);
     const up = document.createElement("input");
     up.type = "file";
@@ -772,7 +776,7 @@ export const contentTilesRenderer: TileRenderer = {
       frag.appendChild(st);
     }
     if (!ctx.state.files.length) {
-      frag.appendChild(createEmptyState("No dropped files yet."));
+      // Drop prompt is integrated into the dashed dropzone button above.
     } else {
       for (const f of ctx.state.files.slice(0, 4)) {
         const a = document.createElement("a");

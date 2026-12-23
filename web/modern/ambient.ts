@@ -23,6 +23,7 @@ const SLIDES: Array<{ id: AmbientSlideId; label: string }> = [
 export interface AmbientController {
   onOpen(): void;
   onClose(): void;
+  revealChrome(): void;
   render(force?: boolean): void;
   setSlide(idx: number): void;
   nextSlide(): void;
@@ -41,6 +42,7 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
   let rotateTimer: number | null = null;
   let shiftTimer: number | null = null;
   let tickTimer: number | null = null;
+  let chromeHideTimer: number | null = null;
   let shiftIdx = 0;
   let manualDimOverride: boolean | null = null;
   let vinylAngle = 0;
@@ -77,6 +79,19 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     }
   };
 
+  const setChromeIdle = (idle: boolean): void => {
+    const scr = document.getElementById("oled-screen");
+    if (scr) scr.classList.toggle("is-chrome-idle", idle);
+  };
+
+  const revealChrome = (): void => {
+    setChromeIdle(false);
+    if (chromeHideTimer !== null) window.clearTimeout(chromeHideTimer);
+    chromeHideTimer = window.setTimeout(() => {
+      if (isOpen()) setChromeIdle(true);
+    }, 4500);
+  };
+
   const renderSlideDots = (): void => {
     const dots = document.getElementById("oled-slide-dots");
     if (!dots) return;
@@ -85,12 +100,15 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     for (let i = 0; i < SLIDES.length; i++) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = "btn btn-pill oled-slide-pill" + (i === activeSlide ? " btn-crimson" : "");
+      b.className = "btn btn-pill oled-slide-pill" + (i === activeSlide ? " btn-inverted" : "");
       b.dataset.slideIdx = String(i);
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", i === activeSlide ? "true" : "false");
+      b.setAttribute("aria-controls", `oled-slide-${SLIDES[i].id}`);
       b.textContent = SLIDES[i].label;
-      b.setAttribute("aria-pressed", i === activeSlide ? "true" : "false");
       b.onclick = (ev) => {
         ev.stopPropagation();
+        revealChrome();
         setSlide(i);
       };
       frag.appendChild(b);
@@ -117,6 +135,10 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     const clockCanvas = document.getElementById("oled-clock") as HTMLCanvasElement | null;
     if (clockCanvas && (slide === "clock" || force)) {
       drawGlyphDialClock(clockCanvas, now, fg, dim, accent);
+      clockCanvas.setAttribute(
+        "aria-label",
+        `Standby clock ${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      );
       const sub = document.getElementById("oled-clock-sub");
       if (sub) {
         const parts: string[] = [];
@@ -139,8 +161,22 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
       ];
       for (const [id, val, lbl] of specs) {
         const cv = document.getElementById(id) as HTMLCanvasElement | null;
-        if (cv) drawRadialGauge(cv, val, fg, dim, accent, 85, "circle", lbl);
+        if (cv) {
+          drawRadialGauge(cv, val, fg, dim, accent, 85, "circle", lbl);
+          cv.setAttribute("aria-label", `${lbl} ${Math.round(val)} percent${val >= 85 ? " high" : ""}`);
+        }
       }
+      const vc = document.getElementById("oled-vitals-caption");
+      if (vc) {
+        const ts = now.toISOString().slice(11, 19) + " UTC";
+        vc.textContent = `VITALS // LIVE · ${ts} · CPU ${Math.round(t.cpuPercent || 0)}% MEM ${Math.round(t.memPercent || 0)}%`;
+      }
+    }
+
+    const liveSum = document.getElementById("oled-live-summary");
+    if (liveSum && !force) {
+      const t = store.state.telemetry;
+      liveSum.textContent = `Slide ${SLIDES[activeSlide].label}. CPU ${Math.round(t.cpuPercent || 0)}%, memory ${Math.round(t.memPercent || 0)}%.`;
     }
 
     if (slide === "media") {
@@ -252,6 +288,7 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     renderSlideDots();
     applyBurnInShift();
     render(true);
+    revealChrome();
 
     if (rotateTimer !== null) window.clearInterval(rotateTimer);
     if (shiftTimer !== null) window.clearInterval(shiftTimer);
@@ -285,6 +322,11 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
       window.clearInterval(tickTimer);
       tickTimer = null;
     }
+    if (chromeHideTimer !== null) {
+      window.clearTimeout(chromeHideTimer);
+      chromeHideTimer = null;
+    }
+    setChromeIdle(false);
   };
 
   const initListeners = (): void => {
@@ -336,6 +378,7 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
   return {
     onOpen,
     onClose,
+    revealChrome,
     render,
     setSlide,
     nextSlide,

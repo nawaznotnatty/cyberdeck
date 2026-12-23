@@ -32,6 +32,9 @@ export function mountTouchpadControls(host: HTMLElement, opts: TouchpadControlsO
   const pad = document.createElement("div");
   if (opts.padId) pad.id = opts.padId;
   pad.className = opts.padClassName || "touchpad-box";
+  pad.setAttribute("role", "application");
+  pad.setAttribute("aria-label", "Remote touchpad gesture surface. Drag to move pointer, tap to click.");
+  pad.tabIndex = 0;
   const cross = document.createElement("div");
   cross.className = "crimson-dot";
   cross.setAttribute("aria-hidden", "true");
@@ -114,6 +117,11 @@ export function mountTouchpadControls(host: HTMLElement, opts: TouchpadControlsO
   scrollStrip.className = "scroll-strip mono tiny";
   scrollStrip.textContent = "SCR";
   scrollStrip.title = "Drag vertically to scroll";
+  scrollStrip.setAttribute("role", "slider");
+  scrollStrip.setAttribute("aria-orientation", "vertical");
+  scrollStrip.setAttribute("aria-label", "Vertical scroll strip");
+  scrollStrip.setAttribute("aria-valuenow", "0");
+  scrollStrip.tabIndex = 0;
   let sy = 0;
   let sDown = false;
   let pendingScrollDy = 0;
@@ -368,33 +376,41 @@ export const inputTilesRenderer: TileRenderer = {
     chrome.appendChild(createIcon("terminal", 14));
     const out = document.createElement("pre");
     out.className = "pty-out";
+    out.setAttribute("role", "log");
+    out.setAttribute("aria-live", "polite");
     out.textContent = ctx.state.ptyBuffer || "Switch LOCKED -> ARMED (top bar), then CONNECT PTY.\n";
     wrap.appendChild(chrome);
     wrap.appendChild(out);
 
+    const isArmed = Boolean(ctx.state.armToken);
+    const connected = Boolean(ctx.state.ptyConnected);
     const row = document.createElement("div");
     row.className = "fader-row";
     const inp = document.createElement("input");
     inp.id = "pty-cmd-input";
     inp.className = "input mono";
-    inp.placeholder = "command...";
+    inp.placeholder = connected ? "command..." : "ARM & CONNECT PTY to run commands...";
+    inp.disabled = !connected;
     inp.value = ctx.state.drafts.cmd;
     inp.setAttribute("aria-label", "Terminal command");
     inp.oninput = () => {
       ctx.actions.setDraft("cmd", inp.value);
     };
+    const sendCmd = (): void => {
+      if (!ctx.state.ptyConnected) return;
+      ctx.actions.sendCommand("pty.data.raw", inp.value + "\n");
+      ctx.actions.setDraft("cmd", "");
+      inp.value = "";
+    };
     inp.onkeydown = (ev) => {
-      if (ev.key === "Enter" && ctx.state.ptyConnected) {
-        ctx.actions.sendCommand("pty.data.raw", inp.value + "\n");
-        ctx.actions.setDraft("cmd", "");
-        inp.value = "";
-      }
+      if (ev.key === "Enter" && ctx.state.ptyConnected) sendCmd();
     };
     const conn = document.createElement("button");
     conn.type = "button";
-    conn.className = "btn btn-crimson btn-pill";
+    conn.className = "btn btn-pill" + (connected || isArmed ? " btn-crimson" : "");
+    conn.disabled = !connected && !isArmed;
     conn.dataset.role = "pty-conn-btn";
-    conn.textContent = ctx.state.ptyConnected ? "DISCONNECT" : "CONNECT PTY";
+    conn.textContent = connected ? "DISCONNECT" : isArmed ? "CONNECT PTY" : "LOCKED — ARM TO CONNECT";
     conn.onclick = () => {
       ctx.actions.vibrate(15);
       if (ctx.state.ptyConnected) {
@@ -403,10 +419,38 @@ export const inputTilesRenderer: TileRenderer = {
       }
       ctx.actions.connectPty(out, conn);
     };
+    const acts = document.createElement("div");
+    acts.className = "pty-actions-row";
+    const sendBtn = document.createElement("button");
+    sendBtn.type = "button";
+    sendBtn.className = "btn btn-pill";
+    sendBtn.dataset.role = "pty-send-btn";
+    sendBtn.textContent = "SEND";
+    sendBtn.disabled = !connected;
+    sendBtn.onclick = sendCmd;
+    const ctrlCBtn = document.createElement("button");
+    ctrlCBtn.type = "button";
+    ctrlCBtn.className = "btn btn-pill";
+    ctrlCBtn.dataset.role = "pty-ctrlc-btn";
+    ctrlCBtn.textContent = "CTRL+C";
+    ctrlCBtn.disabled = !connected;
+    ctrlCBtn.onclick = () => ctx.actions.sendCommand("pty.data.raw", "\x03");
+    const clrBtn = document.createElement("button");
+    clrBtn.type = "button";
+    clrBtn.className = "btn btn-pill";
+    clrBtn.textContent = "CLEAR";
+    clrBtn.onclick = () => {
+      out.textContent = "";
+    };
+    acts.appendChild(sendBtn);
+    acts.appendChild(ctrlCBtn);
+    acts.appendChild(clrBtn);
+
     row.appendChild(inp);
     row.appendChild(conn);
     body.appendChild(wrap);
     body.appendChild(row);
+    body.appendChild(acts);
     return body;
   },
   patch(elNode: HTMLElement, w: MultiSpanWidget, ctx: TileContext): boolean {
@@ -414,10 +458,23 @@ export const inputTilesRenderer: TileRenderer = {
       const dot = elNode.querySelector<HTMLElement>('[data-role="pty-dot"]');
       const st = elNode.querySelector<HTMLElement>('[data-role="pty-status"]');
       const btn = elNode.querySelector<HTMLButtonElement>('[data-role="pty-conn-btn"]');
+      const inp = elNode.querySelector<HTMLInputElement>("#pty-cmd-input");
+      const sendBtn = elNode.querySelector<HTMLButtonElement>('[data-role="pty-send-btn"]');
+      const ctrlCBtn = elNode.querySelector<HTMLButtonElement>('[data-role="pty-ctrlc-btn"]');
       if (!dot || !st || !btn) return false;
-      dot.className = "live-dot" + (ctx.state.ptyConnected ? " pulse" : " idle");
-      st.textContent = ctx.state.ptyConnected ? "PTY // CONNECTED" : "PTY // STANDBY";
-      btn.textContent = ctx.state.ptyConnected ? "DISCONNECT" : "CONNECT PTY";
+      const connected = Boolean(ctx.state.ptyConnected);
+      const isArmed = Boolean(ctx.state.armToken);
+      dot.className = "live-dot" + (connected ? " pulse" : " idle");
+      st.textContent = connected ? "PTY // CONNECTED" : "PTY // STANDBY";
+      btn.className = "btn btn-pill" + (connected || isArmed ? " btn-crimson" : "");
+      btn.disabled = !connected && !isArmed;
+      btn.textContent = connected ? "DISCONNECT" : isArmed ? "CONNECT PTY" : "LOCKED — ARM TO CONNECT";
+      if (inp) {
+        inp.disabled = !connected;
+        inp.placeholder = connected ? "command..." : "ARM & CONNECT PTY to run commands...";
+      }
+      if (sendBtn) sendBtn.disabled = !connected;
+      if (ctrlCBtn) ctrlCBtn.disabled = !connected;
       return true;
     }
     return false;

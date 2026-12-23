@@ -6,7 +6,7 @@ import {
   clearNotifications,
   markAllNotificationsRead,
 } from "./store";
-import { createEmptyState, registerNotificationSink } from "./ui";
+import { createEmptyState, registerNotificationSink, syncBackgroundInert } from "./ui";
 
 export interface NotificationsController {
   push(entry: {
@@ -38,6 +38,7 @@ function formatClockTime(iso: string): string {
 export function createNotificationsController(store: AppStore): NotificationsController {
   let severityFilter: "all" | NotificationSeverity = "all";
   let lastFocused: HTMLElement | null = null;
+  let clearConfirmArmed = false;
 
   const getDrawer = (): HTMLElement | null => document.getElementById("notifications-drawer");
 
@@ -80,6 +81,18 @@ export function createNotificationsController(store: AppStore): NotificationsCon
       countEl.textContent = `${all.length} TOTAL // ${unreadCount} UNREAD`;
     }
 
+    const readAllBtn = document.getElementById("btn-notif-read-all") as HTMLButtonElement | null;
+    if (readAllBtn) {
+      readAllBtn.disabled = unreadCount === 0;
+    }
+    const clearBtn = document.getElementById("btn-notif-clear") as HTMLButtonElement | null;
+    if (clearBtn) {
+      if (all.length === 0) clearConfirmArmed = false;
+      clearBtn.disabled = all.length === 0;
+      setBtnContent(clearBtn, "trash", clearConfirmArmed ? "CONFIRM CLEAR" : "CLEAR");
+      clearBtn.classList.toggle("btn-crimson", clearConfirmArmed);
+    }
+
     if (filterHost) {
       filterHost.innerHTML = "";
       const filters: Array<["all" | NotificationSeverity, string]> = [
@@ -92,7 +105,7 @@ export function createNotificationsController(store: AppStore): NotificationsCon
       for (const [val, label] of filters) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn btn-pill notif-filter-btn" + (severityFilter === val ? " btn-crimson" : "");
+        b.className = "btn btn-pill notif-filter-btn" + (severityFilter === val ? " btn-inverted" : "");
         b.textContent = label;
         b.setAttribute("aria-pressed", severityFilter === val ? "true" : "false");
         b.onclick = () => {
@@ -215,9 +228,11 @@ export function createNotificationsController(store: AppStore): NotificationsCon
   const open = (): void => {
     const drawer = getDrawer();
     if (!drawer) return;
+    clearConfirmArmed = false;
     lastFocused = document.activeElement as HTMLElement | null;
     renderDrawer();
     drawer.classList.remove("hidden");
+    syncBackgroundInert();
     const closeBtn = document.getElementById("btn-notif-close");
     if (closeBtn) closeBtn.focus();
   };
@@ -225,7 +240,9 @@ export function createNotificationsController(store: AppStore): NotificationsCon
   const close = (): void => {
     const drawer = getDrawer();
     if (!drawer || drawer.classList.contains("hidden")) return;
+    clearConfirmArmed = false;
     drawer.classList.add("hidden");
+    syncBackgroundInert();
     if (lastFocused && typeof lastFocused.focus === "function") {
       lastFocused.focus();
     } else {
@@ -275,6 +292,13 @@ export function createNotificationsController(store: AppStore): NotificationsCon
     if (clearBtn) {
       setBtnContent(clearBtn, "trash", "CLEAR");
       clearBtn.onclick = () => {
+        if (!store.state.notifications.length) return;
+        if (!clearConfirmArmed) {
+          clearConfirmArmed = true;
+          renderDrawer();
+          return;
+        }
+        clearConfirmArmed = false;
         clearNotifications(store.state);
         renderBadge();
         renderDrawer();

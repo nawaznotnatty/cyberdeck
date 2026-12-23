@@ -239,23 +239,30 @@ export function createEditorTemplatesController(
     const sdFile = document.getElementById("sd-pack-file") as HTMLInputElement | null;
     const sdFilename = document.getElementById("sd-pack-filename");
     const sdConfirm = document.getElementById("sd-replace-confirm");
+    const sdMergeBtn = document.getElementById("btn-sd-merge") as HTMLButtonElement | null;
+    const sdReplaceBtn = document.getElementById("btn-sd-replace") as HTMLButtonElement | null;
+    const syncPackButtons = (): void => {
+      const hasFile = Boolean(selectedPackFile);
+      if (sdMergeBtn) sdMergeBtn.disabled = !hasFile;
+      if (sdReplaceBtn) sdReplaceBtn.disabled = !hasFile;
+    };
+    syncPackButtons();
     if (sdFile) {
       sdFile.onchange = () => {
         selectedPackFile = sdFile.files && sdFile.files[0] ? sdFile.files[0] : null;
         if (sdFilename) {
           sdFilename.textContent = selectedPackFile ? selectedPackFile.name : "No file selected";
         }
+        syncPackButtons();
         if (sdConfirm) sdConfirm.classList.add("hidden");
       };
     }
-    const sdMergeBtn = document.getElementById("btn-sd-merge");
     if (sdMergeBtn) {
       sdMergeBtn.onclick = () => {
         nativeVibrate(15);
         runStreamDeckImport("merge", false);
       };
     }
-    const sdReplaceBtn = document.getElementById("btn-sd-replace");
     if (sdReplaceBtn) {
       sdReplaceBtn.onclick = () => {
         nativeVibrate(15);

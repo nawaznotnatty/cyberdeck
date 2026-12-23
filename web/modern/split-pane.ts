@@ -100,25 +100,29 @@ export function createSplitPaneController(
     const out = document.createElement("pre");
     out.id = "split-pty-out";
     out.className = "pty-out split-pty-out";
+    out.setAttribute("role", "log");
+    out.setAttribute("aria-live", "polite");
     out.textContent =
       store.state.ptyBuffer || "Switch LOCKED -> ARMED (top bar), then CONNECT PTY.\n";
     wrap.appendChild(chrome);
     wrap.appendChild(out);
 
+    const isArmed = Boolean(store.state.armToken);
     const row = document.createElement("div");
     row.className = "fader-row";
     const inp = document.createElement("input");
     inp.id = "split-pty-cmd-input";
     inp.className = "input mono";
-    inp.placeholder = "command...";
+    inp.placeholder = connected ? "command..." : "ARM & CONNECT PTY to run commands...";
     inp.value = store.state.drafts.cmd;
+    inp.disabled = !connected;
     inp.setAttribute("aria-label", "Split-pane terminal command");
     inp.oninput = () => {
       store.state.drafts.cmd = inp.value;
     };
-    inp.onkeydown = (ev) => {
+    const sendLine = (): void => {
       const activeWs = store.state.ptyWS;
-      if (ev.key === "Enter" && activeWs && activeWs.readyState === 1) {
+      if (activeWs && activeWs.readyState === 1) {
         try {
           activeWs.send(JSON.stringify({ type: "pty.data", data: inp.value + "\n" }));
           store.state.drafts.cmd = "";
@@ -128,12 +132,16 @@ export function createSplitPaneController(
         }
       }
     };
+    inp.onkeydown = (ev) => {
+      if (ev.key === "Enter" && connected) sendLine();
+    };
 
     const conn = document.createElement("button");
     conn.id = "split-pty-conn-btn";
     conn.type = "button";
-    conn.className = "btn btn-crimson btn-pill";
-    conn.textContent = connected ? "DISCONNECT" : "CONNECT PTY";
+    conn.className = "btn btn-pill" + (connected || isArmed ? " btn-crimson" : "");
+    conn.disabled = !connected && !isArmed;
+    conn.textContent = connected ? "DISCONNECT" : isArmed ? "CONNECT PTY" : "LOCKED — ARM";
     conn.onclick = () => {
       nativeVibrate(15);
       if (connected) {
@@ -143,10 +151,46 @@ export function createSplitPaneController(
       deps.connectPty(out, conn);
     };
 
+    const acts = document.createElement("div");
+    acts.className = "pty-actions-row";
+    const sendBtn = document.createElement("button");
+    sendBtn.type = "button";
+    sendBtn.className = "btn btn-pill";
+    sendBtn.textContent = "SEND";
+    sendBtn.disabled = !connected;
+    sendBtn.onclick = sendLine;
+
+    const ctrlCBtn = document.createElement("button");
+    ctrlCBtn.type = "button";
+    ctrlCBtn.className = "btn btn-pill";
+    ctrlCBtn.textContent = "CTRL+C";
+    ctrlCBtn.disabled = !connected;
+    ctrlCBtn.onclick = () => {
+      const activeWs = store.state.ptyWS;
+      if (activeWs && activeWs.readyState === 1) {
+        try {
+          activeWs.send(JSON.stringify({ type: "pty.data", data: "\x03" }));
+        } catch (_e) {}
+      }
+    };
+
+    const clrBtn = document.createElement("button");
+    clrBtn.type = "button";
+    clrBtn.className = "btn btn-pill";
+    clrBtn.textContent = "CLEAR";
+    clrBtn.onclick = () => {
+      store.state.ptyBuffer = "";
+      out.textContent = "";
+    };
+    acts.appendChild(sendBtn);
+    acts.appendChild(ctrlCBtn);
+    acts.appendChild(clrBtn);
+
     row.appendChild(inp);
     row.appendChild(conn);
     host.appendChild(wrap);
     host.appendChild(row);
+    host.appendChild(acts);
   };
 
   const renderFleetBody = (host: HTMLElement): void => {
@@ -287,18 +331,35 @@ export function createSplitPaneController(
         ["fleet", "FLEET"],
         ["notes", "NOTES"],
       ];
-      for (const [m, label] of modes) {
+      for (let i = 0; i < modes.length; i++) {
+        const [m, label] = modes[i];
+        const isAct = store.state.splitPaneMode === m;
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn btn-pill split-mode-btn" + (store.state.splitPaneMode === m ? " btn-crimson" : "");
+        b.id = `split-tab-${m}`;
+        b.className = "btn btn-pill split-mode-btn" + (isAct ? " btn-inverted" : "");
         b.textContent = label;
-        b.setAttribute("aria-pressed", store.state.splitPaneMode === m ? "true" : "false");
+        b.setAttribute("role", "tab");
+        b.setAttribute("aria-selected", isAct ? "true" : "false");
+        b.setAttribute("aria-controls", "split-pane-body");
+        b.tabIndex = isAct ? 0 : -1;
         b.onclick = () => setMode(m);
+        b.onkeydown = (ev) => {
+          if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            const nextIdx = (i + (ev.key === "ArrowRight" ? 1 : -1) + modes.length) % modes.length;
+            setMode(modes[nextIdx][0]);
+            const nextBtn = document.getElementById(`split-tab-${modes[nextIdx][0]}`);
+            if (nextBtn) nextBtn.focus();
+          }
+        };
         modeBar.appendChild(b);
       }
     }
 
     if (!body) return;
+    body.setAttribute("role", "tabpanel");
+    body.setAttribute("aria-labelledby", `split-tab-${store.state.splitPaneMode}`);
     body.innerHTML = "";
     switch (store.state.splitPaneMode) {
       case "touchpad":

@@ -8,7 +8,7 @@ import { AppStore, getTheme, setRuntimeThemePack } from "./store";
 import { applyThemePackVars, persistThemePack } from "./theme-studio";
 import { syncVinylAnimation } from "./tiles/media-audio-tiles";
 import { invalidateClockCache, renderClocks, updateLiveMeters } from "./tiles/telemetry-tiles";
-import { el, showToast } from "./ui";
+import { el, showToast, syncBackgroundInert } from "./ui";
 import { runViewTransition } from "./view-transition";
 
 export const THEME_KEY = "cyberdeck_theme";
@@ -47,6 +47,7 @@ export interface ModalsController {
   closeAOD(): void;
   openQRShareModal(opts?: { text?: string; file?: string }): void;
   closeQRShareModal(): void;
+  updateQRShareCountdown(): void;
   renderApproval(): void;
   updateApprovalCountdown(): void;
   respondApproval(approved: boolean): void;
@@ -61,6 +62,12 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
   let onOpenThemeStudioCb: (() => void) | null = null;
   let lastPayloadApprovalId = "";
   let payloadExpanded = false;
+  let approvalHoveredOrFocused = false;
+  let approveConfirmArmedId = "";
+  let approvalPausedAccumMs = 0;
+  let lastApprovalTickMs = 0;
+  let qrMode: "text" | "file" = "text";
+  let qrExpiresAtMs = 0;
 
   const setAmbient = (amb: AmbientController): void => {
     ambientCtrl = amb;
@@ -198,6 +205,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         screen.classList.remove("hidden");
         document.documentElement.classList.add("aod-open");
         document.body.classList.add("aod-open");
+        syncBackgroundInert();
         screen.focus();
         renderClocks(true);
         if (ambientCtrl) ambientCtrl.onOpen();
@@ -216,6 +224,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         screen.classList.add("hidden");
         document.documentElement.classList.remove("aod-open");
         document.body.classList.remove("aod-open");
+        syncBackgroundInert();
         const prev = store.state.lastFocusedBeforeAOD;
         if (prev && typeof prev.focus === "function") {
           prev.focus();
@@ -228,9 +237,82 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     );
   };
 
+  const setQRMode = (mode: "text" | "file"): void => {
+    qrMode = mode;
+    const tTab = document.getElementById("qr-mode-text");
+    const fTab = document.getElementById("qr-mode-file");
+    const tGrp = document.getElementById("qr-text-group");
+    const fGrp = document.getElementById("qr-file-group");
+    if (tTab) {
+      tTab.setAttribute("aria-selected", mode === "text" ? "true" : "false");
+      tTab.classList.toggle("btn-inverted", mode === "text");
+    }
+    if (fTab) {
+      fTab.setAttribute("aria-selected", mode === "file" ? "true" : "false");
+      fTab.classList.toggle("btn-inverted", mode === "file");
+    }
+    if (tGrp) tGrp.classList.toggle("hidden", mode !== "text");
+    if (fGrp) fGrp.classList.toggle("hidden", mode !== "file");
+  };
+
+  const populateQRFileSelect = (): void => {
+    const sel = document.getElementById("qr-share-file-select") as HTMLSelectElement | null;
+    if (!sel) return;
+    sel.innerHTML = "";
+    const files = store.state.files || [];
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = files.length ? "Select a filedrop file..." : "No uploaded files yet";
+    sel.appendChild(placeholder);
+    for (const f of files) {
+      const opt = document.createElement("option");
+      opt.value = f.name;
+      opt.textContent = f.name;
+      sel.appendChild(opt);
+    }
+  };
+
+  const clearQRPreview = (): void => {
+    qrExpiresAtMs = 0;
+    const img = document.getElementById("qr-share-img") as HTMLImageElement | null;
+    const urlOut = document.getElementById("qr-share-url");
+    const statusOut = document.getElementById("qr-share-status");
+    const cd = document.getElementById("qr-share-countdown");
+    const copyBtn = document.getElementById("btn-qr-copy");
+    const clrBtn = document.getElementById("btn-qr-clear");
+    if (img) {
+      img.removeAttribute("src");
+      img.classList.add("hidden");
+    }
+    if (urlOut) urlOut.textContent = "";
+    if (statusOut) statusOut.textContent = "Ephemeral 5-minute LAN share token.";
+    if (cd) cd.classList.add("hidden");
+    if (copyBtn) copyBtn.classList.add("hidden");
+    if (clrBtn) clrBtn.classList.add("hidden");
+  };
+
+  const updateQRShareCountdown = (): void => {
+    const cd = document.getElementById("qr-share-countdown");
+    if (!cd || !qrExpiresAtMs) return;
+    const remSec = Math.max(0, Math.ceil((qrExpiresAtMs - Date.now()) / 1000));
+    if (remSec <= 0) {
+      cd.textContent = "EXPIRED";
+      cd.classList.add("tag-accent");
+      const statusOut = document.getElementById("qr-share-status");
+      if (statusOut) statusOut.textContent = "Share token expired. Generate a new QR code.";
+      return;
+    }
+    const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+    const ss = String(remSec % 60).padStart(2, "0");
+    cd.textContent = `${mm}:${ss}`;
+    cd.classList.toggle("tag-accent", remSec <= 30);
+    cd.classList.remove("hidden");
+  };
+
   const closeQRShareModal = (): void => {
     const modal = document.getElementById("qr-share-modal");
     if (modal) modal.classList.add("hidden");
+    syncBackgroundInert();
   };
 
   const openQRShareModal = (opts?: { text?: string; file?: string }): void => {
@@ -238,24 +320,55 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     if (!modal) return;
     const textInp = document.getElementById("qr-share-text") as HTMLTextAreaElement | null;
     const fileInp = document.getElementById("qr-share-file") as HTMLInputElement | null;
-    const img = document.getElementById("qr-share-img") as HTMLImageElement | null;
-    const urlOut = document.getElementById("qr-share-url");
-    const statusOut = document.getElementById("qr-share-status");
     if (textInp && typeof opts?.text === "string") textInp.value = opts.text;
     if (fileInp && typeof opts?.file === "string") fileInp.value = opts.file;
-    if (img) {
-      img.removeAttribute("src");
-      img.classList.add("hidden");
-    }
-    if (urlOut) urlOut.textContent = "";
-    if (statusOut) statusOut.textContent = "Ephemeral 5-minute LAN share token.";
+    populateQRFileSelect();
+    setQRMode(opts?.file ? "file" : "text");
+    clearQRPreview();
     modal.classList.remove("hidden");
+    syncBackgroundInert();
 
     if (opts?.text || opts?.file) {
       const genBtn = document.getElementById("btn-qr-generate");
       if (genBtn) genBtn.click();
     }
   };
+
+  const isDestructiveApproval = (head: { toolName?: string; toolArgs?: unknown; title?: string }): boolean => {
+    const tn = String(head.toolName || "").toLowerCase();
+    const title = String(head.title || "").toLowerCase();
+    const argsStr = (() => {
+      try {
+        return JSON.stringify(head.toolArgs || "").toLowerCase();
+      } catch (_e) {
+        return "";
+      }
+    })();
+    if (tn.includes("bash") || tn.includes("shell") || tn.includes("exec") || tn.includes("delete") || tn.includes("write")) {
+      return true;
+    }
+    if (argsStr.includes("git push") || argsStr.includes("rm -") || argsStr.includes("\"dryrun\":false") || title.includes("push") || title.includes("deploy")) {
+      return true;
+    }
+    return false;
+  };
+
+  const buildApprovalSummary = (head: { toolName?: string; toolArgs?: unknown; source?: string }): string => {
+    const parts: string[] = [];
+    if (head.toolName) parts.push(`TOOL ${head.toolName.toUpperCase()}`);
+    if (head.toolArgs && typeof head.toolArgs === "object") {
+      const obj = head.toolArgs as Record<string, unknown>;
+      if (typeof obj.command === "string" && obj.command.trim()) {
+        parts.push(`CMD: ${obj.command.trim().slice(0, 72)}`);
+      }
+      if (typeof obj.branch === "string" && obj.branch.trim()) parts.push(`BRANCH: ${obj.branch}`);
+      if (typeof obj.remote === "string" && obj.remote.trim()) parts.push(`REMOTE: ${obj.remote}`);
+      if (typeof obj.dryRun === "boolean") parts.push(`DRY-RUN: ${obj.dryRun ? "YES" : "NO"}`);
+    }
+    return parts.join(" // ");
+  };
+
+  const isApprovalPaused = (): boolean => payloadExpanded || approvalHoveredOrFocused;
 
   const updateApprovalCountdown = (): void => {
     const cd = document.getElementById("approval-countdown");
@@ -270,8 +383,13 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       cd.classList.add("hidden");
       return;
     }
-    const rem = Math.max(0, Math.ceil((expMs - Date.now()) / 1000));
-    cd.textContent = rem + "S";
+    const now = Date.now();
+    if (lastApprovalTickMs > 0 && isApprovalPaused()) {
+      approvalPausedAccumMs += Math.max(0, now - lastApprovalTickMs);
+    }
+    lastApprovalTickMs = now;
+    const rem = Math.max(0, Math.ceil((expMs + approvalPausedAccumMs - now) / 1000));
+    cd.textContent = isApprovalPaused() ? `${rem}S PAUSED` : `${rem}S`;
     cd.classList.remove("hidden");
   };
 
@@ -312,8 +430,21 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     const applyDom = () => {
       if (shouldHide) {
         lastPayloadApprovalId = "";
+        approveConfirmArmedId = "";
+        approvalPausedAccumMs = 0;
+        lastApprovalTickMs = 0;
         payloadExpanded = false;
         syncPayloadVisibility(false);
+        const sumEl = document.getElementById("approval-summary");
+        if (sumEl) {
+          sumEl.textContent = "";
+          sumEl.classList.add("hidden");
+        }
+        const approveBtn = document.getElementById("btn-approve");
+        if (approveBtn) {
+          approveBtn.textContent = "APPROVE";
+          approveBtn.className = "btn btn-pill";
+        }
         banner.classList.add("hidden");
         return;
       }
@@ -322,6 +453,13 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         store.state.approvalQueue.length > 1 ? `1 / ${store.state.approvalQueue.length} PENDING` : "MCP APPROVAL";
       el("approval-title").textContent = head.title;
       el("approval-detail").textContent = (head.source ? `[${head.source}] ` : "") + (head.detail || "");
+
+      const summaryEl = document.getElementById("approval-summary");
+      const summaryText = buildApprovalSummary(head);
+      if (summaryEl) {
+        summaryEl.textContent = summaryText;
+        summaryEl.classList.toggle("hidden", !summaryText);
+      }
 
       const toolBadge = document.getElementById("approval-tool-badge");
       if (toolBadge) {
@@ -339,7 +477,25 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       const hasPayload = hasTool || Boolean(head.detail);
       if (head.id !== lastPayloadApprovalId) {
         lastPayloadApprovalId = head.id;
+        approveConfirmArmedId = "";
+        approvalPausedAccumMs = 0;
+        lastApprovalTickMs = Date.now();
         payloadExpanded = hasTool && (window.innerWidth || 1280) > 640;
+      }
+      const approveBtn = document.getElementById("btn-approve");
+      if (approveBtn) {
+        const confirming = approveConfirmArmedId === head.id;
+        const destructive = isDestructiveApproval(head);
+        if (confirming) {
+          approveBtn.textContent = "CONFIRM APPROVE";
+          approveBtn.className = "btn btn-crimson btn-pill";
+        } else if (destructive && !store.state.armToken) {
+          approveBtn.textContent = "APPROVE (CONFIRM)";
+          approveBtn.className = "btn btn-pill";
+        } else {
+          approveBtn.textContent = "APPROVE";
+          approveBtn.className = destructive ? "btn btn-crimson btn-pill" : "btn btn-pill";
+        }
       }
       if (payloadPre) {
         payloadPre.textContent = hasPayload ? formatApprovalPayloadText(head) : "";
@@ -359,8 +515,16 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
 
   const respondApproval = (approved: boolean): void => {
     if (!store.state.approvalQueue.length) return;
-    nativeVibrate(15);
     const head = store.state.approvalQueue[0];
+    if (approved && isDestructiveApproval(head) && !store.state.armToken && approveConfirmArmedId !== head.id) {
+      approveConfirmArmedId = head.id;
+      nativeVibrate(15);
+      renderApproval();
+      showToast("Tap CONFIRM APPROVE to authorize destructive tool call", "info", { skipNotify: true });
+      return;
+    }
+    nativeVibrate(15);
+    approveConfirmArmedId = "";
     const reasonInp = document.getElementById("approval-reason") as HTMLInputElement | null;
     const reason = reasonInp ? reasonInp.value.trim() : "";
     client.sendCommand("approval.respond", head.id, { approved, reason }, (err) => {
@@ -492,12 +656,14 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     el("oled-screen").onclick = (ev) => {
       const target = ev.target as HTMLElement;
       if (target && target.closest(".oled-controls, .oled-slide-dots")) return;
-      closeAOD();
+      if (ambientCtrl) ambientCtrl.revealChrome();
     };
     el("oled-screen").onkeydown = (ev) => {
-      if (ev.key === "Escape" || ev.key === "Enter" || ev.key === " ") {
+      if (ev.key === "Escape") {
         ev.preventDefault();
         closeAOD();
+      } else if (ev.key === "Enter" || ev.key === " ") {
+        if (ambientCtrl) ambientCtrl.revealChrome();
       }
     };
     document.addEventListener("keydown", (ev) => {
@@ -508,13 +674,42 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         closeQRShareModal();
         const tsModal = document.getElementById("theme-studio-modal");
         if (tsModal) tsModal.classList.add("hidden");
+        syncBackgroundInert();
       }
     });
 
     const qrModal = document.getElementById("qr-share-modal");
     const qrClose = document.getElementById("btn-qr-close");
     const qrGen = document.getElementById("btn-qr-generate");
+    const qrCopy = document.getElementById("btn-qr-copy");
+    const qrClear = document.getElementById("btn-qr-clear");
+    const qrModeText = document.getElementById("qr-mode-text");
+    const qrModeFile = document.getElementById("qr-mode-file");
+    const qrFileSel = document.getElementById("qr-share-file-select") as HTMLSelectElement | null;
+    if (qrModeText) qrModeText.onclick = () => setQRMode("text");
+    if (qrModeFile) qrModeFile.onclick = () => {
+      populateQRFileSelect();
+      setQRMode("file");
+    };
+    if (qrFileSel) {
+      qrFileSel.onchange = () => {
+        const fileInp = document.getElementById("qr-share-file") as HTMLInputElement | null;
+        if (fileInp && qrFileSel.value) fileInp.value = qrFileSel.value;
+      };
+    }
     if (qrClose) qrClose.onclick = closeQRShareModal;
+    if (qrClear) qrClear.onclick = clearQRPreview;
+    if (qrCopy) {
+      qrCopy.onclick = () => {
+        const urlOut = document.getElementById("qr-share-url");
+        const txt = urlOut ? urlOut.textContent || "" : "";
+        if (!txt) return;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(txt).catch(() => {});
+        }
+        showToast("Share URL copied", "ok");
+      };
+    }
     if (qrModal) {
       qrModal.addEventListener("click", (ev) => {
         if (ev.target === qrModal) closeQRShareModal();
@@ -527,14 +722,14 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
         const img = document.getElementById("qr-share-img") as HTMLImageElement | null;
         const urlOut = document.getElementById("qr-share-url");
         const statusOut = document.getElementById("qr-share-status");
-        const textVal = textInp ? textInp.value.trim() : "";
-        const fileVal = fileInp ? fileInp.value.trim() : "";
+        const textVal = qrMode === "text" && textInp ? textInp.value.trim() : "";
+        const fileVal = qrMode === "file" && fileInp ? fileInp.value.trim() : "";
         if (!textVal && !fileVal) {
-          showToast("Enter text or a filedrop filename to share", "error");
+          showToast(qrMode === "file" ? "Select or enter a filedrop filename" : "Enter text or a URL to share", "error");
           return;
         }
         client.createShareQR(
-          fileVal ? { file: fileVal } : { text: textVal },
+          qrMode === "file" ? { file: fileVal } : { text: textVal },
           (err, _st, res) => {
             if (err || !res) {
               if (statusOut) statusOut.textContent = "Share error: " + (err?.message || "failed");
@@ -550,10 +745,35 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
               img.classList.remove("hidden");
             }
             if (urlOut) urlOut.textContent = res.url;
+            const parsedExp = Date.parse(String(res.expiresAt || ""));
+            qrExpiresAtMs = isNaN(parsedExp) ? Date.now() + 5 * 60 * 1000 : parsedExp;
+            updateQRShareCountdown();
+            if (qrCopy) qrCopy.classList.remove("hidden");
+            if (qrClear) qrClear.classList.remove("hidden");
             if (statusOut) statusOut.textContent = `EXPIRES: ${res.expiresAt}`;
           }
         );
       };
+    }
+
+    const approvalBanner = document.getElementById("approval-banner");
+    if (approvalBanner) {
+      approvalBanner.addEventListener("mouseenter", () => {
+        approvalHoveredOrFocused = true;
+        updateApprovalCountdown();
+      });
+      approvalBanner.addEventListener("mouseleave", () => {
+        approvalHoveredOrFocused = false;
+        updateApprovalCountdown();
+      });
+      approvalBanner.addEventListener("focusin", () => {
+        approvalHoveredOrFocused = true;
+        updateApprovalCountdown();
+      });
+      approvalBanner.addEventListener("focusout", () => {
+        approvalHoveredOrFocused = false;
+        updateApprovalCountdown();
+      });
     }
 
     el("btn-arm").onclick = toggleArm;
@@ -565,6 +785,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
       payloadToggle.onclick = () => {
         payloadExpanded = !payloadExpanded;
         syncPayloadVisibility(true);
+        updateApprovalCountdown();
       };
     }
     const copyPayloadBtn = document.getElementById("approval-copy-payload");
@@ -607,6 +828,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     closeAOD,
     openQRShareModal,
     closeQRShareModal,
+    updateQRShareCountdown,
     renderApproval,
     updateApprovalCountdown,
     respondApproval,

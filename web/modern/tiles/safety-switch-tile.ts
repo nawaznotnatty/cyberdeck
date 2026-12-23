@@ -25,21 +25,25 @@ export const safetySwitchTilesRenderer: TileRenderer = {
     stateTag.textContent = !uncovered ? "COVER LOCKED" : hasArm ? "ARMED // READY" : "NEEDS ARMED";
     statusBar.appendChild(stateTag);
 
+    const targetMeta = document.createElement("span");
+    targetMeta.className = "muted";
     if (isWoL) {
       const hostId = String(w.config?.hostId || "");
       const host = ctx.state.fleetHosts.find((h) => h.id === hostId);
-      const hostMeta = document.createElement("span");
-      hostMeta.className = "muted";
-      hostMeta.textContent = host ? host.name.toUpperCase() : String(w.config?.mac || "WOL TARGET").toUpperCase();
-      statusBar.appendChild(hostMeta);
+      targetMeta.textContent = "WOL // " + (host ? host.name.toUpperCase() : String(w.config?.mac || "LAN HOST").toUpperCase());
+    } else {
+      const actTarget = w.action?.target || String(w.config?.target || w.id);
+      targetMeta.textContent = `MACRO // ${actTarget.toUpperCase()}`;
     }
+    statusBar.appendChild(targetMeta);
 
     const guardChamber = document.createElement("div");
     guardChamber.className = "safety-chamber";
 
     const fireBtn = document.createElement("button");
     fireBtn.type = "button";
-    fireBtn.className = "btn btn-crimson safety-fire-btn";
+    const canFire = uncovered && hasArm;
+    fireBtn.className = "btn safety-fire-btn" + (canFire ? " btn-crimson" : "");
     fireBtn.disabled = !uncovered;
     setBtnContent(
       fireBtn,

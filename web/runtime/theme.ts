@@ -46,6 +46,49 @@ export function isValidHexColor(hex: string): boolean {
   return typeof hex === "string" && /^#[0-9A-Fa-f]{6}$/.test(hex);
 }
 
+function srgbChannelToLinear(c: number): number {
+  var v = c / 255;
+  return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+export function hexLuminance(hex: string): number {
+  if (!isValidHexColor(hex)) return 0;
+  var r = parseInt(hex.slice(1, 3), 16);
+  var g = parseInt(hex.slice(3, 5), 16);
+  var b = parseInt(hex.slice(5, 7), 16);
+  return 0.2126 * srgbChannelToLinear(r) + 0.7152 * srgbChannelToLinear(g) + 0.0722 * srgbChannelToLinear(b);
+}
+
+export function contrastRatio(hexA: string, hexB: string): number {
+  var la = hexLuminance(hexA);
+  var lb = hexLuminance(hexB);
+  var hi = Math.max(la, lb);
+  var lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+export function computeAccentFg(accentHex: string): string {
+  var norm = isValidHexColor(accentHex) ? accentHex : "#D71921";
+  var cWhite = contrastRatio(norm, "#FFFFFF");
+  var cBlack = contrastRatio(norm, "#000000");
+  return cBlack >= cWhite ? "#000000" : "#FFFFFF";
+}
+
+export function darkenHex(hex: string, factor = 0.84): string {
+  if (!isValidHexColor(hex)) return "#B01219";
+  var clamp = function (n: number): string {
+    var v = Math.max(0, Math.min(255, Math.round(n * factor)));
+    var s = v.toString(16);
+    return s.length === 1 ? "0" + s : s;
+  };
+  return (
+    "#" +
+    clamp(parseInt(hex.slice(1, 3), 16)) +
+    clamp(parseInt(hex.slice(3, 5), 16)) +
+    clamp(parseInt(hex.slice(5, 7), 16))
+  ).toUpperCase();
+}
+
 export function resolveAccentHex(preset: string, accentHex: string, theme: string): string {
   if (preset === "pure_mono") {
     return theme === "light" || theme === "braun" || theme === "eink" ? "#111110" : "#F4F4F4";

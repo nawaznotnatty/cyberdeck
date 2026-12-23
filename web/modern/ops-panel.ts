@@ -1,7 +1,7 @@
 import { CyberdeckClient } from "../runtime/client";
 import { setBtnContent } from "./icons";
 import { AppStore } from "./store";
-import { OpsTabName, createEmptyState, onAppRuntimeReady, registerOpsTabOpener } from "./ui";
+import { OpsTabName, createEmptyState, formatUtcMillis, maskLocalPaths, onAppRuntimeReady, registerOpsTabOpener, syncBackgroundInert } from "./ui";
 
 interface DoctorCapability {
   name: string;
@@ -102,7 +102,9 @@ export function initOpsPanel(): void {
     }, 3000);
   };
 
-  const renderOpsTable = (headers: string[], rows: Array<Array<string | Node>>): HTMLTableElement => {
+  const renderOpsTable = (headers: string[], rows: Array<Array<string | Node>>): HTMLElement => {
+    const wrap = document.createElement("div");
+    wrap.className = "ops-table-wrap";
     const table = document.createElement("table");
     table.className = "ops-log-table";
     const thead = document.createElement("thead");
@@ -130,7 +132,8 @@ export function initOpsPanel(): void {
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
-    return table;
+    wrap.appendChild(table);
+    return wrap;
   };
 
   const revokeSimUrl = (): void => {
@@ -149,6 +152,7 @@ export function initOpsPanel(): void {
     revokeSimUrl();
     simReqSeq++;
     modal.classList.add("hidden");
+    syncBackgroundInert();
     if (lastFocused && typeof lastFocused.focus === "function") {
       lastFocused.focus();
     } else {
@@ -164,7 +168,7 @@ export function initOpsPanel(): void {
       const b = tabBtns[t];
       if (!b) continue;
       const isAct = activeTab === t;
-      b.className = "btn btn-pill" + (isAct ? " btn-crimson" : "");
+      b.className = "btn btn-pill" + (isAct ? " btn-inverted" : "");
       b.setAttribute("aria-selected", isAct ? "true" : "false");
     }
   };
@@ -297,7 +301,8 @@ export function initOpsPanel(): void {
           return;
         }
 
-        status.textContent = data.generatedAt ? `UPDATED ${data.generatedAt}` : "DOCTOR REPORT READY";
+        status.textContent = data.generatedAt ? `UPDATED ${formatUtcMillis(data.generatedAt)}` : "DOCTOR REPORT READY";
+        if (data.generatedAt) status.title = data.generatedAt;
         content.innerHTML = "";
 
         const tags = document.createElement("div");
@@ -331,11 +336,16 @@ export function initOpsPanel(): void {
           const badge = document.createElement("span");
           badge.className = "tag mono" + (cap.available ? "" : " tag-accent");
           badge.textContent = cap.available ? "AVAILABLE" : "UNAVAILABLE";
+          const rawDetail = String(cap.detail || "");
+          let detail = maskLocalPaths(rawDetail);
+          if (!cap.available && !detail && String(cap.name || "").toLowerCase().includes("tray")) {
+            detail = "Headless session — no desktop tray bus detected.";
+          }
           return [
             String(cap.name || ""),
             badge,
             String(cap.backend || "--"),
-            String(cap.detail || ""),
+            detail,
           ];
         });
         content.appendChild(renderOpsTable(["PROVIDER", "STATUS", "BACKEND", "DETAIL"], tableRows));
@@ -379,8 +389,31 @@ export function initOpsPanel(): void {
     refreshBtn.className = "btn btn-pill";
     setBtnContent(refreshBtn, "sync", "REFRESH");
 
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "btn btn-pill";
+    exportBtn.textContent = "EXPORT REDACTED";
+    exportBtn.onclick = () => {
+      const sanitized = cachedLogEntries.map((row) => ({
+        time: row.entry.time,
+        level: row.entry.level,
+        msg: maskLocalPaths(row.entry.msg),
+        attrs: row.attrsText,
+      }));
+      const blob = new Blob([JSON.stringify(sanitized, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "cyberdeck-audit-logs-redacted.json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+    };
+
     controls.appendChild(searchInp);
     controls.appendChild(autoBtn);
+    controls.appendChild(exportBtn);
     controls.appendChild(refreshBtn);
     container.appendChild(controls);
 
@@ -400,7 +433,7 @@ export function initOpsPanel(): void {
         item.btn.className = "btn btn-pill" + (isAct ? (item.level === "ERROR" ? " btn-crimson" : " btn-inverted") : "");
         item.btn.setAttribute("aria-pressed", isAct ? "true" : "false");
       }
-      autoBtn.className = "btn btn-pill" + (logsAutoRefresh ? " btn-crimson" : "");
+      autoBtn.className = "btn btn-pill" + (logsAutoRefresh ? " btn-inverted" : "");
       autoBtn.setAttribute("aria-pressed", logsAutoRefresh ? "true" : "false");
       autoBtn.textContent = logsAutoRefresh ? "AUTO: ON" : "AUTO: OFF";
     };
@@ -422,10 +455,13 @@ export function initOpsPanel(): void {
         const lvUp = String(ent.level || "INFO").toUpperCase();
         lvlBadge.className = "tag mono" + (lvUp === "ERROR" || lvUp === "WARN" ? " tag-accent" : "");
         lvlBadge.textContent = lvUp;
+        const timeSpan = document.createElement("span");
+        timeSpan.textContent = formatUtcMillis(ent.time);
+        timeSpan.title = String(ent.time || "");
         return [
-          String(ent.time || ""),
+          timeSpan,
           lvlBadge,
-          String(ent.msg || ""),
+          maskLocalPaths(String(ent.msg || "")),
           attrsText,
         ];
       });
@@ -457,7 +493,27 @@ export function initOpsPanel(): void {
           }
           const rawEntries = Array.isArray(data.entries) ? data.entries : [];
           cachedLogEntries = rawEntries.map((entry) => {
-            const attrsText = entry.attrs ? JSON.stringify(entry.attrs) : "";
+            const redactVal = (v: unknown): unknown => {
+              if (typeof v === "string") {
+                const masked = maskLocalPaths(v);
+                if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(masked)) {
+                  return masked.slice(0, 8) + "...";
+                }
+                if (/^[A-Za-z0-9_-]{24,}$/.test(masked)) {
+                  return masked.slice(0, 10) + "...";
+                }
+                return masked;
+              }
+              if (v && typeof v === "object" && !Array.isArray(v)) {
+                const out: Record<string, unknown> = {};
+                for (const k of Object.keys(v as Record<string, unknown>)) {
+                  out[k] = redactVal((v as Record<string, unknown>)[k]);
+                }
+                return out;
+              }
+              return v;
+            };
+            const attrsText = entry.attrs ? JSON.stringify(redactVal(entry.attrs)) : "";
             return {
               entry,
               attrsText,
@@ -696,13 +752,43 @@ export function initOpsPanel(): void {
               previewImg.style.borderRadius = "6px";
               previewImg.style.background = "#FFFFFF";
               previewImg.style.imageRendering = "pixelated";
+              previewImg.onerror = () => {
+                stage.innerHTML = "";
+                stage.appendChild(createEmptyState("E-Ink preview could not decode image frame."));
+                const retryBtn = document.createElement("button");
+                retryBtn.type = "button";
+                retryBtn.className = "btn btn-pill";
+                retryBtn.textContent = "RETRY";
+                retryBtn.onclick = renderPreview;
+                stage.appendChild(retryBtn);
+              };
               stage.appendChild(previewImg);
+
+              const dlBtn = document.createElement("button");
+              dlBtn.type = "button";
+              dlBtn.className = "btn btn-pill";
+              dlBtn.textContent = "DOWNLOAD FRAME";
+              dlBtn.onclick = () => {
+                const a = document.createElement("a");
+                a.href = nextUrl;
+                a.download = `cyberdeck-eink-${w}x${h}-${simLayout}.png`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+              };
+              stage.appendChild(dlBtn);
             })
             .catch((fetchErr: unknown) => {
               if (reqId !== simReqSeq || activeTab !== "eink" || !isOpen()) return;
               stage.innerHTML = "";
               const msg = fetchErr instanceof Error ? fetchErr.message : "frame fetch failed";
               stage.appendChild(createEmptyState("E-Ink render failed: " + msg));
+              const retryBtn = document.createElement("button");
+              retryBtn.type = "button";
+              retryBtn.className = "btn btn-pill";
+              retryBtn.textContent = "RETRY";
+              retryBtn.onclick = renderPreview;
+              stage.appendChild(retryBtn);
             });
         }
       );
@@ -742,6 +828,7 @@ export function initOpsPanel(): void {
     if (!isOpen()) {
       lastFocused = document.activeElement as HTMLElement | null;
       modal.classList.remove("hidden");
+      syncBackgroundInert();
       renderScaffold();
     }
     switchTab(tab);

@@ -162,7 +162,7 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
     const btn = document.createElement("button");
     btn.type = "button";
     const isActive = previewMode === preset.mode;
-    btn.className = "btn btn-pill" + (isActive ? " btn-crimson" : "");
+    btn.className = "btn btn-pill" + (isActive ? " btn-inverted" : "");
     btn.dataset.previewBtn = preset.mode;
     btn.setAttribute("aria-pressed", isActive ? "true" : "false");
     btn.textContent = preset.label;
@@ -208,6 +208,20 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
   canvas.setAttribute("role", "grid");
   canvas.setAttribute("aria-label", `2D deck layout canvas ${cols} by ${rows}`);
 
+  const rowWrappers: HTMLElement[] = [];
+  for (let r = 0; r < rows; r++) {
+    const rw = document.createElement("div");
+    rw.className = "editor-canvas-row";
+    rw.setAttribute("role", "row");
+    rw.setAttribute("aria-rowindex", String(r + 1));
+    canvas.appendChild(rw);
+    rowWrappers.push(rw);
+  }
+  const tileLayerRow = document.createElement("div");
+  tileLayerRow.className = "editor-canvas-row";
+  tileLayerRow.setAttribute("role", "row");
+  canvas.appendChild(tileLayerRow);
+
   const cells: HTMLElement[][] = [];
   for (let r = 0; r < rows; r++) {
     const rowArr: HTMLElement[] = [];
@@ -220,7 +234,7 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
       cell.style.gridRow = String(r + 1);
       cell.style.zIndex = "1";
       cell.setAttribute("aria-hidden", "true");
-      canvas.appendChild(cell);
+      rowWrappers[r].appendChild(cell);
       rowArr.push(cell);
     }
     cells.push(rowArr);
@@ -360,11 +374,18 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
     if (pl.hidden) continue;
 
     const isSelected = w.id === selectedWidgetId;
+    const gridCell = document.createElement("div");
+    gridCell.className = "editor-canvas-gridcell";
+    gridCell.setAttribute("role", "gridcell");
+    gridCell.style.gridColumn = `${pl.col + 1} / span ${pl.colSpan}`;
+    gridCell.style.gridRow = `${pl.row + 1} / span ${pl.rowSpan}`;
+    gridCell.style.zIndex = isSelected ? "4" : "3";
+
+    const rawDesktopEnd = (Number(w.col) || 0) + (Math.max(1, Number(w.colSpan) || 1));
+    const isClamped = (previewMode === "tablet" || previewMode === "mobile") && rawDesktopEnd > cols;
+
     const tile = document.createElement("div");
     tile.className = "editor-canvas-tile" + (isSelected ? " is-selected" : "");
-    tile.style.gridColumn = `${pl.col + 1} / span ${pl.colSpan}`;
-    tile.style.gridRow = `${pl.row + 1} / span ${pl.rowSpan}`;
-    tile.style.zIndex = isSelected ? "4" : "3";
     tile.dataset.widgetId = w.id;
     tile.dataset.idx = String(i);
     tile.tabIndex = 0;
@@ -393,6 +414,11 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
       ovBadge.className = "tag tag-accent mono";
       ovBadge.textContent = gridMeta.profile.toUpperCase();
       top.appendChild(ovBadge);
+    } else if (isClamped) {
+      const clBadge = document.createElement("span");
+      clBadge.className = "tag mono";
+      clBadge.textContent = "CLAMPED";
+      top.appendChild(clBadge);
     }
 
     const titleEl = document.createElement("div");
@@ -408,12 +434,30 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
     coordBadge.className = "mono tiny muted";
     coordBadge.textContent = `C${pl.col},R${pl.row} · ${pl.colSpan}×${pl.rowSpan}`;
 
-    const resizeHandle = document.createElement("div");
+    const resizeHandle = document.createElement("button");
+    resizeHandle.type = "button";
     resizeHandle.className = "editor-resize-handle";
     resizeHandle.dataset.role = "resize-handle";
     resizeHandle.draggable = false;
-    resizeHandle.title = "Drag to resize tile span";
-    resizeHandle.setAttribute("aria-label", `Resize ${w.title || w.id}`);
+    resizeHandle.tabIndex = 0;
+    resizeHandle.title = "Drag or press arrow keys to resize tile span";
+    resizeHandle.setAttribute("aria-label", `Resize ${w.title || w.id} (${pl.colSpan} by ${pl.rowSpan})`);
+    resizeHandle.addEventListener("keydown", (ev) => {
+      let dw = 0;
+      let dh = 0;
+      if (ev.key === "ArrowRight") dw = 1;
+      else if (ev.key === "ArrowLeft") dw = -1;
+      else if (ev.key === "ArrowDown") dh = 1;
+      else if (ev.key === "ArrowUp") dh = -1;
+      if (dw === 0 && dh === 0) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const nextW = clampInt(pl.colSpan + dw, 1, Math.max(1, cols - pl.col));
+      const nextH = clampInt(pl.rowSpan + dh, 1, Math.max(1, rows - pl.row));
+      if (nextW !== pl.colSpan || nextH !== pl.rowSpan) {
+        opts.onResizeWidget(w.id, nextW, nextH);
+      }
+    });
 
     tile.appendChild(top);
     tile.appendChild(titleEl);
@@ -558,7 +602,8 @@ export function renderEditorCanvasWorkspace(opts: EditorCanvasOptions): void {
       }
     });
 
-    canvas.appendChild(tile);
+    gridCell.appendChild(tile);
+    tileLayerRow.appendChild(gridCell);
   }
 
   frame.appendChild(canvas);

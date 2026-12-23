@@ -1,7 +1,7 @@
 import { MultiSpanWidget } from "../runtime/types";
 import { createIcon, setBtnContent } from "./icons";
 import { AppStore, getResolvedPageWidgets } from "./store";
-import { createEmptyState, openOpsTab } from "./ui";
+import { createEmptyState, openOpsTab, syncBackgroundInert } from "./ui";
 
 export interface CommandPaletteActions {
   switchPage(pageId: string): void;
@@ -188,23 +188,25 @@ export function createCommandPaletteController(
       });
     }
 
+    const isArmed = Boolean(store.state.armToken);
     items.push(
-      {
-        id: "session:arm",
-        category: "SESSION",
-        label: "Arm Ops",
-        hint: "INTERLOCK",
-        icon: "unlock",
-        run: () => actions.toggleArm(true),
-      },
-      {
-        id: "session:lock",
-        category: "SESSION",
-        label: "Lock Ops",
-        hint: "DISARM",
-        icon: "lock",
-        run: () => actions.toggleArm(false),
-      },
+      isArmed
+        ? {
+            id: "session:lock",
+            category: "SESSION",
+            label: "Lock Ops",
+            hint: "DISARM",
+            icon: "lock",
+            run: () => actions.toggleArm(false),
+          }
+        : {
+            id: "session:arm",
+            category: "SESSION",
+            label: "Arm Ops",
+            hint: "INTERLOCK",
+            icon: "unlock",
+            run: () => actions.toggleArm(true),
+          },
       {
         id: "session:reconnect",
         category: "SESSION",
@@ -247,6 +249,7 @@ export function createCommandPaletteController(
 
     list.innerHTML = "";
     if (!filteredItems.length) {
+      if (inp) inp.removeAttribute("aria-activedescendant");
       list.appendChild(createEmptyState("No matching commands."));
       return;
     }
@@ -256,6 +259,7 @@ export function createCommandPaletteController(
       const item = filteredItems[i];
       const row = document.createElement("button");
       row.type = "button";
+      row.id = `cmd-opt-${i}`;
       row.className = "cmd-palette-row" + (i === activeIdx ? " is-active" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", i === activeIdx ? "true" : "false");
@@ -297,14 +301,16 @@ export function createCommandPaletteController(
 
   const updateActiveHighlight = (scrollIntoView: boolean): void => {
     const list = getList();
+    const inp = getInput();
     if (!list) return;
     const rows = list.querySelectorAll<HTMLElement>(".cmd-palette-row");
     for (let i = 0; i < rows.length; i++) {
       const isAct = i === activeIdx;
       rows[i].classList.toggle("is-active", isAct);
       rows[i].setAttribute("aria-selected", isAct ? "true" : "false");
-      if (isAct && scrollIntoView) {
-        rows[i].scrollIntoView({ block: "nearest" });
+      if (isAct) {
+        if (inp && rows[i].id) inp.setAttribute("aria-activedescendant", rows[i].id);
+        if (scrollIntoView) rows[i].scrollIntoView({ block: "nearest" });
       }
     }
   };
@@ -318,6 +324,7 @@ export function createCommandPaletteController(
     const inp = getInput();
     if (inp) inp.value = "";
     modal.classList.remove("hidden");
+    syncBackgroundInert();
     renderList();
     if (inp) inp.focus();
   };
@@ -326,6 +333,7 @@ export function createCommandPaletteController(
     const modal = getModal();
     if (!modal || modal.classList.contains("hidden")) return;
     modal.classList.add("hidden");
+    syncBackgroundInert();
     if (lastFocused && typeof lastFocused.focus === "function") {
       lastFocused.focus();
     } else {
