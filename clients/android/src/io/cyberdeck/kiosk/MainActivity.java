@@ -1,7 +1,9 @@
 package io.cyberdeck.kiosk;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -34,6 +36,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceError;
@@ -136,6 +140,20 @@ public class MainActivity extends Activity {
 
         buildUI();
         applyImmersive(true);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new OnBackInvokedCallback() {
+                        @Override
+                        public void onBackInvoked() {
+                            if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+                                webView.goBack();
+                            } else {
+                                finish();
+                            }
+                        }
+                    });
+        }
 
         String savedHost = prefs.getString(KEY_HOST, "");
         pinnedCertFp = getPinnedFpForUrl(savedHost);
@@ -823,7 +841,24 @@ public class MainActivity extends Activity {
             msg.append(warn).append('\n');
         }
         msg.append("Selected: ").append(host.url);
-        if ("BEACON".equals(host.source) || (host.certFp != null && !host.certFp.isEmpty())) {
+        if ("BEACON".equals(host.source) && host.certFp != null && OriginPin.isValidSha256Hex(host.certFp)) {
+            final String candidateFp = host.certFp.trim().toLowerCase(Locale.US);
+            final String currentFp = fpInput.getText().toString().trim().toLowerCase(Locale.US);
+            if (!candidateFp.equals(currentFp)) {
+                msg.append("\nWARNING: UDP beacons are unauthenticated; confirm fingerprint adoption only after verifying against the host admin UI or QR scan.");
+                new AlertDialog.Builder(this)
+                        .setTitle("Pin Unauthenticated Beacon Fingerprint?")
+                        .setMessage("Host: " + host.url + "\n\nSHA-256:\n" + candidateFp + "\n\nVerify this matches the desktop host before pinning.")
+                        .setPositiveButton("Adopt Fingerprint", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                fpInput.setText(candidateFp);
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        } else if ("BEACON".equals(host.source) || (host.certFp != null && !host.certFp.isEmpty())) {
             msg.append("\nWARNING: UDP beacons are unauthenticated; verify the 64-hex SHA-256 fingerprint from the host admin UI or QR scan before pinning.");
         } else if (host.tls && fpInput.getText().toString().trim().isEmpty()) {
             msg.append("\nTip: Enter 64-hex SHA-256 fingerprint if host uses a self-signed certificate.");

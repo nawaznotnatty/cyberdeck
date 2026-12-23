@@ -195,13 +195,9 @@ export function createTransportController(
         return;
       }
       const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
-      const url =
-        proto +
-        window.location.host +
-        "/api/v1/pty/ws?token=" +
-        encodeURIComponent(client.getToken()) +
-        "&armToken=" +
-        encodeURIComponent(String(data.armToken));
+      const armTok = String(data.armToken);
+      const tokQuery = client.getToken() ? "?token=" + encodeURIComponent(client.getToken()) : "";
+      const url = proto + window.location.host + "/api/v1/pty/ws" + tokQuery;
       closePtySocket();
       let ws: WebSocket;
       try {
@@ -214,14 +210,22 @@ export function createTransportController(
         return;
       }
       store.state.ptyWS = ws;
+      ws.onopen = () => {
+        if (store.state.ptyWS !== ws) return;
+        ws.send(JSON.stringify({ type: "pty.auth", armToken: armTok }));
+      };
       ws.onmessage = (ev) => {
         if (store.state.ptyWS !== ws) return;
         try {
           const msg = JSON.parse(String(ev.data));
           if (msg.type === "pty.data") {
             appendPtyText(String(msg.payload));
+          } else if (msg.type === "error" && msg.payload && msg.payload.error) {
+            appendPtyText("[ERROR] " + String(msg.payload.error) + "\n");
           }
-        } catch (_e) {}
+        } catch (parseErr) {
+          appendPtyText("[WARN] malformed PTY frame: " + String(parseErr) + "\n");
+        }
       };
       ws.onerror = () => {
         if (store.state.ptyWS !== ws) return;

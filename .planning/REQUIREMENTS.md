@@ -44,11 +44,11 @@ Committed requirements for the active v1.2 milestone. Every requirement maps to 
 
 ### Web Quality, Android Kiosk Hardening & Release Signing
 
-- [ ] **WEB-01**: Silent empty `catch (_e) {}` blocks and `any` annotations across `web/modern/`, `web/legacy/`, and `web/runtime/` are replaced with discriminated unions and bounded debug/error handling; `armToken` moves from PTY WS query strings into the opening WebSocket frame; HTTPS modern clients prefer `HttpOnly` cookies; and inline scripts in `admin_ui.go`/`onboarding.go` move to static assets allowing strict `adminCSP` without `'unsafe-inline'`.
-- [ ] **WEB-02**: Automated zero-framework frontend unit tests verify `web/runtime/` (3-tier `WS -> SSE -> XHR` fallback, widget sanitizer, chart capping, `localStorage` corruption recovery, WebRTC `"CM"` chunk reassembly) and run inside `npm --prefix web run verify` alongside `tsc --noEmit`, `es-check es5`, and `check-legacy-css.mjs`.
-- [ ] **ANDR-01**: Android Kiosk stores `{url, certFp}` per saved profile in `ProfileList` (replacing global `KEY_PINNED_FP`), prompts explicit confirmation before adopting an unauthenticated UDP beacon `certFp`, locks `activeBeaconSocket` in `startBoundedDiscovery`, checks `failingUrl.equals(lastKnownWebUrl)` in legacy API 19–22 `onReceivedError`, and migrates `onBackPressed()` to `OnBackInvokedCallback` on API 33+.
-- [ ] **ANDR-02**: `clients/android/tests/OriginPinTest.java` and `clients/android/tests/KioskHelpersTest.java` are compiled and executed automatically in `scripts/verify.sh` and `.github/workflows/ci.yml`.
-- [ ] **REL-01**: `.github/workflows/release.yml` signs `cyberdeck-kiosk.apk` using persistent keystore secrets (failing release builds when `KEYSTORE_PATH` is unset, restricting ephemeral debug keystore strictly to local dev builds) so users can upgrade in place across releases.
+- [x] **WEB-01**: Silent empty `catch (_e) {}` blocks and `any` annotations across `web/modern/`, `web/legacy/`, and `web/runtime/` are replaced with discriminated unions and bounded debug/error handling; `armToken` moves from PTY WS query strings into the opening WebSocket frame; HTTPS modern clients prefer `HttpOnly` cookies; and inline scripts in `admin_ui.go`/`onboarding.go` move to static assets allowing strict `adminCSP` without `'unsafe-inline'`.
+- [x] **WEB-02**: Automated zero-framework frontend unit tests verify `web/runtime/` (3-tier `WS -> SSE -> XHR` fallback, widget sanitizer, chart capping, `localStorage` corruption recovery, WebRTC `"CM"` chunk reassembly) and run inside `npm --prefix web run verify` alongside `tsc --noEmit`, `es-check es5`, and `check-legacy-css.mjs`.
+- [x] **ANDR-01**: Android Kiosk stores `{url, certFp}` per saved profile in `ProfileList` (replacing global `KEY_PINNED_FP`), prompts explicit confirmation before adopting an unauthenticated UDP beacon `certFp`, locks `activeBeaconSocket` in `startBoundedDiscovery`, checks `failingUrl.equals(lastKnownWebUrl)` in legacy API 19–22 `onReceivedError`, and migrates `onBackPressed()` to `OnBackInvokedCallback` on API 33+.
+- [x] **ANDR-02**: `clients/android/tests/OriginPinTest.java` and `clients/android/tests/KioskHelpersTest.java` are compiled and executed automatically in `scripts/verify.sh` and `.github/workflows/ci.yml`.
+- [x] **REL-01**: `.github/workflows/release.yml` signs `cyberdeck-kiosk.apk` using persistent keystore secrets (failing release builds when `KEYSTORE_PATH` is unset, restricting ephemeral debug keystore strictly to local dev builds) so users can upgrade in place across releases.
 
 ### Satellite Edge Node Federation
 
@@ -110,11 +110,11 @@ Every active v1.2 requirement maps to exactly one phase.
 | PLAT-02 | Phase 4 | Complete |
 | PLAT-03 | Phase 4 | Complete |
 | PLAT-04 | Phase 4 | Complete |
-| WEB-01 | Phase 5 | Pending |
-| WEB-02 | Phase 5 | Pending |
-| ANDR-01 | Phase 5 | Pending |
-| ANDR-02 | Phase 5 | Pending |
-| REL-01 | Phase 5 | Pending |
+| WEB-01 | Phase 5 | Complete |
+| WEB-02 | Phase 5 | Complete |
+| ANDR-01 | Phase 5 | Complete |
+| ANDR-02 | Phase 5 | Complete |
+| REL-01 | Phase 5 | Complete |
 | FED-01 | Phase 6 | Pending |
 | FED-02 | Phase 6 | Pending |
 | FED-03 | Phase 6 | Pending |

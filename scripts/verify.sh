@@ -101,4 +101,19 @@ else
   echo "SKIP: scripts/smoke_e2e.sh not added yet"
 fi
 
+if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
+  echo "==> [Android Helper Unit Tests]"
+  JAVA_TMP="$(mktemp -d)"
+  javac -d "$JAVA_TMP" \
+    clients/android/src/io/cyberdeck/kiosk/OriginPin.java \
+    clients/android/src/io/cyberdeck/kiosk/DiscoveredHost.java \
+    clients/android/src/io/cyberdeck/kiosk/KioskGesture.java \
+    clients/android/src/io/cyberdeck/kiosk/ProfileList.java \
+    clients/android/tests/OriginPinTest.java \
+    clients/android/tests/KioskHelpersTest.java
+  java -cp "$JAVA_TMP" io.cyberdeck.kiosk.OriginPinTest
+  java -cp "$JAVA_TMP" io.cyberdeck.kiosk.KioskHelpersTest
+  rm -rf "$JAVA_TMP"
+fi
+
 echo "=== ALL CYBERDECK VERIFICATION GATES PASSED ==="

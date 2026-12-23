@@ -191,19 +191,36 @@ func (s *Server) registerPublicRoutes() {
 		s.OnMirrorStream(w, r)
 	})))
 	m.Handle("POST /api/v1/mirror/webrtc/offer", s.requireScope(domain.ScopeMirrorView, http.HandlerFunc(s.handleMirrorWebRTCOffer)))
-	m.Handle("GET /api/v1/pty/ws", s.requireArmedScope(domain.ScopeTerminalPTY, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Handle("GET /api/v1/pty/ws", s.requireScopeMode(domain.ScopeTerminalPTY, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnPTY == nil {
 			WriteError(w, http.StatusNotImplemented, "pty unavailable")
 			return
 		}
 		dc, _ := DeviceFromRequest(r)
+		// Prefer opening-frame pty.auth armToken; still accept header/query for legacy/CLI callers.
+		armTok := r.Header.Get(security.ArmTokenHeader)
+		if armTok == "" {
+			armTok = r.URL.Query().Get("armToken")
+		}
+		ptyCtx := r.Context()
+		devID := dc.Device.ID
+		if armTok != "" {
+			if !s.arm.Consume(armTok, devID, domain.ScopeTerminalPTY) {
+				WriteError(w, http.StatusForbidden, "action requires ARMED interlock for scope terminal:pty")
+				return
+			}
+		} else {
+			ptyCtx = withPTYArmCheck(ptyCtx, func(tok string) bool {
+				return s.arm.Consume(tok, devID, domain.ScopeTerminalPTY)
+			})
+		}
 		ptyID, err := security.RandomHex(8)
 		if err != nil {
 			s.logger.Error("generate pty session id failed", "error", err)
 			WriteError(w, http.StatusInternalServerError, "failed to create pty session")
 			return
 		}
-		ptyCtx, ptyCancel := context.WithCancel(r.Context())
+		ptyCtx, ptyCancel := context.WithCancel(ptyCtx)
 		defer ptyCancel()
 		if s.hub != nil {
 			if !s.hub.RegisterPTY(ptyID, dc.Device.ID, ptyCancel) {
@@ -212,7 +229,6 @@ func (s *Server) registerPublicRoutes() {
 			}
 			defer s.hub.UnregisterPTY(ptyID)
 		}
-		devID := dc.Device.ID
 		ptyCtx = withPTYAuthCheck(ptyCtx, func() bool {
 			if s.store == nil {
 				return true

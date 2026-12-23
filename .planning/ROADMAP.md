@@ -20,7 +20,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
 - [x] **Phase 2: Security & Durability Hardening** - Close live WS scope revocation, signed-plugin default, escrow rotation, pairing race/DoS, single deck-lock, redactor, SSRF, and injection gaps with regression tests
 - [x] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
 - [x] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
-- [ ] **Phase 5: Web Quality, Android Kiosk Hardening & Release Signing** - Tighten TS types/errors/auth cookies/CSP, add `web/runtime/` unit tests, enforce per-profile Android TOFU pinning + CI Java tests, and wire persistent APK release signing
+- [x] **Phase 5: Web Quality, Android Kiosk Hardening & Release Signing** - Tighten TS types/errors/auth cookies/CSP, add `web/runtime/` unit tests, enforce per-profile Android TOFU pinning + CI Java tests, and wire persistent APK release signing
 - [ ] **Phase 6: Satellite Edge Node Federation** - Connect `cmd/cyberdeck-satellite` GPIO/encoder/sensor nodes bidirectionally to the desktop host over TOFU-pinned `coder/websocket` with dual-tier web UI visibility
 
 ## Phase Details
@@ -81,7 +81,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
   2. `npm --prefix web run verify` executes automated unit tests covering `web/runtime/` fallback negotiation, sanitization, chart capping, `localStorage` recovery, and WebRTC `"CM"` chunk reassembly alongside `tsc --noEmit`, `es-check es5`, and `check-legacy-css.mjs`.
   3. Android Kiosk binds a separate `{url, certFp}` per saved profile, requires explicit confirmation before adopting a UDP beacon fingerprint, handles API 19–22 subresource errors without clearing bridge origin, guards `activeBeaconSocket` under lock, and supports API 33+ predictive back navigation.
   4. `scripts/verify.sh` and `.github/workflows/ci.yml` compile and pass `OriginPinTest.java` and `KioskHelpersTest.java`, and `.github/workflows/release.yml` fails closed if persistent release keystore secrets are missing (reserving ephemeral debug keystores strictly for local dev).
-**Plans**: TBD
+**Plans**: 1/1 complete
 **UI hint**: yes
 
 ### Phase 6: Satellite Edge Node Federation
@@ -107,7 +107,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | 2. Security & Durability Hardening | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 3. Performance, Reliability & Backend Tests | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 1/1 | Complete | 2026-12-23 |
-| 5. Web Quality, Android Kiosk Hardening & Release Signing | v1.2 | 0/TBD | Not started | - |
+| 5. Web Quality, Android Kiosk Hardening & Release Signing | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 6. Satellite Edge Node Federation | v1.2 | 0/TBD | Not started | - |
 
 ---

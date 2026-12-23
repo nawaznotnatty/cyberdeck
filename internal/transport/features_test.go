@@ -569,7 +569,7 @@ func TestOnboardingDualListenerIsolationAndSingleUseBootstrap(t *testing.T) {
 	if strings.Contains(htmlStr, sec.Hex) {
 		t.Fatal("onboarding HTML leaked launch.secret!")
 	}
-	re := regexp.MustCompile(`var TOK = "([0-9a-f]+)";`)
+	re := regexp.MustCompile(`data-onboard-token="([0-9a-f]+)"`)
 	m := re.FindStringSubmatch(htmlStr)
 	if len(m) != 2 {
 		t.Fatalf("missing scoped onboard session token in HTML")

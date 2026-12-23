@@ -21,6 +21,7 @@ import (
 func (s *Server) registerAdminRoutes() {
 	m := s.adminMux
 	m.HandleFunc("GET /admin/v1/ui", handleAdminUI)
+	m.HandleFunc("GET /admin/v1/ui.js", handleAdminUIJS)
 	m.HandleFunc("GET /admin/v1/status", func(w http.ResponseWriter, r *http.Request) {
 		win, winOpen := s.pairing.ActiveWindow()
 		WriteJSON(w, http.StatusOK, map[string]any{

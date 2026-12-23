@@ -94,8 +94,8 @@ jobs:
               -e KEY_PASS \
               cyberdeck-android-builder sh -c './build.sh && /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose /src/cyberdeck-kiosk.apk && rm -rf /src/build && chown -R '"$(id -u):$(id -g)"' /src/cyberdeck-kiosk.apk /src/cyberdeck-kiosk.apk.idsig /src/res/mipmap-xxhdpi'
           else
-            echo "::warning::ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASS, and ANDROID_KEY_ALIAS are not configured; building APK with debug keystore."
-            docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder sh -c './build.sh && /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose /src/cyberdeck-kiosk.apk && rm -rf /src/build && chown -R '"$(id -u):$(id -g)"' /src/cyberdeck-kiosk.apk /src/cyberdeck-kiosk.apk.idsig /src/res/mipmap-xxhdpi'
+            echo "::error::ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASS, and ANDROID_KEY_ALIAS must be set for release APK builds (ephemeral debug keystore is restricted to local dev)."
+            exit 1
           fi
           test -s clients/android/cyberdeck-kiosk.apk
           (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)

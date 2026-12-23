@@ -234,8 +234,19 @@ const adminConsoleHTML = `<!doctype html>
     </section>
   </div>
 
-  <script>
-    var ALL_SCOPES = ["hud:view","telemetry:read","macros:exec","audio:write","input:pointer","input:keyboard","mirror:view","terminal:pty","ops:admin"];
+  <script src="/admin/v1/ui.js"></script>
+</body>
+</html>`
+
+func handleAdminUI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(adminConsoleHTML))
+}
+
+const adminConsoleJS = `    var ALL_SCOPES = ["hud:view","telemetry:read","macros:exec","audio:write","input:pointer","input:keyboard","mirror:view","terminal:pty","ops:admin"];
     var memorySecret = "";
     var publicOrigin = "";
     var activeDisplayUrl = "";
@@ -952,15 +963,11 @@ const adminConsoleHTML = `<!doctype html>
       } catch (e) {
         out.textContent = "Error: " + e.message;
       }
-    };
-  </script>
-</body>
-</html>`
+    };`
 
-func handleAdminUI(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+func handleAdminUIJS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(adminConsoleHTML))
+	_, _ = w.Write([]byte(adminConsoleJS))
 }

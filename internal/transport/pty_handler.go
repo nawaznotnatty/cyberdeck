@@ -11,10 +11,22 @@ import (
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
-const ptyAuthCheckCtxKey ctxKey = "cyberdeck_pty_auth_check"
+const (
+	ptyAuthCheckCtxKey ctxKey = "cyberdeck_pty_auth_check"
+	ptyArmCheckCtxKey  ctxKey = "cyberdeck_pty_arm_check"
+)
 
 func withPTYAuthCheck(ctx context.Context, fn func() bool) context.Context {
 	return context.WithValue(ctx, ptyAuthCheckCtxKey, fn)
+}
+
+func withPTYArmCheck(ctx context.Context, fn func(armToken string) bool) context.Context {
+	return context.WithValue(ctx, ptyArmCheckCtxKey, fn)
+}
+
+func ptyArmCheckFromContext(ctx context.Context) func(armToken string) bool {
+	fn, _ := ctx.Value(ptyArmCheckCtxKey).(func(armToken string) bool)
+	return fn
 }
 
 func ptyAuthCheckFromContext(ctx context.Context) func() bool {
@@ -43,6 +55,32 @@ func ServePTYWS(ptyProv providers.PTYProvider, pingInterval, pongTimeout time.Du
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+
+	// If armToken was not pre-consumed via header/query, require it in the opening WS frame.
+	if armCheck := ptyArmCheckFromContext(r.Context()); armCheck != nil {
+		authCtx, authCancel := context.WithTimeout(ctx, 5*time.Second)
+		_, raw, rErr := conn.Read(authCtx)
+		authCancel()
+		if rErr != nil {
+			_ = conn.Close(websocket.StatusPolicyViolation, "missing opening pty.auth frame")
+			return
+		}
+		var frame struct {
+			Type     string `json:"type"`
+			ArmToken string `json:"armToken"`
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil || frame.Type != "pty.auth" || !armCheck(frame.ArmToken) {
+			errCtx, errCancel := context.WithTimeout(ctx, 2*time.Second)
+			_ = conn.Write(errCtx, websocket.MessageText, MarshalEnvelope(Envelope{
+				Type:    "error",
+				TS:      time.Now().UnixMilli(),
+				Payload: map[string]string{"error": "action requires ARMED interlock for scope terminal:pty"},
+			}))
+			errCancel()
+			_ = conn.Close(websocket.StatusPolicyViolation, "invalid or missing pty armToken")
+			return
+		}
+	}
 
 	sess, err := ptyProv.Start(ctx, "", 80, 24)
 	if err != nil {

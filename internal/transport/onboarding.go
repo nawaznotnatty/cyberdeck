@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -152,7 +153,7 @@ func evictOldestIfFull(m map[string]onboardTokenEntry, max int) {
 }
 
 // Middleware wraps launchSecretMiddleware ONLY for /admin/v1/onboard* paths
-// and the secret-free static HTML shell at GET/HEAD /admin/v1/ui.
+// and the secret-free static assets at GET/HEAD /admin/v1/ui(.js) and /admin/v1/onboard.js.
 // All other paths and methods unconditionally enforce launchSecretMiddleware.
 func (m *OnboardingManager) Middleware(launchSecretMiddleware func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -166,7 +167,8 @@ func (m *OnboardingManager) Middleware(launchSecretMiddleware func(http.Handler)
 				}
 			}
 			cleanPath := path.Clean(rawPath)
-			if (r.Method == http.MethodGet || r.Method == http.MethodHead) && cleanPath == "/admin/v1/ui" {
+			if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+				(cleanPath == "/admin/v1/ui" || cleanPath == "/admin/v1/ui.js" || cleanPath == "/admin/v1/onboard.js") {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -226,6 +228,7 @@ func (s *Server) OpenOnboarding() (string, time.Time, error) {
 
 func (s *Server) registerOnboardingRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /admin/v1/onboard", s.handleOnboardPage)
+	m.HandleFunc("GET /admin/v1/onboard.js", handleOnboardJS)
 	m.HandleFunc("GET /admin/v1/onboard/state", s.handleOnboardState)
 	m.HandleFunc("POST /admin/v1/onboard/template", s.handleOnboardTemplate)
 	m.HandleFunc("POST /admin/v1/onboard/pair-open", s.handleOnboardPairOpen)
@@ -410,11 +413,7 @@ func (s *Server) handleOnboardInstallHooks(w http.ResponseWriter, r *http.Reques
 }
 
 func renderOnboardingHTML(sessionToken string) string {
-	tokJSON, err := json.Marshal(sessionToken)
-	if err != nil {
-		tokJSON = []byte(`""`)
-	}
-	tokLit := string(tokJSON)
+	tokAttr := html.EscapeString(sessionToken)
 	return `<!doctype html>
 <html lang="en">
 <head>
@@ -442,7 +441,7 @@ func renderOnboardingHTML(sessionToken string) string {
 </style>
 </head>
 <body>
-<div class="wrap">
+<div id="onboard-root" class="wrap" data-onboard-token="` + tokAttr + `">
   <div class="hdr">
     <h1><span class="dot"></span>CYBERDECK // FIRST-RUN WIZARD</h1>
     <span class="step">LOOPBACK ONLY</span>
@@ -476,9 +475,14 @@ func renderOnboardingHTML(sessionToken string) string {
     <div id="hud-status" class="status">Loading host network status...</div>
   </div>
 </div>
-<script>
-(function(){
-  var TOK = ` + tokLit + `;
+<script src="/admin/v1/onboard.js"></script>
+</body>
+</html>`
+}
+
+const onboardPageJS = `(function(){
+  var root = document.getElementById("onboard-root");
+  var TOK = (root && root.getAttribute("data-onboard-token")) || "";
   function api(method, path, body, cb){
     var xhr = new XMLHttpRequest();
     xhr.open(method, path, true);
@@ -559,8 +563,11 @@ func renderOnboardingHTML(sessionToken string) string {
       };
     })(hookBtns[i]);
   }
-})();
-</script>
-</body>
-</html>`
+})();`
+
+func handleOnboardJS(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(onboardPageJS))
 }
