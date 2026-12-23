@@ -101,7 +101,7 @@ jobs:
           (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)
           if command -v cosign >/dev/null 2>&1; then
             cosign sign-blob --yes \
-              --output-bundle clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json \
+              --bundle clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json \
               clients/android/cyberdeck-kiosk.apk.sha256
           fi
 

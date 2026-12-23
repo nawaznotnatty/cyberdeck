@@ -45,6 +45,7 @@ launch.secret
 clients/android/build/
 clients/android/*.apk
 clients/android/*.apk.sha256
+clients/android/*.sigstore.json
 clients/android/*.idsig
 clients/android/*.keystore
 clients/android/*.jks
