@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -52,30 +53,40 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 	if fps <= 0 || fps > 15 {
 		fps = 5
 	}
+	display := r.URL.Query().Get("display")
 
 	const boundary = "cyberdeckframe"
 	w.Header().Set("Content-Type", "multipart/x-mixed-replace; boundary="+boundary)
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
 	w.Header().Set("Pragma", "no-cache")
 
-	interval := time.Second / time.Duration(fps)
-	rc := http.NewResponseController(w)
-	var timer *time.Timer
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
+	waitFrame, release := defaultBroadcaster.Subscribe(p, display, maxW, quality, fps)
+	defer release()
 
+	rc := http.NewResponseController(w)
+	var lastSeq uint64
 	wroteFrame := false
 	for {
-		jpg, err := p.CaptureJPEG(r.Context(), maxW, quality)
-		if err != nil {
+		waitCtx := r.Context()
+		var cancelFirst context.CancelFunc
+		if !wroteFrame && waitCtx.Err() != nil {
+			waitCtx, cancelFirst = context.WithTimeout(context.Background(), mjpegWriteDeadline)
+		}
+		frame, ok := waitFrame(waitCtx, lastSeq)
+		if cancelFirst != nil {
+			cancelFirst()
+		}
+		if !ok {
+			return
+		}
+		lastSeq = frame.seq
+		if frame.err != nil {
 			if !wroteFrame {
-				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				http.Error(w, frame.err.Error(), http.StatusServiceUnavailable)
 			}
 			return
 		}
+		jpg := frame.jpg
 		if cropRect.W > 0 && cropRect.H > 0 {
 			cropped, cropErr := CropJPEG(jpg, cropRect, quality)
 			if cropErr != nil {
@@ -98,25 +109,8 @@ func StreamMJPEG(p providers.MirrorProvider, w http.ResponseWriter, r *http.Requ
 		}
 		wroteFrame = true
 		flusher.Flush()
-
 		if r.Context().Err() != nil {
 			return
-		}
-		if timer == nil {
-			timer = time.NewTimer(interval)
-		} else {
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(interval)
-		}
-		select {
-		case <-r.Context().Done():
-			return
-		case <-timer.C:
 		}
 	}
 }

@@ -36,6 +36,7 @@ type Store struct {
 	maxBackups   int
 	deck         domain.Deck
 	devices      map[string]domain.PairedDevice
+	credIndex    map[string]string // SHA-256 credential hash -> device ID
 	notes        []domain.NoteEntry
 	onDeckUpdate func(domain.Deck)
 }
@@ -57,6 +58,7 @@ func New(stateDir string, maxBackups int) (*Store, error) {
 		backupDir:  backupDir,
 		maxBackups: maxBackups,
 		devices:    make(map[string]domain.PairedDevice),
+		credIndex:  make(map[string]string),
 	}
 	if err := s.loadDeck(); err != nil {
 		return nil, err
@@ -207,7 +209,18 @@ func (s *Store) mutateDevicesLocked(fn func(snapshot map[string]domain.PairedDev
 		return err
 	}
 	s.devices = snapshot
+	s.rebuildCredIndexLocked()
 	return nil
+}
+
+func (s *Store) rebuildCredIndexLocked() {
+	idx := make(map[string]string, len(s.devices))
+	for id, d := range s.devices {
+		if !d.Revoked && d.CredentialHash != "" {
+			idx[d.CredentialHash] = id
+		}
+	}
+	s.credIndex = idx
 }
 
 // UpsertDevice validates and atomically persists a paired device record.
@@ -237,7 +250,8 @@ func (s *Store) GetDevice(id string) (domain.PairedDevice, bool) {
 	return d, ok
 }
 
-// AuthenticateCredential finds a non-revoked device matching rawToken in constant time.
+// AuthenticateCredential finds a non-revoked device matching rawToken using an indexed SHA-256 lookup
+// verified with constant-time comparison.
 func (s *Store) AuthenticateCredential(rawToken string) (domain.PairedDevice, bool) {
 	if rawToken == "" {
 		return domain.PairedDevice{}, false
@@ -245,18 +259,12 @@ func (s *Store) AuthenticateCredential(rawToken string) (domain.PairedDevice, bo
 	want := security.HashToken(rawToken)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var matched domain.PairedDevice
-	found := false
-	for _, d := range s.devices {
-		if d.Revoked || d.CredentialHash == "" {
-			continue
-		}
-		if subtle.ConstantTimeCompare([]byte(want), []byte(d.CredentialHash)) == 1 {
-			matched = d
-			found = true
+	if devID, ok := s.credIndex[want]; ok {
+		if d, exists := s.devices[devID]; exists && !d.Revoked && subtle.ConstantTimeCompare([]byte(want), []byte(d.CredentialHash)) == 1 {
+			return d, true
 		}
 	}
-	return matched, found
+	return domain.PairedDevice{}, false
 }
 
 // UpdateDeviceScopes replaces scopes for an existing device atomically.
@@ -475,6 +483,7 @@ func (s *Store) Import(data []byte) error {
 	_ = prevNotes
 	s.deck = cloneDeck(bundle.Deck)
 	s.devices = devMap
+	s.rebuildCredIndexLocked()
 	s.notes = append([]domain.NoteEntry(nil), bundle.Notes...)
 	hook := s.onDeckUpdate
 	s.mu.Unlock()
@@ -606,6 +615,7 @@ func (s *Store) loadDevices() error {
 		m[id] = dev
 	}
 	s.devices = m
+	s.rebuildCredIndexLocked()
 	return nil
 }
 
@@ -650,18 +660,7 @@ func truncateUTF8(s string, maxBytes int) string {
 }
 
 func cloneDeck(d domain.Deck) domain.Deck {
-	raw, err := json.Marshal(d)
-	if err != nil {
-		return d
-	}
-	var cp domain.Deck
-	if err := json.Unmarshal(raw, &cp); err != nil {
-		return d
-	}
-	if d.AudioProfiles != nil && cp.AudioProfiles == nil {
-		cp.AudioProfiles = []domain.AudioRoutingProfile{}
-	}
-	return cp
+	return domain.CloneDeck(d)
 }
 
 // DefaultDeck creates a clean zero-config industrial monochrome deck on first boot.

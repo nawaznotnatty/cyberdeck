@@ -18,7 +18,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
 
 - [x] **Phase 1: Spec, Checklist & Contract Parity** - Reconcile `EVALUATION_GUIDELINES.md`, `PROTOCOL.md`, `SECURITY.md`, `RESEARCH_AND_ROADMAP.md`, `CLAUDE.md`, and stale symbols/comments with live code and locked ADRs
 - [x] **Phase 2: Security & Durability Hardening** - Close live WS scope revocation, signed-plugin default, escrow rotation, pairing race/DoS, single deck-lock, redactor, SSRF, and injection gaps with regression tests
-- [ ] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
+- [x] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
 - [ ] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
 - [ ] **Phase 5: Web Quality, Android Kiosk Hardening & Release Signing** - Tighten TS types/errors/auth cookies/CSP, add `web/runtime/` unit tests, enforce per-profile Android TOFU pinning + CI Java tests, and wire persistent APK release signing
 - [ ] **Phase 6: Satellite Edge Node Federation** - Connect `cmd/cyberdeck-satellite` GPIO/encoder/sensor nodes bidirectionally to the desktop host over TOFU-pinned `coder/websocket` with dual-tier web UI visibility
@@ -58,7 +58,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
   3. Upstream feeds refresh concurrently with singleflight deduplication, an unconfigured deck renders an explicit empty Service Radar UI state (no false-positive `127.0.0.1:53` alert), SQLite pruning runs periodically with `INCREMENTAL` auto-vacuum, and `Telemetry.Collect` scans all running PIDs.
   4. Multiple mirror viewers share a single ref-counted, downscaled frame stream honoring the `display` selector across snapshot, MJPEG, and WebRTC endpoints.
   5. `discovery.Advertiser` tracks runtime interface changes without leaking Tailscale IPs on UDP beacons, Hyprland/PulseAudio/PTY teardown cleans up sockets and child process trees, `font5x7` has one shared Go source, `cloneDeck` avoids JSON round-trips, and `pty`, `media`, and `tray` packages have passing unit tests.
-**Plans**: TBD
+**Plans**: 1/1 complete
 **UI hint**: yes
 
 ### Phase 4: Cross-Platform OS Provider Parity & Native CI
@@ -105,7 +105,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 |-------|-----------|----------------|--------|-----------|
 | 1. Spec, Checklist & Contract Parity | v1.2 | 1/1 | Complete | 2026-12-22 |
 | 2. Security & Durability Hardening | v1.2 | 1/1 | Complete | 2026-12-23 |
-| 3. Performance, Reliability & Backend Tests | v1.2 | 0/TBD | Not started | - |
+| 3. Performance, Reliability & Backend Tests | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 0/TBD | Not started | - |
 | 5. Web Quality, Android Kiosk Hardening & Release Signing | v1.2 | 0/TBD | Not started | - |
 | 6. Satellite Edge Node Federation | v1.2 | 0/TBD | Not started | - |

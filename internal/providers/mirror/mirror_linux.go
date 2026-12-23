@@ -70,7 +70,7 @@ func (p *Provider) CaptureJPEG(ctx context.Context, maxWidth, quality int) ([]by
 		if out.overflow {
 			return nil, fmt.Errorf("captured frame exceeds %d bytes", maxCapturedFrameBytes)
 		}
-		return out.buf.Bytes(), nil
+		return DownscaleJPEG(out.buf.Bytes(), maxWidth, quality)
 	case "x11-scrot":
 		tmp, err := os.CreateTemp("", "cyberdeck-cap-*.jpg")
 		if err != nil {
@@ -97,7 +97,7 @@ func (p *Provider) CaptureJPEG(ctx context.Context, maxWidth, quality int) ([]by
 		if len(data) > maxCapturedFrameBytes {
 			return nil, fmt.Errorf("captured frame exceeds %d bytes", maxCapturedFrameBytes)
 		}
-		return data, nil
+		return DownscaleJPEG(data, maxWidth, quality)
 	default:
 		return nil, errors.New("screen mirror capture unavailable (no grim/scrot or display server)")
 	}

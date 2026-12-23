@@ -28,12 +28,12 @@ Committed requirements for the active v1.2 milestone. Every requirement maps to 
 
 ### Performance, Reliability & Backend Tests
 
-- [ ] **PERF-01**: `handleWS` executes non-trivial commands through a bounded per-connection worker pool so slow macros cannot stall `ping`/`pong` keepalive deadlines (25s), `Hub` emits a sequence-gap resync event on outbound 64-slot buffer overflow, active-window page overrides stay ephemeral in memory instead of rewriting `deck.json`, and `Store.AuthenticateCredential` uses a SHA-256 hash index.
-- [ ] **PERF-02**: `FileDropHandler.ServeUpload` streams directly to a temp file in `DropDir` with `defer r.MultipartForm.RemoveAll()`, `RunMacro` and `runGitReadOnly` cap stdout/stderr during execution via bounded writers, and `FirmwareStore.ResolveBinary` avoids full-file SHA-256 re-hashing under `RLock`.
-- [ ] **PERF-03**: `feeds.Provider.Fetch` runs independent upstream feeds concurrently with singleflight coalescing, default probe list starts empty (no hardcoded `tcp://127.0.0.1:53`, explicit empty state shown in Service Radar UI), SQLite `metrics.db` prunes on a coarse timer with `PRAGMA auto_vacuum=INCREMENTAL`, and `Telemetry.Collect` scans all PIDs (not only `procs[:80]`) before selecting top processes.
-- [ ] **PERF-04**: Screen mirroring shares a ref-counted frame broadcaster keyed by `(display, maxW, quality)` with `maxWidth` downscaling (removing per-viewer full-res subprocess forks and X11 `/tmp` round-trips) and honors the `display` parameter across snapshot, MJPEG, and WebRTC endpoints.
-- [ ] **PERF-05**: `discovery.Advertiser` refreshes `DetectNetworks()` periodically and binds UDP `:9445` beacons only to private LAN interfaces without disclosing Tailscale IPs; `window_linux.go` reconnects Hyprland IPC and removes D-Bus match signals on exit; `audio_linux.go` reads real sink-input channel count and resets dead sockets on error; PTY teardown kills Unix process groups (`SIGKILL -Pid`) and Windows Job Objects.
-- [ ] **TEST-01**: Unit tests cover the three zero-coverage Go packages (`internal/providers/pty`, `internal/providers/media`, `internal/providers/tray`), duplicated `font5x7` maps are consolidated into one shared Go source, and structural `cloneDeck` helpers replace error-discarding JSON round-trip cloning.
+- [x] **PERF-01**: `handleWS` executes non-trivial commands through a bounded per-connection worker pool so slow macros cannot stall `ping`/`pong` keepalive deadlines (25s), `Hub` emits a sequence-gap resync event on outbound 64-slot buffer overflow, active-window page overrides stay ephemeral in memory instead of rewriting `deck.json`, and `Store.AuthenticateCredential` uses a SHA-256 hash index.
+- [x] **PERF-02**: `FileDropHandler.ServeUpload` streams directly to a temp file in `DropDir` with `defer r.MultipartForm.RemoveAll()`, `RunMacro` and `runGitReadOnly` cap stdout/stderr during execution via bounded writers, and `FirmwareStore.ResolveBinary` avoids full-file SHA-256 re-hashing under `RLock`.
+- [x] **PERF-03**: `feeds.Provider.Fetch` runs independent upstream feeds concurrently with singleflight coalescing, default probe list starts empty (no hardcoded `tcp://127.0.0.1:53`, explicit empty state shown in Service Radar UI), SQLite `metrics.db` prunes on a coarse timer with `PRAGMA auto_vacuum=INCREMENTAL`, and `Telemetry.Collect` scans all PIDs (not only `procs[:80]`) before selecting top processes.
+- [x] **PERF-04**: Screen mirroring shares a ref-counted frame broadcaster keyed by `(display, maxW, quality)` with `maxWidth` downscaling (removing per-viewer full-res subprocess forks and X11 `/tmp` round-trips) and honors the `display` parameter across snapshot, MJPEG, and WebRTC endpoints.
+- [x] **PERF-05**: `discovery.Advertiser` refreshes `DetectNetworks()` periodically and binds UDP `:9445` beacons only to private LAN interfaces without disclosing Tailscale IPs; `window_linux.go` reconnects Hyprland IPC and removes D-Bus match signals on exit; `audio_linux.go` reads real sink-input channel count and resets dead sockets on error; PTY teardown kills Unix process groups (`SIGKILL -Pid`) and Windows Job Objects.
+- [x] **TEST-01**: Unit tests cover the three zero-coverage Go packages (`internal/providers/pty`, `internal/providers/media`, `internal/providers/tray`), duplicated `font5x7` maps are consolidated into one shared Go source, and structural `cloneDeck` helpers replace error-discarding JSON round-trip cloning.
 
 ### Cross-Platform OS Provider Parity & Native CI
 
@@ -100,12 +100,12 @@ Every active v1.2 requirement maps to exactly one phase.
 | SEC-06 | Phase 2 | Complete |
 | SEC-07 | Phase 2 | Complete |
 | SEC-08 | Phase 2 | Complete |
-| PERF-01 | Phase 3 | Pending |
-| PERF-02 | Phase 3 | Pending |
-| PERF-03 | Phase 3 | Pending |
-| PERF-04 | Phase 3 | Pending |
-| PERF-05 | Phase 3 | Pending |
-| TEST-01 | Phase 3 | Pending |
+| PERF-01 | Phase 3 | Complete |
+| PERF-02 | Phase 3 | Complete |
+| PERF-03 | Phase 3 | Complete |
+| PERF-04 | Phase 3 | Complete |
+| PERF-05 | Phase 3 | Complete |
+| TEST-01 | Phase 3 | Complete |
 | PLAT-01 | Phase 4 | Pending |
 | PLAT-02 | Phase 4 | Pending |
 | PLAT-03 | Phase 4 | Pending |

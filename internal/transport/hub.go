@@ -28,6 +28,7 @@ type ClientSession struct {
 	Scopes    []domain.Scope
 	Transport string // ws | sse
 	send      chan Envelope
+	dropped   uint64
 	cancel    context.CancelFunc
 }
 
@@ -253,10 +254,27 @@ func (h *Hub) Publish(env Envelope, requiredScope domain.Scope) Envelope {
 		if !s.hasScope(requiredScope) {
 			continue
 		}
+		if s.dropped > 0 && cap(s.send)-len(s.send) >= 2 {
+			resync := Envelope{
+				Type: "state.resync",
+				TS:   env.TS,
+				Seq:  h.seq,
+				Payload: map[string]any{
+					"dropped":   s.dropped,
+					"latestSeq": h.seq,
+				},
+			}
+			select {
+			case s.send <- resync:
+				s.dropped = 0
+			default:
+			}
+		}
 		select {
 		case s.send <- env:
 		default:
-			// Drop slow-client frame rather than blocking hub.
+			// Track drop so the client receives a state.resync signal when space opens.
+			s.dropped++
 		}
 	}
 	close(h.notifyCh)

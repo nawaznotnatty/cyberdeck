@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -273,18 +272,7 @@ func uniqueMergedID(rawID, fallback string, used map[string]bool) string {
 }
 
 func cloneDeck(d Deck) Deck {
-	raw, err := json.Marshal(d)
-	if err != nil {
-		return d
-	}
-	var cp Deck
-	if err := json.Unmarshal(raw, &cp); err != nil {
-		return d
-	}
-	if d.AudioProfiles != nil && cp.AudioProfiles == nil {
-		cp.AudioProfiles = []AudioRoutingProfile{}
-	}
-	return cp
+	return CloneDeck(d)
 }
 
 func buildOBSBroadcastTemplate() StarterTemplate {
