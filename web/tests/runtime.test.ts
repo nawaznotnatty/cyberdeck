@@ -3,6 +3,14 @@ import { test } from "node:test";
 import { CyberdeckClient } from "../runtime/client";
 import { formatBytesPerSec, parseISODateMs, safeStorageGet, safeStorageSet } from "../runtime/format";
 import { assembleCMChunkBytes } from "../runtime/mirror-frame";
+import {
+  compareSatelliteNodes,
+  formatSatelliteEvent,
+  formatSatelliteTooltip,
+  formatSatelliteVitals,
+  isSatelliteAlert,
+  isSatelliteStale,
+} from "../runtime/satellites";
 import { sanitizeWidget } from "../runtime/types";
 
 test("sanitizeWidget validates known types, falls back on unknown, and clamps spans", () => {
@@ -23,6 +31,62 @@ test("sanitizeWidget validates known types, falls back on unknown, and clamps sp
 
   const fallback = sanitizeWidget({ id: "w2", type: "not_a_real_type", title: "X" });
   assert.equal(fallback.type, "unknown");
+});
+
+test("satellite runtime helpers sort by name, format events cleanly, flag stale/low-bat, and build tooltip", () => {
+  const now = Date.UTC(2026, 11, 23, 3, 0, 0);
+  const alpha = {
+    deviceId: "z-dev",
+    name: "Alpha Node",
+    connected: true,
+    lastSeenAt: new Date(now - 60_000).toISOString(),
+    report: {
+      arch: "linux/arm64",
+      batteryPct: 15,
+      chargeGuard: "cap-80",
+      tempC: 41.4,
+      dnsSinkholeActive: true,
+      dnsBlockedCount: 9,
+      buttons: ["KEY_1"],
+      encoders: ["REL_8"],
+    },
+    recentEvents: [
+      { kind: "button", control: "button:key:1", macroId: "obs-mute", timestamp: new Date(now - 12_000).toISOString() },
+      { kind: "encoder", control: "rel:8", value: 1, timestamp: new Date(now - 5_000).toISOString() },
+    ],
+  };
+  const beta = {
+    deviceId: "a-dev",
+    name: "Beta Node",
+    connected: false,
+    lastSeenAt: new Date(now - 180_000).toISOString(),
+    report: { batteryPct: 88, tempC: 83 },
+    recentEvents: [{ kind: "heartbeat", control: "" }],
+  };
+
+  assert.deepEqual([beta, alpha].sort(compareSatelliteNodes).map((n) => n.deviceId), ["z-dev", "a-dev"]);
+  assert.equal(formatSatelliteEvent({ kind: "button", control: "button:key:1" }), "BTN KEY 1");
+  assert.equal(formatSatelliteEvent({ kind: "encoder", control: "rel:8", value: 1 }), "ENC REL 8 +1");
+  assert.equal(formatSatelliteEvent({ kind: "heartbeat", control: "" }), "HEARTBEAT");
+  assert.equal(isSatelliteStale(alpha, now), true);
+  assert.equal(isSatelliteStale(beta, now), false);
+  assert.equal(isSatelliteAlert(alpha), true);
+  assert.equal(isSatelliteAlert(beta), true);
+
+  const info = formatSatelliteVitals(alpha, now);
+  assert.equal(info.statusText, "STALE");
+  assert.equal(info.isLowBat, true);
+  assert.equal(info.metrics.some((m) => m.text === "BAT 15% LOW" && m.hot), true);
+  assert.equal(info.metrics.some((m) => m.text === "CG CAP-80"), true);
+  assert.equal(info.metrics.some((m) => m.text === "TEMP 41C"), true);
+  assert.equal(info.metrics.some((m) => m.text === "DNS BLK 9"), true);
+  assert.equal(info.metrics.some((m) => m.text === "1M AGO"), true);
+  assert.equal(info.eventText, "ENC REL 8 +1");
+
+  const tip = formatSatelliteTooltip(alpha, now);
+  assert.equal(tip.includes("linux/arm64"), true);
+  assert.equal(tip.includes("cap-80"), true);
+  assert.equal(tip.includes("obs-mute"), true);
 });
 
 test("parseISODateMs and formatBytesPerSec handle valid and malformed inputs", () => {

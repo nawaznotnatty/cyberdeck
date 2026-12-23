@@ -11,7 +11,12 @@ import {
 import { AmbientController } from "./ambient";
 import { EditorController } from "./editor";
 import { FleetController } from "./fleet";
-import { setSatellitesSnapshot, upsertSatelliteSnapshot } from "./satellites";
+import {
+  setSatelliteFetchError,
+  setSatelliteMacroEventHandler,
+  setSatellitesSnapshot,
+  upsertSatelliteSnapshot,
+} from "./satellites";
 import { ModalsController } from "./modals";
 import { nativeVibrate } from "./native-bridge";
 import { NotificationsController } from "./notifications";
@@ -674,6 +679,27 @@ export function createTransportController(
     renderDeck();
   };
 
+  let lastTransportKind: TransportKind = "offline";
+  let satLoadedOnce = false;
+  const refreshSatellites = (): void => {
+    satLoadedOnce = true;
+    client.requestJSON("GET", "/api/v1/satellites", null, (satErr, satSt, satData) => {
+      if (satErr) {
+        if (satSt !== 401) {
+          setSatelliteFetchError("SYNC FAILED");
+          showToast("Satellite status unavailable: " + satErr.message, "error", { source: "satellite" });
+        }
+        return;
+      }
+      if (satData && Array.isArray(satData.satellites)) {
+        setSatellitesSnapshot(satData.satellites);
+      }
+    });
+  };
+  setSatelliteMacroEventHandler((nodeName, ev) => {
+    showToast(nodeName + " → " + String(ev.macroId || ev.control), "ok", { source: "satellite" });
+  });
+
   const loadInitialState = (): void => {
     const s = store.state;
     s.currentProfile = getViewportProfile();
@@ -874,11 +900,7 @@ export function createTransportController(
         }
       });
       if (fleetCtrl) fleetCtrl.refreshHosts();
-      client.requestJSON("GET", "/api/v1/satellites", null, (satErr, _satSt, satData) => {
-        if (!satErr && satData && Array.isArray(satData.satellites)) {
-          setSatellitesSnapshot(satData.satellites);
-        }
-      });
+      refreshSatellites();
       client.sendCommand("media.state", "", {}, (mErr, m) => {
         if (!mErr && m) {
           s.mediaState = m;
@@ -1122,8 +1144,13 @@ export function createTransportController(
   };
 
   const handleTransport = (kind: TransportKind): void => {
+    const wasOffline = lastTransportKind === "offline";
+    lastTransportKind = kind;
     el("conn-badge").textContent = kind.toUpperCase();
     el("conn-dot").classList.toggle("offline", kind === "offline");
+    if (satLoadedOnce && wasOffline && kind !== "offline" && store.state.hasMountedShell) {
+      refreshSatellites();
+    }
   };
 
   const flushOnVisible = (): void => {

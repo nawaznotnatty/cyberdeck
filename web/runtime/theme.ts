@@ -135,7 +135,7 @@ export function getThemePalette(theme: string, pack?: ThemePack | null): ThemePa
     return { fg: "#111110", dim: "#D0D1CA", grid: "#B8B9B2", accent: accent, clockDim: "#E5E6E0", shape: "square" };
   }
   if (theme === "field") {
-    return { fg: "#F0EFEA", dim: "#34342E", grid: "#3D3D37", accent: accent, clockDim: "#282824", shape: "square" };
+    return { fg: "#F4F3EE", dim: "#34342E", grid: "#3D3D37", accent: accent, clockDim: "#282824", shape: "square" };
   }
   if (theme === "eink") {
     return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: accent, clockDim: "#EFEFEF", shape: "square" };

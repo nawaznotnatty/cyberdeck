@@ -1,5 +1,6 @@
 import { CyberdeckClient } from "../runtime/client";
 import { safeStorageGet, safeStorageSet } from "../runtime/format";
+import { clearSatellites } from "./satellites";
 import { el } from "./ui";
 import { runViewTransition } from "./view-transition";
 
@@ -20,6 +21,7 @@ export function createPairingController(client: CyberdeckClient, onPaired: () =>
 
   const showPairScreen = (): void => {
     client.stop();
+    clearSatellites();
     const shellEl = el("shell");
     const pairEl = el("pair-screen");
     const needsSwitch = pairEl.classList.contains("hidden") || !shellEl.classList.contains("hidden");

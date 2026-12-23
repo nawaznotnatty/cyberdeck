@@ -10,6 +10,13 @@ import {
   formatTime,
 } from "../runtime/dotmatrix";
 import { MAX_CHART_POINTS, pushCappedPoint } from "../runtime/types";
+import {
+  SatelliteNodeSnapshot,
+  compareSatelliteNodes,
+  formatSatelliteTooltip,
+  formatSatelliteVitals,
+  satelliteEventKey,
+} from "../runtime/satellites";
 import { LegacyExtController } from "./legacy_ext";
 
 var TOKEN_KEY = "cyberdeck_token";
@@ -229,53 +236,193 @@ function renderApprovals(): void {
   listEl.appendChild(frag);
 }
 
-var legacySatellites: any = {};
+var legacySatellites: Record<string, SatelliteNodeSnapshot> = {};
+var legacySatRowById: Record<string, any> = {};
+var legacySatEventKeyById: Record<string, string> = {};
+var legacySatTimer: any = null;
+var legacySatLoadedOnce = false;
+var legacySatErrMsg = "";
+var lastLegacyTransport = "offline";
 
-function renderLegacySatellites(): void {
-  var card = byId("l-satellites-card");
+function stopLegacySatTimer(): void {
+  if (legacySatTimer !== null) {
+    window.clearInterval(legacySatTimer);
+    legacySatTimer = null;
+  }
+}
+
+function ensureLegacySatTimer(): void {
+  if (legacySatTimer !== null) return;
+  legacySatTimer = window.setInterval(function () {
+    var hasAny = false;
+    for (var k in legacySatellites) {
+      if (Object.prototype.hasOwnProperty.call(legacySatellites, k) && legacySatellites[k]) {
+        hasAny = true;
+        break;
+      }
+    }
+    if (!hasAny) {
+      stopLegacySatTimer();
+      return;
+    }
+    renderLegacySatellites();
+  }, 15000);
+}
+
+function clearLegacySatellites(): void {
+  stopLegacySatTimer();
+  legacySatErrMsg = "";
+  legacySatLoadedOnce = false;
+  legacySatellites = {};
+  legacySatRowById = {};
+  legacySatEventKeyById = {};
+  var rowWrap = byId("l-satellites-row");
   var listEl = byId("l-sat-list");
   var countEl = byId("l-sat-count");
-  if (!card || !listEl) return;
-  var keys: string[] = [];
+  if (countEl) countEl.textContent = "0";
+  if (listEl) listEl.textContent = "";
+  if (rowWrap) rowWrap.className = "l-row hidden";
+}
+
+function updateLegacySatRow(row: any, n: SatelliteNodeSnapshot, nowMs: number): void {
+  var info = formatSatelliteVitals(n, nowMs);
+  var isMuted = !n.connected || info.isStale;
+  row.className = "l-sat-row" + (isMuted ? " l-muted" : "") + (info.isAlert ? " l-sat-alert" : "");
+  row.title = formatSatelliteTooltip(n, nowMs);
+
+  var key =
+    (n.connected && !info.isStale ? "1" : "0") +
+    "|" +
+    info.name +
+    "|" +
+    info.statusText +
+    "|" +
+    info.eventText +
+    "|" +
+    info.metrics.map(function (m) {
+      return (m.hot ? "!" : "") + m.text;
+    }).join(",");
+  if (row.getAttribute("data-sat-key") === key) return;
+  row.setAttribute("data-sat-key", key);
+  row.textContent = "";
+
+  var dot = document.createElement("span");
+  dot.className = !isMuted ? "l-sat-dot l-sat-dot-on" : "l-sat-dot";
+  dot.setAttribute("aria-hidden", "true");
+  row.appendChild(dot);
+
+  var nameEl = document.createElement("span");
+  nameEl.className = "l-sat-name";
+  nameEl.textContent = info.name;
+  row.appendChild(nameEl);
+
+  row.appendChild(document.createTextNode(" | "));
+  var statusEl = document.createElement("span");
+  statusEl.className = "l-sat-status";
+  statusEl.textContent = info.statusText;
+  row.appendChild(statusEl);
+
+  for (var i = 0; i < info.metrics.length; i++) {
+    row.appendChild(document.createTextNode(" | "));
+    var m = info.metrics[i];
+    var mEl = document.createElement("span");
+    mEl.className = m.hot ? "l-sat-hot" : "l-sat-meta";
+    mEl.textContent = m.text;
+    row.appendChild(mEl);
+  }
+
+  if (info.eventText) {
+    row.appendChild(document.createTextNode(" | "));
+    var evEl = document.createElement("span");
+    evEl.textContent = info.eventText;
+    row.appendChild(evEl);
+  }
+}
+
+function renderLegacySatellites(): void {
+  var rowWrap = byId("l-satellites-row");
+  var listEl = byId("l-sat-list");
+  var countEl = byId("l-sat-count");
+  if (!rowWrap || !listEl) return;
+  var nodes: SatelliteNodeSnapshot[] = [];
   for (var k in legacySatellites) {
     if (Object.prototype.hasOwnProperty.call(legacySatellites, k) && legacySatellites[k]) {
-      keys.push(k);
+      nodes.push(legacySatellites[k]);
     }
   }
-  keys.sort();
-  if (countEl) countEl.textContent = String(keys.length);
-  if (keys.length === 0) {
-    card.className = "l-card hidden";
-    listEl.textContent = "No paired satellites connected.";
+  nodes.sort(compareSatelliteNodes);
+  if (countEl) countEl.textContent = String(nodes.length);
+
+  for (var ek in legacySatRowById) {
+    if (Object.prototype.hasOwnProperty.call(legacySatRowById, ek) && !legacySatellites[ek]) {
+      if (legacySatRowById[ek].parentNode) legacySatRowById[ek].parentNode.removeChild(legacySatRowById[ek]);
+      delete legacySatRowById[ek];
+    }
+  }
+
+  if (nodes.length === 0) {
+    stopLegacySatTimer();
+    if (legacySatErrMsg) {
+      rowWrap.className = "l-row";
+      listEl.textContent = "";
+      var errEl = document.createElement("div");
+      errEl.className = "l-sat-row l-muted";
+      errEl.textContent = legacySatErrMsg;
+      listEl.appendChild(errEl);
+      return;
+    }
+    rowWrap.className = "l-row hidden";
+    listEl.textContent = "";
     return;
   }
-  card.className = "l-card";
-  listEl.innerHTML = "";
-  for (var i = 0; i < keys.length; i++) {
-    var n = legacySatellites[keys[i]];
-    var rep = n.report || {};
-    var parts: string[] = [
-      String(n.name || n.deviceId).toUpperCase(),
-      n.connected ? "ONLINE" : "OFFLINE"
-    ];
-    if (typeof rep.batteryPct === "number" && rep.batteryPct >= 0) {
-      parts.push("BAT " + String(rep.batteryPct) + "%");
+
+  rowWrap.className = "l-row";
+  ensureLegacySatTimer();
+  var nowMs = Date.now();
+  var cursor: any = listEl.firstChild;
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    var row = legacySatRowById[n.deviceId];
+    if (!row) {
+      row = document.createElement("div");
+      legacySatRowById[n.deviceId] = row;
     }
-    if (typeof rep.tempC === "number" && rep.tempC > 0) {
-      parts.push(String(Math.round(rep.tempC)) + "C");
+    updateLegacySatRow(row, n, nowMs);
+    if (row !== cursor) {
+      listEl.insertBefore(row, cursor);
+    } else {
+      cursor = cursor ? cursor.nextSibling : null;
     }
-    if (rep.dnsSinkholeActive) {
-      parts.push("DNS " + String(rep.dnsBlockedCount || 0));
-    }
-    if (n.recentEvents && n.recentEvents.length > 0) {
-      var ev = n.recentEvents[n.recentEvents.length - 1];
-      parts.push(String(ev.kind || "ev").toUpperCase() + ":" + String(ev.control || ""));
-    }
-    var row = document.createElement("div");
-    row.className = n.connected ? "l-sat-row" : "l-sat-row l-muted";
-    row.textContent = parts.join(" | ");
-    listEl.appendChild(row);
   }
+}
+
+function refreshLegacySatellites(): void {
+  legacySatLoadedOnce = true;
+  client.requestJSON("GET", "/api/v1/satellites", null, function (sErr, sSt, sData) {
+    if (sErr) {
+      if (sSt !== 401) {
+        legacySatErrMsg = "SYNC FAILED: " + sErr.message;
+        renderLegacySatellites();
+        showNotify("SATELLITES", "Failed to load satellite status: " + sErr.message, "warn");
+      }
+      return;
+    }
+    if (sData && Object.prototype.toString.call(sData.satellites) === "[object Array]") {
+      legacySatErrMsg = "";
+      legacySatellites = {};
+      legacySatEventKeyById = {};
+      for (var si = 0; si < sData.satellites.length; si++) {
+        var sn = sData.satellites[si];
+        if (sn && sn.deviceId) {
+          var sid = String(sn.deviceId);
+          legacySatellites[sid] = sn;
+          var sLastEv = sn.recentEvents && sn.recentEvents.length > 0 ? sn.recentEvents[sn.recentEvents.length - 1] : null;
+          legacySatEventKeyById[sid] = satelliteEventKey(sLastEv);
+        }
+      }
+      renderLegacySatellites();
+    }
+  });
 }
 
 var client = new CyberdeckClient({
@@ -285,8 +432,17 @@ var client = new CyberdeckClient({
     if (env.type === "telemetry.snapshot" && env.payload) {
       updateTelemetry(env.payload);
     } else if (env.type === "satellite.updated" && env.payload && env.payload.deviceId) {
-      legacySatellites[String(env.payload.deviceId)] = env.payload;
+      var updId = String(env.payload.deviceId);
+      var prevUpdKey = legacySatEventKeyById[updId] || "";
+      var updEv = env.payload.recentEvents && env.payload.recentEvents.length > 0 ? env.payload.recentEvents[env.payload.recentEvents.length - 1] : null;
+      var nextUpdKey = satelliteEventKey(updEv);
+      legacySatErrMsg = "";
+      legacySatellites[updId] = env.payload;
+      legacySatEventKeyById[updId] = nextUpdKey;
       renderLegacySatellites();
+      if (updEv && nextUpdKey && nextUpdKey !== prevUpdKey && String(updEv.kind || "").toUpperCase() !== "HEARTBEAT" && updEv.macroId) {
+        showNotify(String(env.payload.name || updId).toUpperCase(), "Triggered " + String(updEv.macroId), "info");
+      }
     } else if (env.type === "agent.status" && env.payload) {
       if (env.payload.tileId) agentTilesMap[env.payload.tileId] = env.payload;
       updateAgent(env.payload);
@@ -346,8 +502,13 @@ var client = new CyberdeckClient({
     }
   },
   onTransport: function (kind) {
+    var wasOffline = lastLegacyTransport === "offline";
+    lastLegacyTransport = kind;
     byId("l-conn").textContent = kind.toUpperCase();
     byId("l-dot").className = kind === "offline" ? "l-dot l-dot-off" : "l-dot";
+    if (legacySatLoadedOnce && wasOffline && kind !== "offline") {
+      refreshLegacySatellites();
+    }
   },
   onUnauthorized: function () {
     showPair();
@@ -364,6 +525,7 @@ function drawBrands(): void {
 
 function showPair(): void {
   client.stop();
+  clearLegacySatellites();
   byId("l-app").className = "hidden";
   byId("l-pair").className = "l-pair";
   drawBrands();
@@ -897,16 +1059,7 @@ function bootSession(): void {
     client.sendCommand("media.state", "", {}, function (mErr, m) {
       if (!mErr && m && m.title) byId("l-media-title").textContent = String(m.title);
     });
-    client.requestJSON("GET", "/api/v1/satellites", null, function (sErr, _sSt, sData) {
-      if (!sErr && sData && sData.satellites && sData.satellites.length) {
-        legacySatellites = {};
-        for (var si = 0; si < sData.satellites.length; si++) {
-          var sn = sData.satellites[si];
-          if (sn && sn.deviceId) legacySatellites[String(sn.deviceId)] = sn;
-        }
-        renderLegacySatellites();
-      }
-    });
+    refreshLegacySatellites();
   });
 }
 
