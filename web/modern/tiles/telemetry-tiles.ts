@@ -1,6 +1,7 @@
 import { formatBytesPerSec } from "../../runtime/format";
 import {
   drawDotClock,
+  drawDotText5x7,
   drawGlyphDialClock,
   drawRadialGauge,
   drawSegmentedBar,
@@ -451,8 +452,16 @@ export function updateLiveMeters(store: AppStore, ctxMeta?: TileContextMeta): vo
       const val = metricRawValue(state.telemetry, metric);
       const pts = getDisplaySparkPoints(w.id, metric, state.metricHistories);
       const peak = pts.length ? maxInArray(pts, -Infinity) : val;
+      const disp = formatMetricDisplay(metric, val);
       const ve = document.getElementById("val-" + w.id);
-      if (ve) ve.textContent = formatMetricDisplay(metric, val);
+      if (ve) ve.textContent = disp;
+      const dotVal = document.getElementById("dotval-" + w.id) as HTMLCanvasElement | null;
+      if (dotVal) {
+        const cleanDisp = disp.toUpperCase().replace("°", "");
+        const nextW = Math.max(76, cleanDisp.length * 24 + 6);
+        if (dotVal.width !== nextW) dotVal.width = nextW;
+        drawDotText5x7(dotVal, cleanDisp, pal.fg, "transparent", { shape });
+      }
       const pe = document.getElementById("peak-" + w.id);
       if (pe) pe.textContent = "PEAK " + formatMetricDisplay(metric, peak);
       const cv = document.getElementById("spark-" + w.id) as HTMLCanvasElement | null;
@@ -537,6 +546,7 @@ export const telemetryTilesRenderer: TileRenderer = {
         dateSpan.dataset.role = "clock-date";
         dateSpan.textContent = formatShortDate(new Date());
         const fmtSpan = document.createElement("span");
+        fmtSpan.className = "micro-demoted";
         fmtSpan.textContent = "24H // N-DOT";
         meta.appendChild(dateSpan);
         meta.appendChild(fmtSpan);
@@ -552,23 +562,34 @@ export const telemetryTilesRenderer: TileRenderer = {
         const peakVal = pts.length ? maxInArray(pts, -Infinity) : cur;
 
         const tfBar = document.createElement("div");
-        tfBar.className = "spark-tf-bar";
+        tfBar.className = "spark-tf-bar hidden";
         tfBar.setAttribute("role", "group");
         tfBar.setAttribute("aria-label", `${w.title} timeframe`);
 
         const topRow = document.createElement("div");
         topRow.className = "spark-head-row";
-        const val = document.createElement("div");
-        val.className = "tile-val";
+        const valWrap = document.createElement("div");
+        valWrap.className = "spark-val-wrap";
+        const valDisp = formatMetricDisplay(metric, cur);
+        const cleanValDisp = valDisp.toUpperCase().replace("°", "");
+        const dotValCv = document.createElement("canvas");
+        dotValCv.className = "spark-dotval-canvas";
+        dotValCv.width = Math.max(76, cleanValDisp.length * 24 + 6);
+        dotValCv.height = 36;
+        dotValCv.id = "dotval-" + w.id;
+        dotValCv.setAttribute("aria-hidden", "true");
+        drawDotText5x7(dotValCv, cleanValDisp, ctx.meta.palette.fg, "transparent", {
+          shape: ctx.meta.dotShape,
+        });
+        const val = document.createElement("span");
+        val.className = "sr-only";
         val.id = "val-" + w.id;
-        val.textContent = formatMetricDisplay(metric, cur);
+        val.textContent = valDisp;
+        valWrap.appendChild(dotValCv);
+        valWrap.appendChild(val);
 
         const rightMeta = document.createElement("div");
-        rightMeta.style.display = "flex";
-        rightMeta.style.flexWrap = "wrap";
-        rightMeta.style.alignItems = "center";
-        rightMeta.style.justifyContent = "flex-end";
-        rightMeta.style.gap = "6px";
+        rightMeta.className = "spark-right-meta";
 
         const readout = document.createElement("span");
         readout.id = "crosshair-" + w.id;
@@ -576,13 +597,26 @@ export const telemetryTilesRenderer: TileRenderer = {
         readout.setAttribute("aria-live", "polite");
 
         const pk = document.createElement("span");
-        pk.className = "mono spark-peak";
+        pk.className = "mono spark-peak micro-demoted";
         pk.id = "peak-" + w.id;
         pk.textContent = "PEAK " + formatMetricDisplay(metric, peakVal);
 
+        const tfToggle = document.createElement("button");
+        tfToggle.type = "button";
+        tfToggle.className = "btn btn-pill spark-tf-toggle";
+        tfToggle.setAttribute("aria-expanded", "false");
+        tfToggle.textContent = activeTf + " ▾";
+        tfToggle.title = "Toggle chart timeframe selector";
+        tfToggle.onclick = () => {
+          const opening = tfBar.classList.contains("hidden");
+          tfBar.classList.toggle("hidden", !opening);
+          tfToggle.setAttribute("aria-expanded", opening ? "true" : "false");
+        };
+
         rightMeta.appendChild(readout);
         rightMeta.appendChild(pk);
-        topRow.appendChild(val);
+        rightMeta.appendChild(tfToggle);
+        topRow.appendChild(valWrap);
         topRow.appendChild(rightMeta);
 
         const crossWrap = document.createElement("div");
@@ -643,6 +677,7 @@ export const telemetryTilesRenderer: TileRenderer = {
 
         const tfButtons: HTMLButtonElement[] = [];
         const syncTfButtons = (selected: SparkTimeframe) => {
+          tfToggle.textContent = selected + " ▾";
           for (const b of tfButtons) {
             const isAct = b.dataset.tf === selected;
             b.className = "btn btn-pill spark-tf-btn" + (isAct ? " btn-crimson" : "");
@@ -701,8 +736,8 @@ export const telemetryTilesRenderer: TileRenderer = {
           tfBar.appendChild(btn);
         }
 
-        body.appendChild(tfBar);
         body.appendChild(topRow);
+        body.appendChild(tfBar);
         body.appendChild(crossWrap);
         break;
       }
@@ -757,8 +792,18 @@ export const telemetryTilesRenderer: TileRenderer = {
         const pts = getDisplaySparkPoints(w.id, metric, ctx.state.metricHistories);
         const cur = metricRawValue(ctx.state.telemetry, metric);
         const peak = pts.length ? maxInArray(pts, -Infinity) : cur;
+        const disp = formatMetricDisplay(metric, cur);
         const ve = document.getElementById("val-" + w.id);
-        if (ve) ve.textContent = formatMetricDisplay(metric, cur);
+        if (ve) ve.textContent = disp;
+        const dotVal = document.getElementById("dotval-" + w.id) as HTMLCanvasElement | null;
+        if (dotVal) {
+          const cleanDisp = disp.toUpperCase().replace("°", "");
+          const nextW = Math.max(76, cleanDisp.length * 24 + 6);
+          if (dotVal.width !== nextW) dotVal.width = nextW;
+          drawDotText5x7(dotVal, cleanDisp, ctx.meta.palette.fg, "transparent", {
+            shape: ctx.meta.dotShape,
+          });
+        }
         const pe = document.getElementById("peak-" + w.id);
         if (pe) pe.textContent = "PEAK " + formatMetricDisplay(metric, peak);
         drawSparkline(cv, normalizeSparkPoints(metric, pts), ctx.meta.palette.fg, ctx.meta.palette.accent, 80, ctx.meta.palette.grid, ctx.meta.dotShape);

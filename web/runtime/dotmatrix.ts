@@ -479,13 +479,26 @@ export function drawRotaryDial(
   var v = Math.max(0, Math.min(1, Number(value01) || 0));
   var cx = w / 2;
   var cy = h / 2;
-  var outerR = Math.min(w, h) * 0.43;
-  var knobR = outerR * 0.68;
+  var outerR = Math.min(w, h) * 0.41;
+  var detentR = Math.min(w, h) * 0.48;
+  var knobR = outerR * 0.66;
   var startA = Math.PI * 0.75;
   var sweep = Math.PI * 1.5;
   var ticks = 24;
   var lit = Math.round(v * ticks);
-  var tickSz = Math.max(3, Math.min(w, h) * 0.046);
+  var tickSz = Math.max(2.6, Math.min(w, h) * 0.044);
+
+  // Outer machined detent tick marks (ignite in accent when scrubbing).
+  ctx.lineWidth = 1.25;
+  for (var d = 0; d < ticks; d++) {
+    var da = startA + (d / (ticks - 1)) * sweep;
+    var isLit = d < lit;
+    ctx.strokeStyle = isLit ? (active ? accent : fg) : dim;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(da) * (outerR + 3.5), cy + Math.sin(da) * (outerR + 3.5));
+    ctx.lineTo(cx + Math.cos(da) * detentR, cy + Math.sin(da) * detentR);
+    ctx.stroke();
+  }
 
   for (var i = 0; i < ticks; i++) {
     var a = startA + (i / (ticks - 1)) * sweep;

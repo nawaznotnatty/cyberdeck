@@ -175,7 +175,7 @@ export const dialTileRenderer: TileRenderer = {
 
     const stepVal = (delta: number, commit: boolean): void => {
       const next = Math.max(0, Math.min(1, val01 + delta * 0.05));
-      if (Math.round(next * 24) !== Math.round(val01 * 24)) {
+      if (Math.round(next * 20) !== Math.round(val01 * 20)) {
         playSound("tick");
         ctx.actions.vibrate(8);
       }
@@ -205,14 +205,14 @@ export const dialTileRenderer: TileRenderer = {
     let dragging = false;
     let startY = 0;
     let startVal = val01;
-    let lastTickStep = Math.round(val01 * 24);
+    let lastTickStep = Math.round(val01 * 20);
     let commitTimer: number | null = null;
 
     cv.onpointerdown = (ev) => {
       dragging = true;
       startY = ev.clientY;
       startVal = val01;
-      lastTickStep = Math.round(val01 * 24);
+      lastTickStep = Math.round(val01 * 20);
       repaint(true);
       try {
         cv.setPointerCapture(ev.pointerId);
@@ -222,7 +222,7 @@ export const dialTileRenderer: TileRenderer = {
       if (!dragging) return;
       const dy = startY - ev.clientY;
       const next = Math.max(0, Math.min(1, startVal + dy / 140));
-      const tickStep = Math.round(next * 24);
+      const tickStep = Math.round(next * 20);
       if (tickStep !== lastTickStep) {
         const dir = tickStep > lastTickStep ? 1 : -1;
         lastTickStep = tickStep;

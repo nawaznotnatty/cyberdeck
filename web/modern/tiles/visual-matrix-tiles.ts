@@ -6,34 +6,143 @@ import { playSound } from "../soundpack";
 import { prefersReducedMotion } from "../view-transition";
 import { TileContext, TileRenderer } from "./context";
 
-const DEFAULT_GLYPH_FRAME: GlyphFrame = {
-  pixels: [
-    "................",
-    "......####......",
-    "....##....##....",
-    "...#........#...",
-    "..#...RRRR...#..",
-    "..#..R....R..#..",
-    ".#..R..##..R..#.",
-    ".#..R.####.R..#.",
-    ".#..R.####.R..#.",
-    ".#..R..##..R..#.",
-    "..#..R....R..#..",
-    "..#...RRRR...#..",
-    "...#........#...",
-    "....##....##....",
-    "......####......",
-    "................",
-  ],
-  durationMs: 500,
-};
-
 const glyphTimers = new Map<string, number>();
 const glyphFramesIdx = new Map<string, number>();
 const glyphLastAnim = new Map<string, unknown>();
 const splitFlapPrevRows = new Map<string, string[]>();
 const splitFlapTimers = new Map<string, number[]>();
 const watchCropState = new Map<string, { crop: CropRect; streaming: boolean; snapshotUrl: string }>();
+
+function buildReactiveGlyphFrame(ctx: TileContext, tick: number): { frame: GlyphFrame; label: string } {
+  const hasApproval =
+    typeof document !== "undefined" &&
+    Boolean(document.getElementById("approval-banner") && !document.getElementById("approval-banner")!.classList.contains("hidden"));
+  const hasBeaconFail = Object.values(ctx.state.beacons || {}).some((b) => b.state === "fail");
+  const agents = Object.values(ctx.state.agentTiles || {});
+  const agentHot = agents.some((a) => a.state === "blocked" || a.state === "error");
+  const agentRun = agents.some((a) => a.state === "running");
+  const mediaPlaying = String(ctx.state.mediaState?.status || "").toLowerCase() === "playing";
+
+  const makeGrid = (): string[][] => Array.from({ length: 16 }, () => Array.from({ length: 16 }, () => "."));
+  const toFrame = (g: string[][], dur: number): GlyphFrame => ({
+    pixels: g.map((r) => r.join("")),
+    durationMs: dur,
+  });
+
+  if (hasBeaconFail || agentHot) {
+    const g = makeGrid();
+    const show = tick % 2 === 0;
+    if (show) {
+      for (let i = 2; i < 14; i++) {
+        g[i][i] = "R";
+        g[i][15 - i] = "R";
+        if (i + 1 < 14) {
+          g[i][i + 1] = "R";
+          g[i][14 - i] = "R";
+        }
+      }
+    } else {
+      for (let i = 5; i < 11; i++) {
+        g[i][i] = "R";
+        g[i][15 - i] = "R";
+      }
+    }
+    return { frame: toFrame(g, 280), label: hasBeaconFail ? "BUILD // FAIL" : "AGENT // ALERT" };
+  }
+
+  if (hasApproval) {
+    const g = makeGrid();
+    const big = tick % 2 === 0;
+    const heartBig = [
+      "................",
+      "................",
+      "...RRR....RRR...",
+      "..RRRRR..RRRRR..",
+      ".RRRRRRRRRRRRRR.",
+      ".RRRRRRRRRRRRRR.",
+      ".RRRRRRRRRRRRRR.",
+      "..RRRRRRRRRRRR..",
+      "...RRRRRRRRRR...",
+      "....RRRRRRRR....",
+      ".....RRRRRR.....",
+      "......RRRR......",
+      ".......RR.......",
+      "................",
+      "................",
+      "................",
+    ];
+    const heartSmall = [
+      "................",
+      "................",
+      "................",
+      "....RR....RR....",
+      "...RRRR..RRRR...",
+      "...RRRRRRRRRR...",
+      "...RRRRRRRRRR...",
+      "....RRRRRRRR....",
+      ".....RRRRRR.....",
+      "......RRRR......",
+      ".......RR.......",
+      "................",
+      "................",
+      "................",
+      "................",
+      "................",
+    ];
+    return {
+      frame: { pixels: big ? heartBig : heartSmall, durationMs: 420 },
+      label: "ALERT // APPROVAL",
+    };
+  }
+
+  if (agentRun) {
+    const g = makeGrid();
+    const cols = [1, 3, 5, 7, 9, 11, 13, 14];
+    for (let k = 0; k < cols.length; k++) {
+      const c = cols[k];
+      const head = (tick * (1 + (k % 2)) + k * 3) % 20;
+      for (let tail = 0; tail < 5; tail++) {
+        const r = head - tail;
+        if (r >= 0 && r < 16) {
+          g[r][c] = tail === 0 ? "R" : "#";
+        }
+      }
+    }
+    return { frame: toFrame(g, 180), label: "AGENT // DATA RAIN" };
+  }
+
+  if (mediaPlaying) {
+    const g = makeGrid();
+    const peak = Math.max(0.25, Math.min(1, Number(ctx.state.audioPeak?.peak) || 0.6));
+    for (let b = 0; b < 8; b++) {
+      const c = b * 2;
+      const wave = 0.5 + 0.5 * Math.sin(tick * 0.9 + b * 0.85);
+      const h = Math.max(2, Math.min(14, Math.round(peak * (4 + wave * 10))));
+      for (let r = 15; r >= 16 - h; r--) {
+        const ch = r <= 3 ? "R" : "#";
+        g[r][c] = ch;
+        if (c + 1 < 16 && r >= 16 - h + 1) g[r][c + 1] = ch;
+      }
+    }
+    return { frame: toFrame(g, 140), label: "AUDIO // REACTIVE" };
+  }
+
+  // Idle breathing star constellation
+  const g = makeGrid();
+  const phase = tick % 6;
+  const cx = 7.5;
+  const cy = 7.5;
+  const ringR = phase === 0 || phase === 5 ? 3.5 : phase === 1 || phase === 4 ? 5.0 : 6.2;
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + tick * 0.08;
+    const x = Math.round(cx + Math.cos(a) * ringR);
+    const y = Math.round(cy + Math.sin(a) * ringR);
+    if (x >= 0 && x < 16 && y >= 0 && y < 16) g[y][x] = i === 0 ? "R" : "#";
+  }
+  g[7][7] = phase % 2 === 0 ? "R" : "#";
+  g[8][8] = phase % 2 === 0 ? "#" : ".";
+  return { frame: toFrame(g, 480), label: "IDLE // CONSTELLATION" };
+}
 
 function syncGlyphMatrixAnimation(root: HTMLElement, w: MultiSpanWidget, ctx: TileContext): boolean {
   const cv = root.querySelector<HTMLCanvasElement>('canvas[data-role="glyph-matrix"]');
@@ -46,19 +155,48 @@ function syncGlyphMatrixAnimation(root: HTMLElement, w: MultiSpanWidget, ctx: Ti
   }
 
   const anim = ctx.state.glyphs[w.id] || ctx.state.glyphs["default"];
+  const hasServerAnim = Boolean(anim && anim.frames && anim.frames.length > 0);
   if (glyphLastAnim.get(w.id) !== anim) {
     glyphLastAnim.set(w.id, anim);
     glyphFramesIdx.set(w.id, 0);
   }
 
   const metaEl = root.querySelector<HTMLElement>('[data-role="glyph-meta"]') || root.querySelector<HTMLElement>(".glyph-meta");
+
+  if (!hasServerAnim) {
+    const tick0 = glyphFramesIdx.get(w.id) || 0;
+    const react0 = buildReactiveGlyphFrame(ctx, tick0);
+    if (metaEl) metaEl.textContent = react0.label;
+    drawGlyphMatrix(cv, react0.frame, ctx.meta.palette.fg, ctx.meta.palette.dim, ctx.meta.palette.accent, ctx.meta.dotShape);
+    if (ctx.meta.theme !== "eink" && !prefersReducedMotion()) {
+      const scheduleReactive = () => {
+        const curTick = (glyphFramesIdx.get(w.id) || 0) + 1;
+        const react = buildReactiveGlyphFrame(ctx, curTick);
+        const dur = Math.max(120, react.frame.durationMs || 320);
+        const t = window.setTimeout(() => {
+          if (!document.body.contains(cv)) {
+            glyphTimers.delete(w.id);
+            return;
+          }
+          glyphFramesIdx.set(w.id, curTick);
+          if (metaEl) metaEl.textContent = react.label;
+          drawGlyphMatrix(cv, react.frame, ctx.meta.palette.fg, ctx.meta.palette.dim, ctx.meta.palette.accent, ctx.meta.dotShape);
+          scheduleReactive();
+        }, dur);
+        glyphTimers.set(w.id, t);
+      };
+      scheduleReactive();
+    }
+    return true;
+  }
+
   if (metaEl) {
     metaEl.textContent = anim?.name ? anim.name.toUpperCase() : "16X16 GLYPH";
   }
 
   paintVisualMatrixCanvas(root, w, ctx);
 
-  const frames = anim && anim.frames && anim.frames.length ? anim.frames : [];
+  const frames = anim!.frames;
   if (frames.length > 1 && ctx.meta.theme !== "eink" && !prefersReducedMotion()) {
     const scheduleNext = () => {
       const curIdx = (glyphFramesIdx.get(w.id) || 0) % frames.length;
@@ -149,7 +287,12 @@ export function paintVisualMatrixCanvas(node: HTMLElement, w: MultiSpanWidget, c
     const cv = node.querySelector<HTMLCanvasElement>('canvas[data-role="glyph-matrix"]');
     if (!cv) return;
     const anim = ctx.state.glyphs[w.id] || ctx.state.glyphs["default"];
-    const frames = anim && anim.frames && anim.frames.length ? anim.frames : [DEFAULT_GLYPH_FRAME];
+    if (!anim || !anim.frames || !anim.frames.length) {
+      const react = buildReactiveGlyphFrame(ctx, glyphFramesIdx.get(w.id) || 0);
+      drawGlyphMatrix(cv, react.frame, ctx.meta.palette.fg, ctx.meta.palette.dim, ctx.meta.palette.accent, ctx.meta.dotShape);
+      return;
+    }
+    const frames = anim.frames;
     const idx = (glyphFramesIdx.get(w.id) || 0) % frames.length;
     drawGlyphMatrix(cv, frames[idx], ctx.meta.palette.fg, ctx.meta.palette.dim, ctx.meta.palette.accent, ctx.meta.dotShape);
   }

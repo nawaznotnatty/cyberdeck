@@ -50,6 +50,7 @@ export function createNotificationsController(store: AppStore): NotificationsCon
   const renderBadge = (): void => {
     const badge = document.getElementById("notifications-badge");
     const btn = document.getElementById("btn-notifications");
+    const menuDot = document.getElementById("deck-menu-dot");
     const unread = store.state.notifications.reduce((acc, n) => acc + (n.read ? 0 : 1), 0);
     if (badge) {
       if (unread > 0) {
@@ -59,6 +60,9 @@ export function createNotificationsController(store: AppStore): NotificationsCon
         badge.textContent = "";
         badge.classList.add("hidden");
       }
+    }
+    if (menuDot) {
+      menuDot.classList.toggle("hidden", unread <= 0);
     }
     if (btn) {
       btn.setAttribute(
@@ -263,7 +267,10 @@ export function createNotificationsController(store: AppStore): NotificationsCon
     const btn = document.getElementById("btn-notifications");
     if (btn) {
       btn.innerHTML = "";
-      btn.appendChild(createIcon("bell", 18));
+      btn.appendChild(createIcon("bell", 16));
+      const lbl = document.createElement("span");
+      lbl.textContent = "ALERTS";
+      btn.appendChild(lbl);
       const badge = document.createElement("span");
       badge.id = "notifications-badge";
       badge.className = "notif-badge mono hidden";

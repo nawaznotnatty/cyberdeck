@@ -89,7 +89,22 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     if (chromeHideTimer !== null) window.clearTimeout(chromeHideTimer);
     chromeHideTimer = window.setTimeout(() => {
       if (isOpen()) setChromeIdle(true);
-    }, 4500);
+    }, 5000);
+  };
+
+  const syncActionRing = (): void => {
+    const muteBtn = document.getElementById("btn-oled-mute");
+    const appBtn = document.getElementById("btn-oled-approve");
+    const denyBtn = document.getElementById("btn-oled-deny");
+    const muted = Boolean(store.state.audioState?.masterMuted);
+    if (muteBtn) {
+      muteBtn.textContent = muted ? "UNMUTE MIC" : "MUTE MIC";
+      muteBtn.classList.toggle("btn-crimson", muted);
+      muteBtn.setAttribute("aria-pressed", muted ? "true" : "false");
+    }
+    const hasPending = store.state.approvalQueue.length > 0;
+    if (appBtn) appBtn.classList.toggle("hidden", !hasPending);
+    if (denyBtn) denyBtn.classList.toggle("hidden", !hasPending);
   };
 
   const renderSlideDots = (): void => {
@@ -131,6 +146,7 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     const dim = "#1F1F1F";
 
     syncNightDim();
+    syncActionRing();
 
     const clockCanvas = document.getElementById("oled-clock") as HTMLCanvasElement | null;
     if (clockCanvas && (slide === "clock" || force)) {
@@ -281,6 +297,7 @@ export function createAmbientController(store: AppStore, onRequestClose: () => v
     const cur = manualDimOverride !== null ? manualDimOverride : isNightHours(new Date());
     manualDimOverride = !cur;
     syncNightDim();
+    syncActionRing();
   };
 
   const onOpen = (): void => {

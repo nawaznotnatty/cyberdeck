@@ -130,7 +130,7 @@ export const agentTileRenderer: TileRenderer = {
     }
 
     const msg = document.createElement("div");
-    msg.className = "mono tiny muted agent-msg";
+    msg.className = "prose-line muted agent-msg";
     msg.textContent = st.message || "";
     const bar = document.createElement("canvas");
     bar.className = "agent-seg-canvas";
@@ -148,15 +148,15 @@ export const agentTileRenderer: TileRenderer = {
       const frag = document.createDocumentFragment();
       for (const step of st.steps.slice(-5)) {
         const sr = document.createElement("div");
-        sr.className = "agent-step-row mono tiny";
+        sr.className = "agent-step-row";
         const sd = document.createElement("span");
         const sLow = String(step.status || "info").toLowerCase();
         sd.className = "list-dot" + (sLow === "error" ? " down" : sLow === "running" ? "" : " muted-dot");
         const sl = document.createElement("span");
-        sl.className = "list-row-name";
+        sl.className = "list-row-name prose-line-sm";
         sl.textContent = step.label;
         const ss = document.createElement("span");
-        ss.className = "agent-step-st" + (sLow === "error" ? " hot" : "");
+        ss.className = "agent-step-st mono tiny micro-demoted" + (sLow === "error" ? " hot" : "");
         ss.textContent = sLow.toUpperCase();
         sr.appendChild(sd);
         sr.appendChild(sl);

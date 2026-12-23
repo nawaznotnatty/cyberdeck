@@ -69,6 +69,29 @@ export function paintTileCanvases(
   }
 }
 
+const INSTRUMENT_TYPES = new Set([
+  "clock",
+  "sparkline",
+  "gauge",
+  "dial",
+  "tally_vu",
+  "media",
+  "safety_switch",
+  "wol",
+  "core_matrix",
+  "glyph_matrix",
+  "split_flap",
+  "beacon",
+  "mirror",
+  "mirror_watch",
+  "fleet_swimlane",
+  "meeting_bar",
+]);
+
+function resolveBaseTier(type: string): "instrument" | "utility" {
+  return INSTRUMENT_TYPES.has(type) ? "instrument" : "utility";
+}
+
 export function buildTile(w: MultiSpanWidget, ctx: TileContext): HTMLElement {
   if (w.type === "button" || w.type === "toggle") {
     return actionTileRenderer.build(w, ctx);
@@ -102,6 +125,7 @@ export function buildTile(w: MultiSpanWidget, ctx: TileContext): HTMLElement {
             : "");
   card.dataset.id = w.id;
   card.dataset.type = w.type;
+  card.dataset.tier = resolveBaseTier(w.type);
   if (w.type === "gauge") {
     card.dataset.metric = String(w.config?.metric || "mem");
   }

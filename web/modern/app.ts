@@ -13,6 +13,7 @@ import { isSoundpackEnabled, toggleSoundpack } from "./soundpack";
 import { createSplitPaneController } from "./split-pane";
 import { createAppStore, getTheme, getViewportProfile, setRuntimeThemePack } from "./store";
 import { createThemeStudioController } from "./theme-studio";
+import { createEventTickerController } from "./ticker";
 import { renderClocks, updateLiveMeters } from "./tiles/telemetry-tiles";
 import { createTransportController, TransportController } from "./transport";
 import { el, notifyAppRuntimeReady, openOpsTab, showToast } from "./ui";
@@ -57,6 +58,7 @@ function bootstrap(): void {
   transport = createTransportController(store, client, { modals, pairing, editor });
 
   const ambient = createAmbientController(store, () => modals.closeAOD());
+  const ticker = createEventTickerController();
   const fleet = createFleetController(
     store,
     client,
@@ -81,10 +83,16 @@ function bootstrap(): void {
       transport.patchTilesByType("meeting_bar");
       transport.patchTilesByType("core_matrix");
       transport.patchTilesByType("glyph_matrix");
+    },
+    (previewDeck, activePageId) => {
+      store.state.deck = previewDeck;
+      if (activePageId) store.state.activePageId = activePageId;
+      transport.renderDeck();
     }
   );
 
   modals.setAmbient(ambient);
+  modals.setOnEvent((src, msg) => ticker.push(src, msg));
   modals.setOnArmChanged(() => {
     transport.patchTilesByType("safety_switch");
     transport.patchTilesByType("wol");
@@ -126,6 +134,7 @@ function bootstrap(): void {
   transport.setAmbient(ambient);
   transport.setNotifications(notifications);
   transport.setSplitPane(splitPane);
+  transport.setOnEvent((src, msg) => ticker.push(src, msg));
 
   mountWordmarks();
   refreshNativeBadges();
@@ -155,20 +164,74 @@ function bootstrap(): void {
       if (ctrlPage) transport.switchPage(ctrlPage.id, false);
     };
   }
-  el("btn-edit").innerHTML = "";
-  el("btn-edit").appendChild(createIcon("edit", 18));
-  el("btn-legacy").innerHTML = "";
-  el("btn-legacy").appendChild(createIcon("legacy", 18));
+  setBtnContent(el("btn-edit"), "edit", "EDIT");
+  setBtnContent(el("btn-legacy"), "legacy", "LEGACY");
   const studioBtn = document.getElementById("btn-theme-studio");
   if (studioBtn) {
     studioBtn.innerHTML = "";
     studioBtn.appendChild(createIcon("sliders", 18));
   }
+  const deckStudioBtn = document.getElementById("btn-deck-theme-studio");
+  if (deckStudioBtn) {
+    setBtnContent(deckStudioBtn, "sliders", "STUDIO");
+    deckStudioBtn.onclick = () => {
+      closeDeckDrawer();
+      themeStudio.open();
+    };
+  }
   const qrBtn = document.getElementById("btn-qr-share");
   if (qrBtn) {
-    qrBtn.innerHTML = "";
-    qrBtn.appendChild(createIcon("qr", 18));
-    qrBtn.onclick = () => modals.openQRShareModal();
+    setBtnContent(qrBtn, "qr", "QR SHARE");
+    qrBtn.onclick = () => {
+      closeDeckDrawer();
+      modals.openQRShareModal();
+    };
+  }
+  const tickerToggleBtn = document.getElementById("btn-ticker-toggle");
+  if (tickerToggleBtn) {
+    tickerToggleBtn.onclick = () => {
+      nativeVibrate(10);
+      ticker.toggle();
+    };
+  }
+  const showcaseBtn = document.getElementById("btn-showcase-toggle");
+  if (showcaseBtn) {
+    showcaseBtn.onclick = () => {
+      nativeVibrate(10);
+      themeStudio.toggleShowcaseFrame();
+      closeDeckDrawer();
+    };
+  }
+
+  const deckMenuBtn = document.getElementById("btn-deck-menu");
+  const deckDrawer = document.getElementById("deck-drawer");
+  const closeDeckDrawer = (): void => {
+    if (!deckDrawer || !deckMenuBtn) return;
+    deckDrawer.classList.add("hidden");
+    deckMenuBtn.setAttribute("aria-expanded", "false");
+  };
+  if (deckMenuBtn && deckDrawer) {
+    deckMenuBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      modals.closeThemeMenu({ immediate: true });
+      const open = deckDrawer.classList.contains("hidden");
+      deckDrawer.classList.toggle("hidden", !open);
+      deckMenuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    document.addEventListener("click", (ev) => {
+      if (!deckDrawer.classList.contains("hidden") && !deckDrawer.contains(ev.target as Node) && ev.target !== deckMenuBtn && !deckMenuBtn.contains(ev.target as Node)) {
+        closeDeckDrawer();
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closeDeckDrawer();
+    });
+    for (const id of ["btn-ops", "btn-notifications", "btn-split-pane", "btn-edit"]) {
+      const targetBtn = document.getElementById(id);
+      if (targetBtn) {
+        targetBtn.addEventListener("click", () => closeDeckDrawer());
+      }
+    }
   }
   const soundBtn = document.getElementById("btn-sound");
   syncSoundButton(soundBtn);
@@ -189,6 +252,7 @@ function bootstrap(): void {
   modals.initListeners();
   ambient.initListeners();
   themeStudio.initListeners();
+  ticker.init();
   setRuntimeThemePack(store.state.activeThemePack);
   editor.initListeners();
   transport.initListeners();

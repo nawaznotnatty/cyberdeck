@@ -8,7 +8,12 @@
   <link rel="stylesheet" href="/app/styles.css" />
 </head>
 <body>
+  <div id="fx-overlay" class="fx-overlay" aria-hidden="true"></div>
   <div id="edge-pulse" class="edge-pulse" aria-hidden="true"></div>
+  <div id="showcase-bezel-meta" class="showcase-bezel-meta mono tiny hidden" aria-hidden="true">
+    <span><span class="live-dot" aria-hidden="true"></span> CYBERDECK // HARDWARE SHOWCASE</span>
+    <span id="showcase-bezel-theme">DARK</span>
+  </div>
   <a href="#deck-grid" class="skip-link mono tiny">Skip to deck controls</a>
   <div id="approval-banner" class="approval-banner hidden" role="alert">
     <div class="approval-main">
@@ -87,29 +92,55 @@
         <div class="tabs-cluster">
           <nav id="page-tabs" class="tabs" role="tablist" aria-label="Deck pages"></nav>
           <div id="fleet-switcher" class="fleet-switcher hidden" role="group" aria-label="Fleet host switcher"></div>
-          <button id="btn-sync-host" class="btn btn-pill btn-sync-host" type="button" title="Sync active page to host (requires ops:admin + ARMED)" aria-label="Sync active page to host">SYNC HOST</button>
+        </div>
+        <div class="topbar-interlock" role="group" aria-label="Connection and safety interlock">
+          <span id="conn-badge" class="mono conn-text" role="status" aria-live="polite">OFFLINE</span>
+          <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false" aria-label="Toggle ops interlock" title="Toggle ops interlock">LOCKED</button>
         </div>
         <div class="topbar-right">
-          <div class="topbar-interlock" role="group" aria-label="Connection and safety interlock">
-            <span id="conn-badge" class="mono conn-text" role="status" aria-live="polite">OFFLINE</span>
-            <button id="btn-arm" class="btn btn-arm btn-pill" type="button" aria-pressed="false" aria-label="Toggle ops interlock" title="Toggle ops interlock">LOCKED</button>
-          </div>
           <button id="btn-cmd-palette" class="btn btn-pill" type="button" aria-label="Open command palette" title="Command Palette (Ctrl+K)">CMD</button>
-          <button id="btn-ops" class="btn btn-pill" type="button" aria-label="Open Host Diagnostics" title="Doctor, Audit Logs &amp; E-Ink Simulator">DIAG</button>
-          <button id="btn-notifications" class="btn btn-circle btn-notif" type="button" aria-label="Notifications" title="Notification History"></button>
-          <button id="btn-split-pane" class="btn btn-circle btn-split-pane-toggle" type="button" aria-label="Toggle split-pane workspace" title="Toggle Split-Pane Workspace" aria-pressed="false"></button>
-          <button id="btn-sound" class="btn btn-pill" type="button" aria-pressed="false" aria-label="Toggle tactile audio feedback" title="Toggle tactile audio feedback">SFX</button>
+          <button id="btn-oled" class="btn btn-circle" type="button" title="Ambient Standby Carousel (AOD)" aria-label="Ambient standby carousel"></button>
           <div class="theme-picker">
             <button id="btn-theme" class="btn btn-pill" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="theme-menu" aria-label="Select theme" title="Select theme">DARK</button>
             <div id="theme-menu" class="theme-menu hidden" role="menu" aria-label="Theme presets"></div>
           </div>
-          <button id="btn-qr-share" class="btn btn-circle" type="button" title="Share text or file via QR" aria-label="Open QR Share"></button>
-          <button id="btn-oled" class="btn btn-circle" type="button" title="Ambient Standby Carousel (AOD)" aria-label="Ambient standby carousel"></button>
-          <button id="btn-edit" class="btn btn-circle" type="button" title="Edit Deck Layout" aria-label="Edit deck layout" aria-pressed="false"></button>
-          <button id="btn-legacy" class="btn btn-circle" type="button" title="Switch to Legacy ES5 UI" aria-label="Switch to Legacy ES5 UI"></button>
+          <div class="deck-menu-wrap">
+            <button id="btn-deck-menu" class="btn btn-pill btn-deck-menu" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="deck-drawer" aria-label="Open Deck system menu" title="Deck utilities &amp; system tools">
+              <span>DECK</span>
+              <span id="deck-menu-dot" class="deck-menu-dot hidden" aria-hidden="true"></span>
+            </button>
+            <div id="deck-drawer" class="deck-drawer hidden" role="region" aria-label="Deck utilities and system menu">
+              <div class="deck-drawer-head mono tiny muted">
+                <span>DECK // SYSTEM</span>
+                <span class="deck-serial">UNIT CD-01</span>
+              </div>
+              <div class="deck-drawer-grid">
+                <button id="btn-sync-host" class="btn btn-pill deck-drawer-btn" type="button" title="Sync active page to host (requires ops:admin + ARMED)" aria-label="Sync active page to host">SYNC HOST</button>
+                <button id="btn-ops" class="btn btn-pill deck-drawer-btn" type="button" aria-label="Open Host Diagnostics" title="Doctor, Audit Logs &amp; E-Ink Simulator">DIAG</button>
+                <button id="btn-notifications" class="btn btn-pill btn-notif deck-drawer-btn" type="button" aria-label="Notifications" title="Notification History"></button>
+                <button id="btn-split-pane" class="btn btn-pill btn-split-pane-toggle deck-drawer-btn" type="button" aria-label="Toggle split-pane workspace" title="Toggle Split-Pane Workspace" aria-pressed="false"></button>
+                <button id="btn-sound" class="btn btn-pill deck-drawer-btn" type="button" aria-pressed="false" aria-label="Toggle tactile audio feedback" title="Toggle tactile audio feedback">SFX</button>
+                <button id="btn-qr-share" class="btn btn-pill deck-drawer-btn" type="button" title="Share text or file via QR" aria-label="Open QR Share"></button>
+                <button id="btn-edit" class="btn btn-pill deck-drawer-btn" type="button" title="Edit Deck Layout" aria-label="Edit deck layout" aria-pressed="false"></button>
+                <button id="btn-deck-theme-studio" class="btn btn-pill deck-drawer-btn" type="button" title="Open Theme Studio &amp; Deck Card" aria-label="Open Theme Studio">STUDIO</button>
+                <button id="btn-ticker-toggle" class="btn btn-pill deck-drawer-btn" type="button" aria-pressed="false" title="Toggle mechanical split-flap event ticker">TICKER</button>
+                <button id="btn-showcase-toggle" class="btn btn-pill deck-drawer-btn" type="button" aria-pressed="false" title="Toggle clean screenshot showcase frame">FRAME</button>
+                <button id="btn-legacy" class="btn btn-pill deck-drawer-btn" type="button" title="Switch to Legacy ES5 UI" aria-label="Switch to Legacy ES5 UI"></button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </header>
+
+    <div id="global-ticker" class="global-ticker hidden" role="status" aria-live="polite" aria-label="Live event ticker">
+      <div class="global-ticker-inner">
+        <span class="ticker-kicker mono tiny"><span class="live-dot" aria-hidden="true"></span><span id="ticker-source">SYS</span></span>
+        <div id="ticker-cells" class="split-flap-row ticker-cells" aria-hidden="true"></div>
+        <span id="ticker-sr" class="sr-only"></span>
+        <span id="ticker-time" class="ticker-time mono tiny muted">--:--</span>
+      </div>
+    </div>
 
     <section id="satellite-strip" class="satellite-strip hidden" aria-label="Satellite edge nodes">
       <div id="satellite-strip-inner" class="satellite-strip-inner"></div>
@@ -186,11 +217,14 @@
   </div>
 
   <div id="theme-studio-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Theme Studio">
-    <div class="modal-card">
+    <div class="modal-card modal-card-wide">
       <div class="modal-head">
-        <span class="mono"><strong>THEME STUDIO</strong> // ACCENTS &amp; DECK CARD</span>
+        <span class="mono"><strong>THEME STUDIO</strong> // PASSPORT, FX &amp; PRESETS</span>
         <button id="btn-ts-close" class="btn btn-pill" type="button">CLOSE</button>
       </div>
+      <div id="ts-passport-preview" class="ts-passport" role="region" aria-label="Live Deck Card hardware passport preview"></div>
+      <span class="field-label ts-section-lbl">SHOWCASE LAYOUT PRESETS (LIVE PREVIEW)</span>
+      <div id="ts-showcase-presets" class="ts-presets-row"></div>
       <div class="ts-grid">
         <label class="editor-field">
           <span class="editor-field-lbl">BASE THEME</span>
@@ -220,6 +254,15 @@
         </label>
       </div>
       <div class="editor-field">
+        <span class="editor-field-lbl">OPT-IN HARDWARE FX (DEFAULT OFF · DISABLED IN E-INK)</span>
+        <div id="ts-fx-row" class="ts-presets-row" role="group" aria-label="Hardware overlay effects">
+          <button type="button" class="btn btn-pill ts-fx-btn" data-fx="none" aria-pressed="true">NONE</button>
+          <button type="button" class="btn btn-pill ts-fx-btn" data-fx="scanlines" aria-pressed="false">SCANLINES</button>
+          <button type="button" class="btn btn-pill ts-fx-btn" data-fx="grain" aria-pressed="false">GRAIN</button>
+          <button type="button" class="btn btn-pill ts-fx-btn" data-fx="phosphor" aria-pressed="false">PHOSPHOR</button>
+        </div>
+      </div>
+      <div class="editor-field">
         <span class="editor-field-lbl">ACCENT PRESETS</span>
         <div id="ts-accent-presets" class="ts-presets-row"></div>
       </div>
@@ -242,6 +285,7 @@
       <div class="modal-actions-row">
         <button id="btn-export-card-svg" class="btn btn-crimson btn-pill" type="button">EXPORT DECK CARD (SVG)</button>
         <button id="btn-export-card-png" class="btn btn-pill" type="button">EXPORT DECK CARD (PNG)</button>
+        <button id="btn-ts-showcase-frame" class="btn btn-pill" type="button" aria-pressed="false">SHOWCASE FRAME</button>
       </div>
       <p id="ts-status" class="mono tiny muted" role="status" aria-live="polite"></p>
     </div>
@@ -351,15 +395,21 @@
         <canvas id="oled-sys-banner" width="340" height="56" role="img" aria-label="Host CPU summary"></canvas>
         <p id="oled-sys-stats" class="mono tiny muted oled-sys-stats">ENV // NOMINAL</p>
       </div>
+      <div id="oled-action-ring" class="oled-action-ring oled-chrome" role="toolbar" aria-label="Quick standby actions">
+        <button id="btn-oled-mute" class="btn btn-pill oled-ring-btn" type="button">MUTE MIC</button>
+        <button id="btn-oled-next-track" class="btn btn-pill oled-ring-btn" type="button">NEXT TRACK</button>
+        <button id="btn-oled-deny" class="btn btn-pill oled-ring-btn oled-ring-urgent hidden" type="button">DENY MCP</button>
+        <button id="btn-oled-approve" class="btn btn-crimson btn-pill oled-ring-btn oled-ring-urgent hidden" type="button">APPROVE MCP</button>
+        <button id="btn-oled-ring-wake" class="btn btn-inverted btn-pill oled-ring-btn" type="button">WAKE</button>
+      </div>
       <div id="oled-slide-dots" class="oled-slide-dots oled-chrome" role="tablist" aria-label="Standby slides"></div>
       <div class="oled-controls oled-chrome">
         <button id="btn-oled-prev" class="btn btn-pill" type="button">PREV</button>
         <button id="btn-oled-dim" class="btn btn-pill" type="button" aria-pressed="false">NIGHT DIM: AUTO</button>
         <button id="btn-oled-next" class="btn btn-pill" type="button">NEXT</button>
-        <button id="btn-oled-wake" class="btn btn-inverted btn-pill" type="button">WAKE</button>
       </div>
       <p id="oled-kiosk-meta" class="mono tiny muted aod-hint oled-chrome hidden"></p>
-      <p class="mono tiny muted aod-hint oled-chrome">TAP STAGE FOR CONTROLS // WAKE TO EXIT</p>
+      <p class="mono tiny muted aod-hint oled-chrome">TAP STAGE TO PEEK QUICK ACTIONS // 5S AUTO-DIM</p>
     </div>
   </div>
 

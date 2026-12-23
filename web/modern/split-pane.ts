@@ -412,8 +412,7 @@ export function createSplitPaneController(
   const initListeners = (): void => {
     const topBtn = document.getElementById("btn-split-pane");
     if (topBtn) {
-      topBtn.innerHTML = "";
-      topBtn.appendChild(createIcon("layout", 18));
+      setBtnContent(topBtn, "layout", "SPLIT");
       topBtn.onclick = () => {
         nativeVibrate(12);
         toggle();

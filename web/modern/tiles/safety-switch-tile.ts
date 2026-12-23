@@ -38,13 +38,14 @@ export const safetySwitchTilesRenderer: TileRenderer = {
     statusBar.appendChild(targetMeta);
 
     const guardChamber = document.createElement("div");
-    guardChamber.className = "safety-chamber";
+    guardChamber.className = "safety-chamber" + (uncovered ? " is-open" : "");
 
     const fireBtn = document.createElement("button");
     fireBtn.type = "button";
     const canFire = uncovered && hasArm;
     fireBtn.className = "btn safety-fire-btn" + (canFire ? " btn-crimson" : "");
     fireBtn.disabled = !uncovered;
+    fireBtn.tabIndex = uncovered ? 0 : -1;
     setBtnContent(
       fireBtn,
       hasArm ? "unlock" : "lock",

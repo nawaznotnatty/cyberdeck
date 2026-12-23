@@ -39,6 +39,7 @@ export interface ModalsController {
   setAmbient(amb: AmbientController): void;
   setOnArmChanged(fn: () => void): void;
   setOnOpenThemeStudio(fn: () => void): void;
+  setOnEvent(fn: (source: string, message: string) => void): void;
   renderThemeMenu(): void;
   toggleThemeMenu(): void;
   closeThemeMenu(opts?: { immediate?: boolean }): void;
@@ -60,6 +61,9 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
   let ambientCtrl: AmbientController | null = null;
   let onArmChangedCb: (() => void) | null = null;
   let onOpenThemeStudioCb: (() => void) | null = null;
+  let onEventCb: ((source: string, message: string) => void) | null = null;
+  let armCountdownTimer: number | null = null;
+  let armExpiresAtMs = 0;
   let lastPayloadApprovalId = "";
   let payloadExpanded = false;
   let approvalHoveredOrFocused = false;
@@ -78,6 +82,26 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
   const setOnOpenThemeStudio = (fn: () => void): void => {
     onOpenThemeStudioCb = fn;
   };
+  const setOnEvent = (fn: (source: string, message: string) => void): void => {
+    onEventCb = fn;
+  };
+
+  const triggerArmPulse = (): void => {
+    const pulse = document.getElementById("edge-pulse");
+    if (!pulse) return;
+    pulse.classList.add("is-arm-burst");
+    window.setTimeout(() => {
+      pulse.classList.remove("is-arm-burst");
+    }, 240);
+  };
+
+  const renderArmCountdown = (): void => {
+    const btn = document.getElementById("btn-arm");
+    if (!btn || !store.state.armToken || !armExpiresAtMs) return;
+    const rem = Math.max(0, Math.ceil((armExpiresAtMs - Date.now()) / 1000));
+    const ss = String(rem).padStart(2, "0");
+    setBtnContent(btn, "unlock", `ARMED // 00:${ss}`, true);
+  };
 
   const applyTheme = (next: string): void => {
     document.documentElement.setAttribute("data-theme", next);
@@ -94,6 +118,9 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     updateLiveMeters(store);
     syncVinylAnimation(store);
     renderThemeMenu();
+    const bezelTheme = document.getElementById("showcase-bezel-theme");
+    if (bezelTheme) bezelTheme.textContent = next.toUpperCase();
+    if (onEventCb) onEventCb("THEME", `SWITCHED TO ${next.toUpperCase()}`);
   };
 
   const closeThemeMenu = (opts?: { immediate?: boolean }): void => {
@@ -539,15 +566,22 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
   };
 
   const resetArmUI = (): void => {
+    const wasArmed = Boolean(store.state.armToken);
     store.state.armToken = "";
+    armExpiresAtMs = 0;
     if (store.state.armTimer !== null) {
       window.clearTimeout(store.state.armTimer);
       store.state.armTimer = null;
+    }
+    if (armCountdownTimer !== null) {
+      window.clearInterval(armCountdownTimer);
+      armCountdownTimer = null;
     }
     const btn = el("btn-arm");
     setBtnContent(btn, "lock", "LOCKED", true);
     btn.setAttribute("aria-pressed", "false");
     btn.classList.remove("armed");
+    if (wasArmed && onEventCb) onEventCb("LOCK", "OPS INTERLOCK LOCKED");
     if (onArmChangedCb) onArmChangedCb();
   };
 
@@ -563,12 +597,26 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     }
     const applyArmed = (armToken: string): void => {
       playSound("arm");
+      triggerArmPulse();
       store.state.armToken = armToken;
-      setBtnContent(btn, "unlock", "ARMED", true);
+      armExpiresAtMs = Date.now() + 28000;
+      renderArmCountdown();
       btn.setAttribute("aria-pressed", "true");
       btn.classList.add("armed");
+      if (onEventCb) onEventCb("ARM", "OPS INTERLOCK ARMED // 28S");
       if (onArmChangedCb) onArmChangedCb();
       if (store.state.armTimer !== null) window.clearTimeout(store.state.armTimer);
+      if (armCountdownTimer !== null) window.clearInterval(armCountdownTimer);
+      armCountdownTimer = window.setInterval(() => {
+        if (!store.state.armToken) {
+          if (armCountdownTimer !== null) {
+            window.clearInterval(armCountdownTimer);
+            armCountdownTimer = null;
+          }
+          return;
+        }
+        renderArmCountdown();
+      }, 1000);
       store.state.armTimer = window.setTimeout(() => {
         resetArmUI();
       }, 28000);
@@ -655,9 +703,68 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     el("btn-oled").onclick = openAOD;
     el("oled-screen").onclick = (ev) => {
       const target = ev.target as HTMLElement;
-      if (target && target.closest(".oled-controls, .oled-slide-dots")) return;
+      if (target && target.closest(".oled-controls, .oled-slide-dots, .oled-action-ring")) return;
       if (ambientCtrl) ambientCtrl.revealChrome();
     };
+    const oledMuteBtn = document.getElementById("btn-oled-mute");
+    if (oledMuteBtn) {
+      oledMuteBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        nativeVibrate(12);
+        const nextMuted = !store.state.audioState.masterMuted;
+        client.sendCommand("audio.set", "master", { muted: nextMuted }, (err) => {
+          if (err) {
+            showToast("Mute failed: " + err.message, "error");
+            return;
+          }
+          store.state.audioState.masterMuted = nextMuted;
+          if (ambientCtrl) {
+            ambientCtrl.revealChrome();
+            ambientCtrl.render(true);
+          }
+        });
+      };
+    }
+    const oledNextBtn = document.getElementById("btn-oled-next-track");
+    if (oledNextBtn) {
+      oledNextBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        nativeVibrate(12);
+        client.sendCommand("media.cmd", "Next", {}, (err) => {
+          if (err) showToast("Next track failed: " + err.message, "error");
+          if (ambientCtrl) ambientCtrl.revealChrome();
+        });
+      };
+    }
+    const oledApproveBtn = document.getElementById("btn-oled-approve");
+    if (oledApproveBtn) {
+      oledApproveBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        respondApproval(true);
+        if (ambientCtrl) {
+          ambientCtrl.revealChrome();
+          ambientCtrl.render(true);
+        }
+      };
+    }
+    const oledDenyBtn = document.getElementById("btn-oled-deny");
+    if (oledDenyBtn) {
+      oledDenyBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        respondApproval(false);
+        if (ambientCtrl) {
+          ambientCtrl.revealChrome();
+          ambientCtrl.render(true);
+        }
+      };
+    }
+    const oledRingWake = document.getElementById("btn-oled-ring-wake");
+    if (oledRingWake) {
+      oledRingWake.onclick = (ev) => {
+        ev.stopPropagation();
+        closeAOD();
+      };
+    }
     el("oled-screen").onkeydown = (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();
@@ -820,6 +927,7 @@ export function createModalsController(store: AppStore, client: CyberdeckClient)
     setAmbient,
     setOnArmChanged,
     setOnOpenThemeStudio,
+    setOnEvent,
     renderThemeMenu,
     toggleThemeMenu,
     closeThemeMenu,

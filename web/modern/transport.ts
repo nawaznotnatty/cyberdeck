@@ -60,6 +60,7 @@ export interface TransportController {
   setAmbient(ambient: AmbientController): void;
   setNotifications(notifications: NotificationsController): void;
   setSplitPane(splitPane: SplitPaneController): void;
+  setOnEvent(fn: (source: string, message: string) => void): void;
   syncTopbarTallyAndPulse(): void;
   loadInitialState(): void;
   handleEnvelope(env: WireEnvelope): void;
@@ -91,6 +92,7 @@ export function createTransportController(
   let ambientCtrl: AmbientController | null = null;
   let notificationsCtrl: NotificationsController | null = null;
   let splitPaneCtrl: SplitPaneController | null = null;
+  let onEventCb: ((source: string, message: string) => void) | null = null;
 
   const setFleet = (fleet: FleetController): void => {
     fleetCtrl = fleet;
@@ -103,6 +105,9 @@ export function createTransportController(
   };
   const setSplitPane = (splitPane: SplitPaneController): void => {
     splitPaneCtrl = splitPane;
+  };
+  const setOnEvent = (fn: (source: string, message: string) => void): void => {
+    onEventCb = fn;
   };
 
   const syncTopbarTallyAndPulse = (): void => {
@@ -577,8 +582,30 @@ export function createTransportController(
     const gridFrag = document.createDocumentFragment();
     const ctx = getTileContext();
     const widgets = getResolvedPageWidgets(store.state);
+    const heroPriority = ["fleet_swimlane", "agent_status", "mirror", "sparkline", "tally_vu", "clock"];
+    let heroId = "";
+    for (const t of heroPriority) {
+      const hit = widgets.find((w) => w.type === t);
+      if (hit) {
+        heroId = hit.id;
+        break;
+      }
+    }
     for (let i = 0; i < widgets.length; i++) {
-      gridFrag.appendChild(buildTile(widgets[i], ctx));
+      const node = buildTile(widgets[i], ctx);
+      if (heroId && widgets[i].id === heroId && node.dataset) {
+        node.dataset.tier = "hero";
+        const head = node.querySelector<HTMLElement>(".tile-head");
+        if (head && !head.querySelector(".tile-serial")) {
+          const serial = document.createElement("span");
+          serial.className = "tile-serial mono micro-demoted";
+          serial.textContent = "UNIT // CD-01";
+          const badges = head.querySelector(".tile-head-badges");
+          if (badges) head.insertBefore(serial, badges);
+          else head.appendChild(serial);
+        }
+      }
+      gridFrag.appendChild(node);
     }
     grid.appendChild(gridFrag);
 
@@ -1013,7 +1040,14 @@ export function createTransportController(
             });
           }
           patchTilesByType("beacon");
+          patchTilesByType("glyph_matrix");
           syncTopbarTallyAndPulse();
+          if (onEventCb) {
+            onEventCb(
+              "BUILD",
+              `${String(env.payload.state || "UPDATE").toUpperCase()} ${String(env.payload.command || tid)}`.slice(0, 36)
+            );
+          }
         }
         break;
       case "obs.updated":
@@ -1048,6 +1082,12 @@ export function createTransportController(
         if (env.payload) {
           s.gitStatus = env.payload;
           patchTilesByType("git_status");
+          if (onEventCb && env.payload.available) {
+            onEventCb(
+              "GIT",
+              `${env.payload.repo || "REPO"}@${env.payload.branch || "HEAD"} +${env.payload.insertions || 0}/-${env.payload.deletions || 0}`
+            );
+          }
         }
         break;
       case "satellite.updated":
@@ -1067,7 +1107,14 @@ export function createTransportController(
           patchTilesByType("agent_status");
           patchTilesByType("fleet_swimlane");
           patchTilesByType("split_flap");
+          patchTilesByType("glyph_matrix");
           syncTopbarTallyAndPulse();
+          if (onEventCb) {
+            onEventCb(
+              "AGENT",
+              `${String(env.payload.agentName || env.payload.tileId).slice(0, 12)} ${String(env.payload.state || "").toUpperCase()} ${Math.round(env.payload.progress || 0)}%`
+            );
+          }
           if (splitPaneCtrl && s.splitPaneMode === "fleet") splitPaneCtrl.refreshIfOpen();
         }
         break;
@@ -1215,6 +1262,7 @@ export function createTransportController(
     setAmbient,
     setNotifications,
     setSplitPane,
+    setOnEvent,
     syncTopbarTallyAndPulse,
     loadInitialState,
     handleEnvelope,

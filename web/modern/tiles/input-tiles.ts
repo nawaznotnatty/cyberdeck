@@ -239,8 +239,24 @@ export function mountTouchpadControls(host: HTMLElement, opts: TouchpadControlsO
     host.appendChild(hotkeysRow);
   }
 
+  const drawerToggleRow = document.createElement("div");
+  drawerToggleRow.className = "touchpad-drawer-toggles";
+  const kbToggle = document.createElement("button");
+  kbToggle.type = "button";
+  kbToggle.className = "btn btn-pill";
+  kbToggle.setAttribute("aria-expanded", "false");
+  kbToggle.textContent = "KEYBOARD";
+  const clipToggle = document.createElement("button");
+  clipToggle.type = "button";
+  clipToggle.className = "btn btn-pill";
+  clipToggle.setAttribute("aria-expanded", "false");
+  clipToggle.textContent = "CLIPBOARD";
+  drawerToggleRow.appendChild(kbToggle);
+  drawerToggleRow.appendChild(clipToggle);
+  host.appendChild(drawerToggleRow);
+
   const kbRow = document.createElement("div");
-  kbRow.className = "fader-row";
+  kbRow.className = "fader-row hidden";
   const kbInp = document.createElement("input");
   kbInp.id = opts.kbInputId;
   kbInp.className = "input mono";
@@ -274,7 +290,7 @@ export function mountTouchpadControls(host: HTMLElement, opts: TouchpadControlsO
   host.appendChild(kbRow);
 
   const clipBox = document.createElement("div");
-  clipBox.className = "clip-sync-box";
+  clipBox.className = "clip-sync-box hidden";
   const clipInp = document.createElement("input");
   clipInp.id = opts.clipInputId;
   clipInp.className = "input mono";
@@ -329,6 +345,21 @@ export function mountTouchpadControls(host: HTMLElement, opts: TouchpadControlsO
   clipBox.appendChild(clipInp);
   clipBox.appendChild(clipBtns);
   host.appendChild(clipBox);
+
+  kbToggle.onclick = () => {
+    const open = kbRow.classList.contains("hidden");
+    kbRow.classList.toggle("hidden", !open);
+    kbToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    kbToggle.classList.toggle("btn-inverted", open);
+    if (open) kbInp.focus();
+  };
+  clipToggle.onclick = () => {
+    const open = clipBox.classList.contains("hidden");
+    clipBox.classList.toggle("hidden", !open);
+    clipToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    clipToggle.classList.toggle("btn-inverted", open);
+    if (open) clipInp.focus();
+  };
 }
 
 export const inputTilesRenderer: TileRenderer = {

@@ -61,6 +61,31 @@ function populateProfileButtons(
   bar.appendChild(frag);
 }
 
+const LED_LADDER_SEGS = 20;
+
+function createLedLadder(pct: number): HTMLElement {
+  const ladder = document.createElement("div");
+  ladder.className = "led-ladder";
+  ladder.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < LED_LADDER_SEGS; i++) {
+    const seg = document.createElement("span");
+    seg.className = "led-seg" + (i >= 16 ? " is-hot-zone" : "");
+    ladder.appendChild(seg);
+  }
+  updateLedLadder(ladder, pct);
+  return ladder;
+}
+
+function updateLedLadder(ladder: HTMLElement | null, pct: number): void {
+  if (!ladder) return;
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  const lit = Math.round((clamped / 100) * LED_LADDER_SEGS);
+  const segs = ladder.children;
+  for (let i = 0; i < segs.length; i++) {
+    segs[i].classList.toggle("is-lit", i < lit);
+  }
+}
+
 function buildAudioProfileControls(ctx: TileContext): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = "audio-profiles-wrap";
@@ -68,9 +93,15 @@ function buildAudioProfileControls(ctx: TileContext): HTMLElement {
   const head = document.createElement("div");
   head.className = "audio-profiles-head";
   const lbl = document.createElement("span");
-  lbl.className = "mono tiny muted";
+  lbl.className = "mono tiny muted micro-demoted";
   lbl.dataset.role = "audio-profile-label";
+  const snapToggle = document.createElement("button");
+  snapToggle.type = "button";
+  snapToggle.className = "btn btn-pill audio-snap-toggle";
+  snapToggle.setAttribute("aria-expanded", "false");
+  snapToggle.textContent = "+ SNAPSHOT";
   head.appendChild(lbl);
+  head.appendChild(snapToggle);
 
   const bar = document.createElement("div");
   bar.className = "audio-profiles-bar";
@@ -78,7 +109,17 @@ function buildAudioProfileControls(ctx: TileContext): HTMLElement {
   populateProfileButtons(bar, lbl, ctx);
 
   const snapRow = document.createElement("div");
-  snapRow.className = "audio-snapshot-row";
+  snapRow.className = "audio-snapshot-row hidden";
+  snapToggle.onclick = () => {
+    const open = snapRow.classList.contains("hidden");
+    snapRow.classList.toggle("hidden", !open);
+    snapToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    snapToggle.textContent = open ? "CLOSE" : "+ SNAPSHOT";
+    if (open) {
+      const i = snapRow.querySelector<HTMLInputElement>("input");
+      if (i) i.focus();
+    }
+  };
   const inp = document.createElement("input");
   inp.type = "text";
   inp.className = "input mono audio-snapshot-inp";
@@ -275,6 +316,8 @@ export const mediaAudioTilesRenderer: TileRenderer = {
     }
 
     if (w.type === "fader") {
+      const faderStack = document.createElement("div");
+      faderStack.className = "fader-led-stack";
       const row = document.createElement("div");
       row.className = "fader-row";
       const slider = document.createElement("input");
@@ -282,12 +325,15 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       slider.min = "0";
       slider.max = "100";
       slider.setAttribute("aria-label", "Master volume");
-      slider.value = String(Math.round((ctx.state.audioState.masterVolume || 0) * 100));
+      const initPct = Math.round((ctx.state.audioState.masterVolume || 0) * 100);
+      slider.value = String(initPct);
       const read = document.createElement("span");
       read.className = "mono fader-read";
       read.textContent = slider.value + "%";
+      const ladder = createLedLadder(ctx.state.audioState.masterMuted ? 0 : initPct);
       slider.oninput = () => {
         read.textContent = slider.value + "%";
+        updateLedLadder(ladder, ctx.state.audioState.masterMuted ? 0 : Number(slider.value));
       };
       slider.onchange = () => {
         ctx.actions.sendCommand("audio.set", "master", { volume: Number(slider.value) / 100 }, (err) => {
@@ -319,7 +365,9 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       row.appendChild(slider);
       row.appendChild(read);
       row.appendChild(muteBtn);
-      body.appendChild(row);
+      faderStack.appendChild(row);
+      faderStack.appendChild(ladder);
+      body.appendChild(faderStack);
       body.appendChild(buildAudioProfileControls(ctx));
       return body;
     }
@@ -340,29 +388,37 @@ export const mediaAudioTilesRenderer: TileRenderer = {
     } else {
       const frag = document.createDocumentFragment();
       for (const app of apps) {
+        const stack = document.createElement("div");
+        stack.className = "fader-led-stack mixer-app-item";
+        stack.dataset.appId = String(app.id || "");
         const row = document.createElement("div");
         row.className = "fader-row";
         row.dataset.appId = String(app.id || "");
         const lbl = document.createElement("span");
-        lbl.className = "mono tiny mixer-label";
+        lbl.className = "mixer-label prose-line-sm";
         lbl.textContent = String(app.name || app.id).slice(0, 18);
         const sl = document.createElement("input");
         sl.type = "range";
         sl.min = "0";
         sl.max = "100";
         sl.setAttribute("aria-label", String(app.name || app.id) + " volume");
-        sl.value = String(Math.round((app.volume || 0) * 100));
+        const pctVal = Math.round((app.volume || 0) * 100);
+        sl.value = String(pctVal);
         const read = document.createElement("span");
         read.className = "mono fader-read tiny";
         read.textContent = sl.value + "%";
+        const ladder = createLedLadder(pctVal);
         sl.oninput = () => {
           read.textContent = sl.value + "%";
+          updateLedLadder(ladder, Number(sl.value));
         };
         sl.onchange = () => ctx.actions.sendCommand("audio.set", String(app.id), { volume: Number(sl.value) / 100 });
         row.appendChild(lbl);
         row.appendChild(sl);
         row.appendChild(read);
-        frag.appendChild(row);
+        stack.appendChild(row);
+        stack.appendChild(ladder);
+        frag.appendChild(stack);
       }
       list.appendChild(frag);
     }
@@ -375,13 +431,15 @@ export const mediaAudioTilesRenderer: TileRenderer = {
       const slider = elNode.querySelector<HTMLInputElement>('input[type="range"]');
       const read = elNode.querySelector<HTMLElement>(".fader-read");
       const muteBtn = elNode.querySelector<HTMLButtonElement>("button.btn-pill");
+      const ladder = elNode.querySelector<HTMLElement>(".led-ladder");
       if (!slider || !read || !muteBtn) return false;
-      if (document.activeElement !== slider) {
-        const valStr = String(Math.round((ctx.state.audioState.masterVolume || 0) * 100));
-        slider.value = valStr;
-        read.textContent = valStr + "%";
-      }
       const muted = Boolean(ctx.state.audioState.masterMuted);
+      if (document.activeElement !== slider) {
+        const pct = Math.round((ctx.state.audioState.masterVolume || 0) * 100);
+        slider.value = String(pct);
+        read.textContent = pct + "%";
+        updateLedLadder(ladder, muted ? 0 : pct);
+      }
       muteBtn.className = "btn btn-pill" + (muted ? " btn-crimson" : "");
       muteBtn.setAttribute("aria-pressed", muted ? "true" : "false");
       setBtnContent(muteBtn, muted ? "mute" : "volume", muted ? "MUTED" : "MUTE");
@@ -408,9 +466,10 @@ export const mediaAudioTilesRenderer: TileRenderer = {
         const sl = row.querySelector<HTMLInputElement>('input[type="range"]');
         const rd = row.querySelector<HTMLElement>(".fader-read");
         if (sl && rd && document.activeElement !== sl) {
-          const valStr = String(Math.round((apps[i].volume || 0) * 100));
-          sl.value = valStr;
-          rd.textContent = valStr + "%";
+          const pct = Math.round((apps[i].volume || 0) * 100);
+          sl.value = String(pct);
+          rd.textContent = pct + "%";
+          updateLedLadder(row.parentElement ? row.parentElement.querySelector<HTMLElement>(".led-ladder") : null, pct);
         }
       }
       return true;
