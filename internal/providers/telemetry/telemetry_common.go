@@ -246,4 +246,98 @@ func (p *Provider) queryReadOnlyBridge(ctx context.Context, out *providers.Telem
 		out.Extra = map[string]any{}
 	}
 	out.Extra["externalBridge"] = "connected"
+	parseReadOnlyBridgeJSON(body, out)
+}
+
+func parseReadOnlyBridgeJSON(body []byte, out *providers.TelemetryData) {
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return
+	}
+	// Flat HWiNFO-style JSON bridge fields (best-effort, non-zero only when absent).
+	for k, v := range raw {
+		num, ok := asFloat(v)
+		if !ok {
+			continue
+		}
+		kl := strings.ToLower(k)
+		switch {
+		case out.CPUTempC == 0 && (kl == "cputemp" || kl == "cputempc" || kl == "cpu_temp"):
+			out.CPUTempC = num
+		case out.GPUTempC == 0 && (kl == "gputemp" || kl == "gputempc" || kl == "gpu_temp"):
+			out.GPUTempC = num
+		case out.FanRPM == 0 && (kl == "fanrpm" || kl == "fan_rpm"):
+			out.FanRPM = int(num)
+		}
+	}
+	// Recursive LibreHardwareMonitor data.json tree traversal (Text / Value / Children).
+	walkLHMNode(raw, "", out)
+}
+
+func walkLHMNode(node map[string]any, parentText string, out *providers.TelemetryData) {
+	text, _ := node["Text"].(string)
+	valStr, _ := node["Value"].(string)
+	if text != "" && valStr != "" {
+		ctx := strings.ToLower(parentText + " " + text)
+		if out.CPUTempC == 0 && strings.Contains(ctx, "cpu") && (strings.Contains(valStr, "°C") || strings.Contains(valStr, " C")) {
+			if n, ok := parseBridgeNumericPrefix(valStr); ok && n > 0 && n < 150 {
+				out.CPUTempC = n
+			}
+		} else if out.GPUTempC == 0 && strings.Contains(ctx, "gpu") && (strings.Contains(valStr, "°C") || strings.Contains(valStr, " C")) {
+			if n, ok := parseBridgeNumericPrefix(valStr); ok && n > 0 && n < 150 {
+				out.GPUTempC = n
+			}
+		} else if out.FanRPM == 0 && strings.Contains(ctx, "fan") && strings.Contains(strings.ToUpper(valStr), "RPM") {
+			if n, ok := parseBridgeNumericPrefix(valStr); ok && n >= 0 && n < 30000 {
+				out.FanRPM = int(n)
+			}
+		}
+	}
+	if children, ok := node["Children"].([]any); ok {
+		nextParent := parentText
+		if text != "" {
+			nextParent = text
+		}
+		for _, ch := range children {
+			if cm, ok := ch.(map[string]any); ok {
+				walkLHMNode(cm, nextParent, out)
+			}
+		}
+	}
+}
+
+func parseBridgeNumericPrefix(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= '0' && c <= '9') || c == '.' || (end == 0 && c == '-') {
+			end++
+			continue
+		}
+		break
+	}
+	if end == 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(s[:end], 64)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+func asFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case string:
+		return parseBridgeNumericPrefix(x)
+	default:
+		return 0, false
+	}
 }

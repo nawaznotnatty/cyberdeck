@@ -44,7 +44,7 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web audit --audit-level=high
-          go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./cmd/... ./internal/...
           ./scripts/verify.sh
           ./scripts/verify_features.sh

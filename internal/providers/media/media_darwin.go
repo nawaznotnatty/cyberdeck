@@ -22,20 +22,24 @@ func (p *Provider) Capability() providers.CapabilityInfo {
 }
 
 func (p *Provider) State(ctx context.Context) (providers.MediaState, error) {
-	script := `if application "Spotify" is running then tell application "Spotify" to return (player state as string) & "|" & name of current track & "|" & artist of current track`
+	script := `if application "Spotify" is running then
+  tell application "Spotify" to return "Spotify|" & (player state as string) & "|" & name of current track & "|" & artist of current track & "|" & (player position as string)
+else if application "Music" is running then
+  tell application "Music" to return "Music|" & (player state as string) & "|" & name of current track & "|" & artist of current track & "|" & (player position as string)
+end if`
 	out, err := exec.CommandContext(ctx, "osascript", "-e", script).Output()
 	if err != nil {
 		return providers.MediaState{Status: "Stopped"}, nil
 	}
-	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 3)
-	if len(parts) < 3 {
+	parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 5)
+	if len(parts) < 4 {
 		return providers.MediaState{Status: "Stopped"}, nil
 	}
 	return providers.MediaState{
-		Player: "Spotify",
-		Status: capitalizeWord(parts[0]),
-		Title:  parts[1],
-		Artist: parts[2],
+		Player: parts[0],
+		Status: capitalizeWord(parts[1]),
+		Title:  parts[2],
+		Artist: parts[3],
 	}, nil
 }
 
@@ -48,21 +52,29 @@ func capitalizeWord(s string) string {
 }
 
 func (p *Provider) Command(ctx context.Context, cmd string, value float64) error {
-	_ = value
-	var apple string
+	var action string
 	switch cmd {
 	case "PlayPause":
-		apple = "playpause"
+		action = "playpause"
 	case "Play":
-		apple = "play"
+		action = "play"
 	case "Pause":
-		apple = "pause"
+		action = "pause"
 	case "Next":
-		apple = "next track"
+		action = "next track"
 	case "Previous":
-		apple = "previous track"
+		action = "previous track"
+	case "Stop":
+		action = "stop"
+	case "Seek":
+		action = fmt.Sprintf("set player position to ((player position) + (%g))", value)
 	default:
 		return fmt.Errorf("unsupported command: %q", cmd)
 	}
-	return exec.CommandContext(ctx, "osascript", "-e", fmt.Sprintf(`tell application "Spotify" to %s`, apple)).Run()
+	script := fmt.Sprintf(`if application "Spotify" is running then
+  tell application "Spotify" to %s
+else if application "Music" is running then
+  tell application "Music" to %s
+end if`, action, action)
+	return exec.CommandContext(ctx, "osascript", "-e", script).Run()
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
@@ -91,9 +92,25 @@ func (p *Provider) ActiveWindow(ctx context.Context) (providers.WindowInfo, erro
 }
 
 func (p *Provider) Watch(ctx context.Context, out chan<- providers.WindowEvent) error {
-	_ = out
-	<-ctx.Done()
-	return nil
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var last providers.WindowInfo
+	for {
+		if cur, err := p.ActiveWindow(ctx); err == nil && cur != last && (cur.AppID != "" || cur.Title != "") {
+			last = cur
+			select {
+			case out <- providers.WindowEvent{Kind: "active_window", Window: cur}:
+			case <-ctx.Done():
+				return nil
+			default:
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
 }
 
 func (p *Provider) FocusWindow(ctx context.Context, appID string) error {

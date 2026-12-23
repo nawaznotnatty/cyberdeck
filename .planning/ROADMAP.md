@@ -19,7 +19,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
 - [x] **Phase 1: Spec, Checklist & Contract Parity** - Reconcile `EVALUATION_GUIDELINES.md`, `PROTOCOL.md`, `SECURITY.md`, `RESEARCH_AND_ROADMAP.md`, `CLAUDE.md`, and stale symbols/comments with live code and locked ADRs
 - [x] **Phase 2: Security & Durability Hardening** - Close live WS scope revocation, signed-plugin default, escrow rotation, pairing race/DoS, single deck-lock, redactor, SSRF, and injection gaps with regression tests
 - [x] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
-- [ ] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
+- [x] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
 - [ ] **Phase 5: Web Quality, Android Kiosk Hardening & Release Signing** - Tighten TS types/errors/auth cookies/CSP, add `web/runtime/` unit tests, enforce per-profile Android TOFU pinning + CI Java tests, and wire persistent APK release signing
 - [ ] **Phase 6: Satellite Edge Node Federation** - Connect `cmd/cyberdeck-satellite` GPIO/encoder/sensor nodes bidirectionally to the desktop host over TOFU-pinned `coder/websocket` with dual-tier web UI visibility
 
@@ -70,7 +70,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
   2. On Windows, remote keyboard/text/middle-click input succeeds via `SendInput`, `FocusWindow` matches target applications via `EnumWindows`, Stream Deck HID closes without blocking/racing via overlapped I/O + `CancelIoEx`, `queryReadOnlyBridge` maps LibreHardwareMonitor/HWiNFO values, and CLI subcommands emit stdout/stderr reliably on Windows terminals.
   3. Desktop parity improvements (Windows mirror capture or verified fallback, Windows per-app WASAPI volume/mute, macOS Apple Music + `value`, macOS/Windows `Watch` polling) pass cross-compilation and report accurate diagnostics in `--doctor` and `/api/v1/capabilities`.
   4. `.github/workflows/ci.yml` executes green Go test jobs on `ubuntu-latest`, `windows-latest`, and `macos-latest`, and both `ci.yml` and `release.yml` invoke a pinned `govulncheck` release tag.
-**Plans**: TBD
+**Plans**: 1/1 complete
 
 ### Phase 5: Web Quality, Android Kiosk Hardening & Release Signing
 **Goal**: Both web tiers, the zero-AndroidX Android Kiosk APK, and the release signing workflow enforce strict typing, safe auth/CSP defaults, automated test coverage, per-profile TOFU pinning, and upgrade-safe APK signatures.
@@ -106,7 +106,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | 1. Spec, Checklist & Contract Parity | v1.2 | 1/1 | Complete | 2026-12-22 |
 | 2. Security & Durability Hardening | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 3. Performance, Reliability & Backend Tests | v1.2 | 1/1 | Complete | 2026-12-23 |
-| 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 0/TBD | Not started | - |
+| 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 5. Web Quality, Android Kiosk Hardening & Release Signing | v1.2 | 0/TBD | Not started | - |
 | 6. Satellite Edge Node Federation | v1.2 | 0/TBD | Not started | - |
 

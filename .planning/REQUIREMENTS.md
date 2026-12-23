@@ -37,10 +37,10 @@ Committed requirements for the active v1.2 milestone. Every requirement maps to 
 
 ### Cross-Platform OS Provider Parity & Native CI
 
-- [ ] **PLAT-01**: Linux `/dev/uinput` initializes virtual devices via `UI_SET_EVBIT`/`UI_SET_KEYBIT`/`UI_SET_RELBIT`/`UI_DEV_SETUP`/`UI_DEV_CREATE` with arch-safe `input_event` layout and key/text support, and `input_linux.go` validates `/dev/uinput`, `ydotool`, and `xdotool` accurately before reporting Wayland portal `Available: true`.
-- [ ] **PLAT-02**: Windows `input_windows.go` dispatches `KEYBDINPUT`, `MOUSEEVENTF_MIDDLE*`, and checks `SendInput` return count; `window_windows.go` matches target apps via `EnumWindows`; `hid_windows.go` uses overlapped I/O + `CancelIoEx` + `WaitGroup`; `queryReadOnlyBridge` parses LibreHardwareMonitor/HWiNFO JSON fields; and Windows CLI subcommands attach parent console handles (`AttachConsole(ATTACH_PARENT_PROCESS)`) or provide a console companion binary.
-- [ ] **PLAT-03**: Cross-platform desktop parity advances within `CGO_ENABLED=0` limits: Windows screen capture backend (or verified diagnostic fallback), Windows per-app WASAPI session volume/mute, macOS Apple Music + `value` media handling, macOS/Windows `Watch` active-window polling, and honest `/api/v1/capabilities` + `--doctor` reporting where Darwin `purego`/`goffi` `_cgo_init` limits apply.
-- [ ] **PLAT-04**: `.github/workflows/ci.yml` executes Go unit tests on `windows-latest` and `macos-latest` alongside `ubuntu-latest`, and `govulncheck` is pinned to an explicit release tag in both `ci.yml` and `release.yml`.
+- [x] **PLAT-01**: Linux `/dev/uinput` initializes virtual devices via `UI_SET_EVBIT`/`UI_SET_KEYBIT`/`UI_SET_RELBIT`/`UI_DEV_SETUP`/`UI_DEV_CREATE` with arch-safe `input_event` layout and key/text support, and `input_linux.go` validates `/dev/uinput`, `ydotool`, and `xdotool` accurately before reporting Wayland portal `Available: true`.
+- [x] **PLAT-02**: Windows `input_windows.go` dispatches `KEYBDINPUT`, `MOUSEEVENTF_MIDDLE*`, and checks `SendInput` return count; `window_windows.go` matches target apps via `EnumWindows`; `hid_windows.go` uses overlapped I/O + `CancelIoEx` + `WaitGroup`; `queryReadOnlyBridge` parses LibreHardwareMonitor/HWiNFO JSON fields; and Windows CLI subcommands attach parent console handles (`AttachConsole(ATTACH_PARENT_PROCESS)`) or provide a console companion binary.
+- [x] **PLAT-03**: Cross-platform desktop parity advances within `CGO_ENABLED=0` limits: Windows screen capture backend (or verified diagnostic fallback), Windows per-app WASAPI session volume/mute, macOS Apple Music + `value` media handling, macOS/Windows `Watch` active-window polling, and honest `/api/v1/capabilities` + `--doctor` reporting where Darwin `purego`/`goffi` `_cgo_init` limits apply.
+- [x] **PLAT-04**: `.github/workflows/ci.yml` executes Go unit tests on `windows-latest` and `macos-latest` alongside `ubuntu-latest`, and `govulncheck` is pinned to an explicit release tag in both `ci.yml` and `release.yml`.
 
 ### Web Quality, Android Kiosk Hardening & Release Signing
 
@@ -106,10 +106,10 @@ Every active v1.2 requirement maps to exactly one phase.
 | PERF-04 | Phase 3 | Complete |
 | PERF-05 | Phase 3 | Complete |
 | TEST-01 | Phase 3 | Complete |
-| PLAT-01 | Phase 4 | Pending |
-| PLAT-02 | Phase 4 | Pending |
-| PLAT-03 | Phase 4 | Pending |
-| PLAT-04 | Phase 4 | Pending |
+| PLAT-01 | Phase 4 | Complete |
+| PLAT-02 | Phase 4 | Complete |
+| PLAT-03 | Phase 4 | Complete |
+| PLAT-04 | Phase 4 | Complete |
 | WEB-01 | Phase 5 | Pending |
 | WEB-02 | Phase 5 | Pending |
 | ANDR-01 | Phase 5 | Pending |
