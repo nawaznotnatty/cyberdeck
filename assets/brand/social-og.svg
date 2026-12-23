@@ -8,7 +8,7 @@
   <rect width="1200" height="630" fill="url(#ogdots)"/>
   <rect x="40" y="40" width="1120" height="550" rx="28" fill="none" stroke="#2A2A2A" stroke-width="2"/>
   <circle cx="88" cy="92" r="7" fill="#D71921"/>
-  <text x="108" y="98" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="16" font-weight="700" letter-spacing="3" fill="#9A9A9A">V1.0 // SINGLE PURE-GO BINARY</text>
+  <text x="108" y="98" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="16" font-weight="700" letter-spacing="3" fill="#9A9A9A">V1.2 // SINGLE PURE-GO BINARY</text>
   <text x="1112" y="98" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="16" letter-spacing="2" fill="#9A9A9A">MIT LICENSE</text>
   <line x1="80" y1="126" x2="1120" y2="126" stroke="#2A2A2A" stroke-width="1.5" stroke-dasharray="6 6"/>
   <circle cx="274.4" cy="369.6" r="13.5" fill="#F4F4F4"/>
@@ -168,25 +168,21 @@
   <text x="360" y="368" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="22" letter-spacing="1.5" fill="#9A9A9A">Every screen becomes a tactile</text>
   <text x="360" y="400" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="22" letter-spacing="1.5" fill="#F4F4F4">hardware control deck.</text>
   <line x1="80" y1="478" x2="1120" y2="478" stroke="#2A2A2A" stroke-width="1.5" stroke-dasharray="6 6"/>
-  <circle cx="96" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="120" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="144" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="168" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="192" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="216" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="240" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="264" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="288" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="312" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="336" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="360" cy="526" r="6" fill="#F4F4F4"/>
-  <circle cx="384" cy="526" r="6" fill="#2A2A2A"/>
-  <circle cx="408" cy="526" r="6" fill="#2A2A2A"/>
-  <circle cx="432" cy="526" r="6" fill="#2A2A2A"/>
-  <circle cx="456" cy="526" r="6" fill="#2A2A2A"/>
-  <circle cx="480" cy="526" r="6" fill="#D71921"/>
-  <circle cx="504" cy="526" r="6" fill="#D71921"/>
-  <circle cx="528" cy="526" r="6" fill="#D71921"/>
-  <circle cx="552" cy="526" r="6" fill="#D71921"/>
-  <text x="1112" y="532" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="16" font-weight="700" letter-spacing="2" fill="#F4F4F4">ANDROID 4.4+  //  IOS 9+  //  E-INK  //  LINUX · WIN · MAC</text>
+  <circle cx="92" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="111" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="130" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="149" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="168" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="187" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="206" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="225" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="244" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="263" cy="526" r="5.2" fill="#F4F4F4"/>
+  <circle cx="282" cy="526" r="5.2" fill="#2A2A2A"/>
+  <circle cx="301" cy="526" r="5.2" fill="#2A2A2A"/>
+  <circle cx="320" cy="526" r="5.2" fill="#2A2A2A"/>
+  <circle cx="339" cy="526" r="5.2" fill="#D71921"/>
+  <circle cx="358" cy="526" r="5.2" fill="#D71921"/>
+  <circle cx="377" cy="526" r="5.2" fill="#D71921"/>
+  <text x="1112" y="532" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="15.5" font-weight="700" letter-spacing="1.8" fill="#F4F4F4">ANDROID 4.4+  //  IOS 9+  //  E-INK  //  LINUX · WIN · MAC</text>
 </svg>

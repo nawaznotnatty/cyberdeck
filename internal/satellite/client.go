@@ -229,14 +229,26 @@ func (c *Client) httpClient() (*http.Client, error) {
 	return &http.Client{Timeout: 15 * time.Second}, nil
 }
 
-func wrapTLSHint(err error, hasPin bool) error {
-	if err == nil || hasPin {
-		return err
+func isCertVerifyError(err error) bool {
+	if err == nil {
+		return false
 	}
 	var uaErr x509.UnknownAuthorityError
 	var certInvalid x509.CertificateInvalidError
 	var hostErr x509.HostnameError
 	if errors.As(err, &uaErr) || errors.As(err, &certInvalid) || errors.As(err, &hostErr) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "tls: failed to verify certificate") ||
+		strings.Contains(msg, "certificate is not standards compliant")
+}
+
+func wrapTLSHint(err error, hasPin bool) error {
+	if err == nil || hasPin {
+		return err
+	}
+	if isCertVerifyError(err) {
 		return fmt.Errorf("%w (hint: pass --host-fp <64-hex> to pin the host's self-signed TLS certificate)", err)
 	}
 	return err
@@ -600,12 +612,7 @@ func isTerminalTLSError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var uaErr x509.UnknownAuthorityError
-	var certInvalid x509.CertificateInvalidError
-	var hostErr x509.HostnameError
-	return errors.As(err, &uaErr) ||
-		errors.As(err, &certInvalid) ||
-		errors.As(err, &hostErr) ||
+	return isCertVerifyError(err) ||
 		strings.Contains(err.Error(), "TLS certificate fingerprint mismatch")
 }
 

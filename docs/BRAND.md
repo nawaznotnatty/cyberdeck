@@ -28,8 +28,11 @@ Generated deterministically by [gen_brand_assets.py](../scripts/gen_brand_assets
 | Favicon | `assets/brand/favicon.svg` | Optical 9-dot C-arc tuned for `16px–32px` tabs. |
 | Lockup (Dark) | `assets/brand/cyberdeck-lockup-dark.svg` | Horizontal mark + N-Dot `CYBERDECK` wordmark. |
 | Lockup (Light) | `assets/brand/cyberdeck-lockup-light.svg` | Bone-paper horizontal lockup. |
-| GitHub Banner | `assets/brand/github-banner.svg` | `1280×360` README hero banner. |
-| Open Graph Card | `assets/brand/social-og.svg` | `1200×630` social share preview card. |
+| GitHub Banner (Dark) | `assets/brand/github-banner.svg` | `1280×360` dark README hero banner (`prefers-color-scheme: dark`). |
+| GitHub Banner (Light) | `assets/brand/github-banner-light.svg` | `1280×360` bone-paper README hero banner (`prefers-color-scheme: light`). |
+| Theme Strip | `assets/brand/theme-strip.svg` | `1280×300` deterministic 5-theme swatch & contrast showcase. |
+| Architecture Schematic (Dark / Light) | `assets/brand/architecture-{dark,light}.svg` | `1280×440` dual-listener & satellite federation diagrams. |
+| Open Graph Card | `assets/brand/social-og.svg` · `social-og.png` | `1200×630` social share preview card (PNG ready for GitHub upload). |
 
 ### Construction & Clear Space
 - **Geometry:** 13 circular dots arranged along a `276°` arc (`42° → 318°`) opening right, paired with one solid `#D71921` crimson live dot offset `+0.22 × R` toward the opening mouth. At `<= 32px` (favicon, `24×24` system tray icon), dot count drops to 9 for optical clarity. The Android Kiosk launcher icon (`clients/android/build.sh`) renders the same N-Dot C-arc at `96×96` PNG.

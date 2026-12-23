@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -235,7 +236,7 @@ func TestTrustedKeyStorePersistenceAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat trusted_plugin_keys.json: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 permissions, got %o", info.Mode().Perm())
 	}
 

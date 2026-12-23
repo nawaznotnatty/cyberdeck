@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: Cyberdeck version
-      placeholder: "v1.1.0"
+      placeholder: "v1.2.0"
     validations:
       required: true
   - type: dropdown

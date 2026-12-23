@@ -165,7 +165,7 @@
     <section class="slide active">
       <div class="hero-grid">
         <div>
-          <div class="kicker"><span class="dot"></span> 01 // V1.0 RELEASE — MIT</div>
+          <div class="kicker"><span class="dot"></span> 01 // V1.2.0 RELEASE — MIT</div>
           <h1>Every old screen becomes a hardware deck.</h1>
           <p class="lead">Zero-bloat telemetry HUD, remote input pad, AI-agent status deck, and e-ink host powered by a single static Pure-Go binary.</p>
           <div>
@@ -242,7 +242,7 @@
       <div class="cols">
         <div class="box"><h3>SUB/UNSUB TELEMETRY</h3><p>Cached feedback evaluation pauses unused OS collectors automatically when no active tile or trigger subscribes.</p></div>
         <div class="box"><h3>EXPRESSION ENGINE</h3><p>Safe deterministic parser with global + widget-local variables, cycle guards, and toggleable Trigger Collections.</p></div>
-        <div class="box"><h3>MCP TOOLS</h3><p>cyberdeck_set_tile_status, cyberdeck_request_approval (bounded timeout), telemetry snapshot, pages, allowlisted actions.</p></div>
+        <div class="box"><h3>13 MCP TOOLS</h3><p>Agent status, 5-step rings, bounded approvals, notifications, glyphs, build beacon, token/USD budget, focus timer, and allowlisted actions.</p></div>
       </div>
     </section>
 
@@ -250,7 +250,7 @@
     <section class="slide">
       <div class="kicker"><span class="dot"></span> 07 // DESIGN SYSTEM</div>
       <h2>Five switchable hardware themes — click to try live.</h2>
-      <img class="mockup-img" style="margin-bottom: 16px;" src="../../assets/mockups/theme-showcase-flatlay.jpg" alt="Nothing OS, Braun, and Field Instrument themes" />
+      <img class="mockup-img" style="margin-bottom: 16px;" src="../../assets/brand/theme-strip.svg" alt="Nothing OS Dark, Light, Braun, Field Instrument, and E-Ink themes" />
       <div class="cols">
         <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="dark" type="button"><h3>DARK</h3><p>Nothing OS obsidian + circular dots</p></button>
         <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="light" type="button"><h3>LIGHT</h3><p>Nothing OS bone paper + circular dots</p></button>
@@ -280,7 +280,7 @@
         <div class="cols" style="grid-template-columns: 1fr;">
           <div class="box"><h3>TRMNL / ESP32</h3><p>Read-only revocable displayToken URL, adaptive day/night/locked refresh interval, crisp circular dot-matrix clock.</p></div>
           <div class="box"><h3>ANDROID KIOSK APK</h3><p>Pure Framework Java, minSdk 19 / targetSdk 35, exact SHA-256 TOFU cert pinning, origin-pinned battery &amp; brightness bridge.</p></div>
-          <div class="box"><h3>ARM SATELLITE</h3><p>Optional Go daemon for /dev/input hardware keys, sysfs battery guard, and local UDP DNS sinkhole.</p></div>
+          <div class="box"><h3>ARM SATELLITE</h3><p>Bidirectional Go daemon for sysfs battery/thermals, hardware button events, charge guard, and local UDP DNS sinkhole.</p></div>
         </div>
         <img src="../../assets/mockups/eink-panel-mockup.jpg" alt="Cyberdeck e-ink display stand" />
       </div>

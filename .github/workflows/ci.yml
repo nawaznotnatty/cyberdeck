@@ -208,6 +208,17 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build embedded web assets
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+
       - name: Run native Go test suite
         run: go test -count=1 ./cmd/... ./internal/...
 

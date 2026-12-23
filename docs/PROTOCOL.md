@@ -316,3 +316,14 @@ All layouts emit a `<= 16`-color paletted PNG `<= 90 KB` (`92160` bytes) with de
   - Operators stage local `.bin`/`.ota` binaries (`<= 16 MiB`) via `POST /admin/v1/firmware/upload` (multipart `file` or raw binary with `X-Firmware-Filename`, `X-Firmware-Version`, optional `X-Firmware-SHA256`, `X-Firmware-Update`, `X-Firmware-Reset`), toggle flags via `POST /admin/v1/firmware/state`, and clear via `DELETE /admin/v1/firmware`. Cyberdeck never fetches firmware from the internet.
   - When `update_firmware` is enabled and the client's `?fw_version=` query parameter / `X-TRMNL-Version` header differs from the staged version, `GET /api/v1/display` emits `update_firmware: true`, `firmware_url: "/api/v1/display/firmware/<name>"`, `firmware_version`, `firmware_sha256`, and `firmware_size`.
   - `GET /api/v1/display/firmware/:name` serves the exact staged binary (`application/octet-stream`, `X-Content-Type-Options: nosniff`, `X-Firmware-SHA256`, `X-Firmware-Version`) and verifies optional `?sha256=` in constant time (`409 Conflict` `FIRMWARE_CHECKSUM_MISMATCH` on mismatch).
+
+## 11. Satellite Edge Node Federation (`v1.2.0`)
+
+Paired `cyberdeck-satellite` daemons maintain a bidirectional channel over `/api/v1/ws` (with `/api/v1/poll` + `POST /api/v1/command` fallback) and report hardware state/events via:
+
+| Method | Path | Scope / Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/satellites` | `hud:view` | List paired edge satellite snapshots and bounded recent events |
+| `POST` | `/api/v1/satellites/report` | `hud:view` | Upsert satellite telemetry report (battery, thermals, charge guard, buttons, encoders) |
+| `POST` | `/api/v1/satellites/event` | `macros:exec` | Record a hardware button/encoder event (`armToken` stripped before storage/broadcast) |
+| `GET` | `/admin/v1/satellites` | `X-Cyberdeck-Launch-Secret` | Loopback Admin view of all federated satellite nodes |

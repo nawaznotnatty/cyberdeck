@@ -13,7 +13,7 @@ body:
     attributes:
       label: Cyberdeck version
       description: Output of `cyberdeck --version` (or commit SHA / APK version).
-      placeholder: "v1.1.0"
+      placeholder: "v1.2.0"
     validations:
       required: true
   - type: dropdown

@@ -1,8 +1,8 @@
 # Cyberdeck Ecosystem Research, Best Practices & Roadmap
 
-> **Purpose:** Competitive analysis across all five Cyberdeck product pillars, engineering and UX best practices distilled from comparable open-source and commercial tools, milestone-mapped improvements (`M2`–`M5`, **shipped in `v1.1.0`**), future roadmap ideas, and an explicit record of out-of-scope / invariant-conflicting concepts rejected under [`AGENTS.md`](../AGENTS.md).
+> **Purpose:** Competitive analysis across all five Cyberdeck product pillars, engineering and UX best practices distilled from comparable open-source and commercial tools, milestone-mapped improvements (`M2`–`M5` in `v1.1.0`, Phase 6 Satellite Edge Federation in `v1.2.0`), future roadmap ideas, and an explicit record of out-of-scope / invariant-conflicting concepts rejected under [`AGENTS.md`](../AGENTS.md).
 >
-> **Status (`v1.1.0`):** Every improvement listed in Section 2 is implemented on `main`, verified by `./scripts/verify.sh`, `./scripts/verify_features.sh`, and GitHub Actions CI, and released in [`v1.1.0`](https://github.com/nawaznotnatty/cyberdeck/releases/tag/v1.1.0).
+> **Status (`v1.2.0`):** Every improvement listed in Section 2 and all six post-M6 capabilities in Section 3 (including Satellite Edge Node Federation) are implemented on `main` and verified by `./scripts/verify.sh`, `./scripts/verify_features.sh`, and GitHub Actions CI.
 
 ---
 
@@ -97,14 +97,14 @@ The following competitive improvements are mapped directly into Cyberdeck's impl
 
 ---
 
-## 3. Feature Status & Remaining Post-M6 Backlog
+## 3. Feature Status (All Six Post-M6 Capabilities Shipped)
 
-Five of the six post-M6 capabilities (`R1`–`R7` contracts in [`PROTOCOL.md`](PROTOCOL.md)) are **shipped on `main`**; only Satellite Edge Node Federation (#4) remains open (planned for v1.2 Phase 6):
+All six post-M6 capabilities (`R1`–`R7` contracts and satellite federation in [`PROTOCOL.md`](PROTOCOL.md)) are **shipped on `main`** as of `v1.2.0`:
 
 1. **[SHIPPED] WebRTC Mirroring (`internal/providers/mirror` + `POST /api/v1/mirror/webrtc/offer`)**: Pure-Go Pion WebRTC (`CGO_ENABLED=0`) DataChannel signaling behind `scope: mirror:view` (`"cyberdeck-mirror"`, `"CM"` chunk framing, zero external STUN/TURN) with MJPEG preserved for legacy WebViews and fallback networks.
 2. **[SHIPPED] E-Ink Regional Partial-Refresh Hints**: Changed region bounding boxes (`dirty_rects`) emitted alongside `ETag` in `/api/v1/display` for Waveshare/ESP32 panels supporting partial LUT waveforms between `full_refresh` cycles.
 3. **[SHIPPED] Interactive Deck Import/Export & Profile Templates**: 4 curated starter templates (*OBS Broadcast*, *Kubernetes Ops*, *AI Coding Fleet*, *Sim Racing Telemetry*) served at `/api/v1/templates` and applied via `merge` or confirmed `replace`.
-4. **[OPEN — v1.2 Phase 6] Satellite Edge Node Federation (`cmd/cyberdeck-satellite`)**: Allow paired Raspberry Pi / rooted tablet satellites to advertise local GPIO/rotary-encoder inputs and subscribe to host telemetry bidirectionally over the existing paired WebSocket/TLS channel.
+4. **[SHIPPED — `v1.2.0` Phase 6] Satellite Edge Node Federation (`cmd/cyberdeck-satellite`)**: Paired Raspberry Pi / ARM SBC satellites advertise local sysfs/button/encoder reports and trigger macros bidirectionally over the paired WebSocket/TLS channel (with `/api/v1/poll` fallback and live modern/legacy UI strips).
 5. **[SHIPPED] Signed Plugin Manifest Verification**: Ed25519 signature verification (`cyberdeck-plugin-manifest-v1`) on out-of-process `/plugin/v1/register` manifests against `<stateDir>/trusted_plugin_keys.json` before permitting `macros:exec` registration.
 6. **[SHIPPED] Per-Client Audio Routing Profiles**: Named master/per-app volume snapshots (`Focus`, `Call`, `Stream`, custom) persisted atomically on `Deck.audioProfiles` and callable as one-tap `MacroStep` presets.
 

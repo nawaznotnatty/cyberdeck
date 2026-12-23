@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -45,7 +46,7 @@ func TestFirmwareStoreUploadResolveAndLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat firmware binary: %v", err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("expected 0600 perms, got %v", fi.Mode().Perm())
 	}
 

@@ -130,7 +130,7 @@ func LoadOrCreateIdentity(stateDir string, extraIPs []net.IP) (*Identity, error)
 			Organization: []string{"Cyberdeck Local Host"},
 		},
 		NotBefore:             time.Now().Add(-5 * time.Minute),
-		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
+		NotAfter:              time.Now().Add(824 * 24 * time.Hour), // <= 825 days for macOS/iOS Security.framework compliance
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,

@@ -1,7 +1,8 @@
 # Cyberdeck Design System & Figma MCP Integration Rules
 
 > **Authoritative design-system specification** for integrating Figma designs via MCP into the unified Cyberdeck codebase.
-> Grounded strictly in the merged repository (`v1.1.0`): `assets/design-tokens.*`, `docs/BRAND.md`, `web/modern/*`, `web/runtime/*`, `web/legacy/*`, `clients/android/*`, and `internal/transport/eink*.go`.
+> Grounded strictly in the merged repository (`v1.2.0`): `assets/design-tokens.*`, `docs/BRAND.md`, `web/modern/*`, `web/runtime/*`, `web/legacy/*`, `clients/android/*`, and `internal/transport/eink*.go`.
+> **V2 HUD Additions (`v1.2.0`):** Single-row 4-pillar bezel topbar with `#deck-drawer` (`DECK // SYSTEM`), 3-tier tile hierarchy (`hero` / `instrument` / `utility`), recessed `--bg-oled` sub-display wells, flip-cover `SAFETY GUARD` slide chamber, 20-segment LED ladders, 24-tick rotary dial, split-flap event ticker, 5s OLED Standby Quick Action Ring, Theme Studio Deck Card passport, and bidirectional satellite status strips.
 
 ---
 

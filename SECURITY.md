@@ -8,9 +8,9 @@ For the full architectural threat model, dual-listener isolation design, TOFU pi
 
 | Version | Security Support |
 | :--- | :--- |
-| `1.1.x` | Supported (active security & bug fixes) |
-| `1.0.x` | Critical security fixes only — please upgrade to `1.1.x` |
-| `< 1.0.0` | Unsupported (archived prototype) |
+| `1.2.x` | Supported (active security & bug fixes) |
+| `1.1.x` | Critical security fixes only — please upgrade to `1.2.x` |
+| `<= 1.0.x` | Unsupported (archived / superseded) |
 
 ## Reporting a Vulnerability
 

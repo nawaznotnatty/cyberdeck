@@ -49,6 +49,7 @@ web/package-lock.json linguist-generated=true
 
 # Exclude repo-management files from release source archives
 .agents/ export-ignore
+.planning/ export-ignore
 .githooks/ export-ignore
 .github/ export-ignore
 .editorconfig export-ignore

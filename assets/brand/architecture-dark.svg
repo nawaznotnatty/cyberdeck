@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-label="Cyberdeck dual-listener and satellite federation architecture">
+  <defs>
+    <pattern id="archdots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#1D1D1D"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="440" rx="20" fill="#0A0A0A"/>
+  <rect width="1280" height="440" rx="20" fill="url(#archdots)"/>
+  <rect x="1" y="1" width="1278" height="438" rx="20" fill="none" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="34" cy="30" r="4.5" fill="#D71921"/>
+  <text x="48" y="34" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" letter-spacing="2" fill="#F4F4F4">ARCHITECTURE // DUAL-LISTENER TRUST BOUNDARY &amp; SATELLITE FEDERATION</text>
+  <text x="1246" y="34" text-anchor="end" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" letter-spacing="1.5" fill="#9A9A9A">CGO_ENABLED=0 · SINGLE BINARY</text>
+  <line x1="28" y1="50" x2="1252" y2="50" stroke="#2A2A2A" stroke-width="1" stroke-dasharray="5 5"/>
+  <rect x="28" y="68" width="1224" height="222" rx="18" fill="#141414" stroke="#2A2A2A" stroke-width="1.5"/>
+  <text x="50" y="92" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.8" fill="#9A9A9A">DESKTOP HOST // cyberdeck (LINUX · WINDOWS · MACOS)</text>
+  <rect x="48" y="108" width="566" height="110" rx="12" fill="#0E0E0E" stroke="#D71921" stroke-width="1.5"/>
+  <circle cx="66" cy="128" r="4" fill="#D71921"/>
+  <text x="78" y="132" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#F4F4F4">127.0.0.1:9444  //  LOOPBACK ADMIN &amp; MCP</text>
+  <text x="66" y="156" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9A9A9A">• X-Cyberdeck-Launch-Secret (0600 file, const-time)</text>
+  <text x="66" y="176" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9A9A9A">• /admin/v1/ui · Pairing · Scopes · Revoke · Backups</text>
+  <text x="66" y="196" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9A9A9A">• /mcp (13 tools) · /plugin/v1/* (Ed25519 verified)</text>
+  <rect x="666" y="108" width="566" height="110" rx="12" fill="#0E0E0E" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="684" cy="128" r="4" fill="#F4F4F4"/>
+  <text x="696" y="132" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="700" letter-spacing="1.2" fill="#F4F4F4">0.0.0.0:9443  //  PUBLIC TLS (OPT-IN LEGACY HTTP)</text>
+  <text x="684" y="156" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9A9A9A">• Mandatory Pairing + Ed25519/TLS TOFU Pinning</text>
+  <text x="684" y="176" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9A9A9A">• 9 Least-Privilege Scopes + single-use ARMED token</text>
+  <text x="684" y="196" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" fill="#9A9A9A">• /admin/* &amp; /mcp return 404 · WS → SSE → XHR Poll</text>
+  <line x1="640" y1="104" x2="640" y2="222" stroke="#D71921" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <rect x="48" y="232" width="1184" height="42" rx="10" fill="#0E0E0E" stroke="#2A2A2A" stroke-width="1.2"/>
+  <text x="640" y="258" text-anchor="middle" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.1" fill="#F4F4F4">ENGINE &amp; PROVIDERS:  ATOMIC JSON + SQLITE WAL  ·  TELEMETRY  ·  AUDIO  ·  MEDIA  ·  INPUT  ·  MJPEG/WEBRTC  ·  PTY  ·  OBS/MQTT/CALDAV</text>
+  <line x1="188" y1="290" x2="188" y2="330" stroke="#D71921" stroke-width="1.5"/>
+  <circle cx="188" cy="290" r="3.5" fill="#D71921"/>
+  <circle cx="188" cy="330" r="3.5" fill="#D71921"/>
+  <rect x="48" y="330" width="280" height="82" rx="12" fill="#141414" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="66" cy="354" r="3.5" fill="#D71921"/>
+  <text x="78" y="358" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.1" fill="#F4F4F4">AI CODING AGENTS</text>
+  <text x="66" y="380" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#F4F4F4">Claude · Codex · Gemini</text>
+  <text x="66" y="398" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#9A9A9A">stdio-to-HTTP /mcp bridge</text>
+  <line x1="492" y1="290" x2="492" y2="330" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="492" cy="290" r="3.5" fill="#2A2A2A"/>
+  <circle cx="492" cy="330" r="3.5" fill="#2A2A2A"/>
+  <rect x="352" y="330" width="280" height="82" rx="12" fill="#141414" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="370" cy="354" r="3.5" fill="#F4F4F4"/>
+  <text x="382" y="358" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.1" fill="#F4F4F4">MODERN &amp; LEGACY WEB</text>
+  <text x="370" y="380" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#F4F4F4">/app/ ES2020+  |  /legacy/ ES5</text>
+  <text x="370" y="398" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#9A9A9A">Desktop · Android 4.4 · iOS 9+</text>
+  <line x1="796" y1="290" x2="796" y2="330" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="796" cy="290" r="3.5" fill="#2A2A2A"/>
+  <circle cx="796" cy="330" r="3.5" fill="#2A2A2A"/>
+  <rect x="656" y="330" width="280" height="82" rx="12" fill="#141414" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="674" cy="354" r="3.5" fill="#F4F4F4"/>
+  <text x="686" y="358" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.1" fill="#F4F4F4">KIOSK &amp; E-INK PANELS</text>
+  <text x="674" y="380" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#F4F4F4">cyberdeck-kiosk.apk · TRMNL</text>
+  <text x="674" y="398" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#9A9A9A">TOFU Pin · &lt;=90KB 6-col PNG</text>
+  <line x1="1100" y1="290" x2="1100" y2="330" stroke="#D71921" stroke-width="1.5"/>
+  <circle cx="1100" cy="290" r="3.5" fill="#D71921"/>
+  <circle cx="1100" cy="330" r="3.5" fill="#D71921"/>
+  <rect x="960" y="330" width="280" height="82" rx="12" fill="#141414" stroke="#2A2A2A" stroke-width="1.5"/>
+  <circle cx="978" cy="354" r="3.5" fill="#D71921"/>
+  <text x="990" y="358" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.1" fill="#F4F4F4">EDGE SATELLITE NODES</text>
+  <text x="978" y="380" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10.5" fill="#F4F4F4">cyberdeck-satellite (ARM)</text>
+  <text x="978" y="398" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="10" fill="#9A9A9A">Bidirectional WS · sysfs · DNS</text>
+</svg>
