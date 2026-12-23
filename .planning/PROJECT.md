@@ -23,17 +23,22 @@ Shipped on `main` (`v1.0.0`, `v1.1.0`, and merged `[Unreleased]` capabilities ve
 - ✓ **PROTOCOL.md v1 R1–R7 Contracts** — WebRTC DataChannel mirroring (`POST /api/v1/mirror/webrtc/offer`, `pion/webrtc/v4`, `"CM"` binary framing, zero external STUN/TURN), E-Ink `dirty_rects`, 4 bundled starter templates (`obs-broadcast`, `kubernetes-ops`, `ai-coding-fleet`, `sim-racing-telemetry`), Ed25519 plugin manifest signing (`/admin/v1/plugins/keys*`), named audio routing profiles (`focus`, `call`, `stream`), Stream Deck USB HID + Marketplace archive importer, and local TRMNL OTA firmware staging (`.bin`/`.ota`, `<= 16 MiB`) — `v1.1.0` / `[Unreleased]`
 - ✓ **20-Feature Expansion & P0–P3 UI Modernization** — 33 canonical widget types, 13 MCP tools, `ETag`/`If-Match` optimistic concurrency, `Idempotency-Key` on `POST /api/v1/notes` & `POST /admin/v1/backups/create`, structured error `code` envelopes, OBS WS v5 + LAN-only MQTT v3.1.1 + Wake-on-LAN + CalDAV + `git_status` + Fleet proxy + Onboarding wizard, visual 2D WYSIWYG editor, `Ctrl+K` command palette, `LogRing`/`BuildDoctorReport`, CLI subcommands (`install-hooks`, `hook-event`, `status`, `tui`, `watch`, `--demo`), and `GO-2026-5942` dependency remediation — `[Unreleased]` on `main`
 - ✓ **CI, Release & Governance Baseline** — `.github/workflows/{ci,release,release-rollback}.yml` on Node 24 action majors, GoReleaser v2 with keyless Cosign v3 signing of `checksums.txt`, `scripts/{verify,verify_features,smoke_e2e,check-version}.sh`, `.githooks/pre-commit`, `govulncheck`, `npm audit --audit-level=high`, and repository governance docs — `v1.1.0` / `[Unreleased]`
+- ✓ **Spec, Checklist & Contract Parity (`DOCS-01`–`04`)** — Reconciled `docs/EVALUATION_GUIDELINES.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`, `docs/RESEARCH_AND_ROADMAP.md`, `CLAUDE.md` (33 widgets, 13 MCP tools), stale comments, and dead assignments — `v1.2` (Phase 1, `de69b00`)
+- ✓ **Security & Durability Hardening (`SEC-01`–`08`)** — Live WS scope revocation, default signed plugin `macros:exec`, crash-safe escrow rotation & fail-closed key loaders, per-IP exponential pairing backoff, single deck-lock `If-Match`, redactor hardening, single-use QR shares, non-streaming HTTP deadlines, SSRF pinning, fail-closed `mqtts://`/`tls://` TLS 1.2+, and race regression tests — `v1.2` (Phase 2, `6fd6f07`)
+- ✓ **Performance, Reliability & Backend Tests (`PERF-01`–`05`, `TEST-01`)** — Bounded WS worker pool, `state.resync` gap events, O(1) indexed credential auth, streaming uploads, concurrent singleflight feeds, ref-counted shared mirror `FrameBroadcaster` + `DownscaleJPEG`, dynamic discovery, Unix/Windows PTY teardown, unified `domain.Font5x7` / `domain.CloneDeck`, and `pty`/`media`/`tray` unit tests — `v1.2` (Phase 3, `271355c`)
+- ✓ **Cross-Platform OS Provider Parity & Native CI (`PLAT-01`–`04`)** — Linux `/dev/uinput`/Wayland fallback, Windows `SendInput`/`EnumWindows`/`CancelIoEx`/`AttachConsole` + LibreHardwareMonitor/HWiNFO bridge parser, macOS Music/Seek media fallback, macOS/Windows `Watch` polling, `windows-latest`/`macos-latest` CI jobs, and pinned `govulncheck@v1.11.0` — `v1.2` (Phase 4, `f433cbe`)
+- ✓ **Web Quality, Android Kiosk Hardening & Release Signing (`WEB-01`–`02`, `ANDR-01`–`02`, `REL-01`)** — Opening-frame PTY `armToken` auth, strict `adminCSP` (`script-src 'self'`) via `/admin/v1/ui.js` and `/admin/v1/onboard.js`, `web/runtime/` `node:test` suite inside `npm --prefix web run verify`, Android per-profile pins + API 33+ predictive back + UDP beacon confirmation + CI Java helper tests, and fail-closed APK release signing — `v1.2` (Phase 5, `04b24a0`)
+- ✓ **Satellite Edge Node Federation & UI Audit Remediation (`FED-01`–`04`)** — Bidirectional `cmd/cyberdeck-satellite` federation (`satellite.report`/`satellite.event`, `ARMED` macro routing, immediate scope-downgrade disconnect, HTTP poll fallback), desktop `/api/v1/satellites` & `/admin/v1/satellites`, dual-tier modern + strict ES5 UI cards with shared `web/runtime/satellites.ts` helpers, `field` `#F4F3EE` contrast (`14.36:1`), keyed DOM patching, `aria-live="polite"` announcements, low-battery/hot-temp crimson escalation, and `verify_features.sh` E2E verification — `v1.2` (Phase 6, `fc5124d`, `0354cbc`, `4993daf`)
 
 ### Active
 
-Scoped for milestone **v1.2 — Hardening, Parity & Edge Federation** (tracked in `.planning/REQUIREMENTS.md` and `.planning/ROADMAP.md`):
+Candidates for the next milestone (deferred from `v1.2`):
 
-- [ ] Reconcile spec, checklist, doc, and stale-code parity across `PROTOCOL.md`, `EVALUATION_GUIDELINES.md`, `RESEARCH_AND_ROADMAP.md`, `SECURITY.md`, `CLAUDE.md`, `MCPTokenHeader`, and `Deck.Theme` comments (`DOCS-01`–`DOCS-04`)
-- [ ] Remediate high-severity security, durability, crypto-rotation, plugin-signing-default, pairing, SSRF, and log-redaction gaps with regression tests (`SEC-01`–`SEC-08`)
-- [ ] Eliminate transport/engine/provider performance bottlenecks, add unit tests for zero-coverage Go packages (`pty`, `media`, `tray`), and remove duplicated `font5x7` / JSON round-trip cloning (`PERF-01`–`PERF-05`, `TEST-01`)
-- [ ] Fix broken Linux/Windows provider paths, advance cross-platform desktop parity within `CGO_ENABLED=0`, add native Windows/macOS CI tests, and pin `govulncheck` (`PLAT-01`–`PLAT-04`)
-- [ ] Harden frontend typing/error handling/auth storage, add automated `web/runtime/` tests, harden Android Kiosk per-profile TOFU pinning + CI Java tests, and enable persistent Android release keystore signing (`WEB-01`–`WEB-02`, `ANDR-01`–`ANDR-02`, `REL-01`)
-- [ ] Deliver Satellite Edge Node Federation connecting `cmd/cyberdeck-satellite` GPIO/encoder/sensor capabilities bidirectionally with the paired desktop host over TLS TOFU-pinned `coder/websocket` (`FED-01`–`FED-04`)
+- [ ] **SIGN-01**: Windows Authenticode (SignPath Foundation) and macOS codesign/notarization in `.goreleaser.yml`
+- [ ] **ARCH-01**: Decompose remaining >1,000-line files and decouple `internal/app` from `internal/transport` types
+- [ ] **KEY-01**: Optional OS keyring storage for `recovery.key` and encrypted backup export bundles
+- [ ] **DEPS-01**: Replace unmaintained `github.com/skip2/go-qrcode` pseudo-version and track upstream `goffi`/`purego` Darwin `_cgo_init` resolution
+- [ ] **NET-01**: IPv6 ICE candidates (`UDP6`/`TCP6`) for WebRTC mirroring and active mDNS PTR query responder
 
 ### Out of Scope
 
@@ -52,11 +57,11 @@ Explicitly rejected per `docs/RESEARCH_AND_ROADMAP.md` §4 and `AGENTS.md` invar
 
 ## Context
 
-- **Repository state**: Brownfield shipped codebase (`v1.1.0` tagged 2026-12-20; `main` at commit `25e12401ed921c97f24f89cb7b6bd55c69ad8476` with `[Unreleased]` 20-feature expansion and P0–P3 UI/UX modernization).
-- **Ingest health**: 13/13 docs classified (6 locked ADRs, 4 SPECs, 3 DOCs, 0 PRDs), 0 cross-ref cycles, 0 blockers, 0 competing-variant warnings, 10 INFO auto-resolutions/transparency notes (`.planning/INGEST-CONFLICTS.md`).
-- **Known code & doc drift**: `internal/domain/models.go` has 33 widget types and `internal/mcp/server.go` has 13 tools while `CLAUDE.md` still states 17 and 9; `docs/EVALUATION_GUIDELINES.md` lags R1–R7 endpoints; `docs/PROTOCOL.md` §6 omits `GET`/`POST /api/v1/notes` despite §6.2 referencing `POST /api/v1/notes`; `internal/infra/security/auth.go:36` retains unused `MCPTokenHeader`; `internal/domain/models.go:99` `Deck.Theme` comment omits `braun | field`; `docs/RESEARCH_AND_ROADMAP.md` §3 lists 5 already-shipped R1–R7 capabilities alongside the single unshipped backlog item (`Satellite Edge Node Federation`).
-- **Developer-facing success metrics**: `./scripts/verify.sh`, `./scripts/verify_features.sh`, `./scripts/smoke_e2e.sh <bin>`, `CYBERDECK_REQUIRE_EMBEDDED_WEB=1 go test -race -count=1 ./cmd/... ./internal/...`, `govulncheck ./cmd/... ./internal/...`, `npm --prefix web audit --audit-level=high`, and Android APK `apksigner verify --verbose`.
-- **Toolchain note**: `go.mod` specifies `go 1.27.5`; `web/` uses `typescript` `5.9.3` (held below TS 7 for ES5 support), `esbuild` `0.25.12`, `@babel/core` `7.29.21`, and `es-check` `8.0.2`.
+- **Repository state**: Shipped `v1.2` on `main` at commit `4993daf` (builds on `v1.1.0` + `21330c9` baseline; local tag `v1.2` created, unpushed past `origin/main` at `21330c9`). ~41,944 non-test Go LOC (`cmd/` + `internal/`), ~22,733+ TS/CSS LOC (`web/modern/`, `web/legacy/`, `web/runtime/`).
+- **Ingest health**: 13/13 docs classified (6 locked ADRs, 4 SPECs, 3 DOCs, 0 PRDs), 0 cross-ref cycles, 0 blockers, 0 competing-variant warnings, 10 INFO notes resolved in `.planning/INGEST-CONFLICTS.md`.
+- **v1.2 verification snapshot**: `./scripts/verify.sh` (6/6 gates + 6/6 `node:test` runtime tests + `OriginPinTest`/`KioskHelpersTest`) and `./scripts/verify_features.sh` (5/5 gates including R1–R7 and Satellite Edge Node Federation E2E) both passed on `4993daf`. Phase 06 UI audit archived in `.planning/milestones/v1.2-phases/06-satellite-edge-node-federation/06-UI-REVIEW.md`.
+- **Pending remote verification**: Full Docker Android APK build (`clients/android/build.sh` compiling `MainActivity.java`) and GitHub Actions `native-tests` (`windows-latest`, `macos-latest`) await push to `origin`; persistent Android release keystore secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASS`, `ANDROID_KEY_ALIAS`) must exist before cutting a release tag.
+- **Toolchain note**: `go.mod` specifies `go 1.27.5`; `web/` uses `typescript` `5.9.3` (held below TS 7 for ES5 support), `esbuild` `0.25.12`, `@babel/core` `7.29.21`, and `es-check` `8.0.2`. `govulncheck` pinned to `v1.11.0`.
 
 ## Constraints
 
@@ -108,9 +113,12 @@ Plugin Host (`/plugin/v1`), Loopback MCP Server & Zero-AndroidX Kiosk APK: Out-o
 | ADR 0004: Strict ES5 legacy pipeline + industrial monochrome UI | Supports Android 4.4 / iOS 9–12 kiosks offline with zero runtime frameworks | ✓ Good (locked) |
 | ADR 0005: Pure-Go OS providers, SQLite WAL, `image/draw` E-Ink | No CGO or headless browser required for telemetry, history, or TRMNL frames | ✓ Good (locked) |
 | ADR 0006: `/plugin/v1`, loopback `/mcp` (13 tools), zero-AndroidX APK | Extensible local automation, AI agent cockpit, reproducible sideloadable kiosk | ✓ Good (locked) |
-| `SPEC > DOC` on `RESEARCH_AND_ROADMAP.md` §3 vs `PROTOCOL.md` | Items #1, #2, #3, #5, #6 are active v1 contracts; only #4 Edge Federation remains | — Pending (Phase 1 doc sync, Phase 6 build) |
+| `SPEC > DOC` on `RESEARCH_AND_ROADMAP.md` §3 vs `PROTOCOL.md` | Items #1, #2, #3, #5, #6 are active v1 contracts; only #4 Edge Federation remained | ✓ Good (`v1.2` Phases 1 & 6) |
 | `page.select` `ops:admin` without server-side `ARMED` | Consistent across all 3 SPECs; modern client gates `SYNC HOST` locally | ✓ Good (documented) |
-| Default `SetRequireSignedMacrosExec(true)` + dev opt-out | Closes unsigned plugin `macros:exec` exposure found in `CONCERNS.md` | — Pending (Phase 2) |
+| Default `SetRequireSignedMacrosExec(true)` + dev opt-out | Closes unsigned plugin `macros:exec` exposure found in `CONCERNS.md` | ✓ Good (`v1.2` Phase 2) |
+| Opening-frame PTY `armToken` + static admin JS (`script-src 'self'`) | Eliminates query-string token leaks and `'unsafe-inline'` in `adminCSP`; non-upgrade `/api/v1/pty/ws` without `armToken` returns `403` | ✓ Good (`v1.2` Phases 5 & 6) |
+| Fail-closed Android release APK signing (`release.yml`) | Ensures persistent upgrade-safe APK signatures across releases | ✓ Good (`v1.2` Phase 5) |
+| Shared `web/runtime/satellites.ts` + `field` `#F4F3EE` token | Eliminates modern/legacy drift, fixes `06-UI-REVIEW.md` issues, and raises `field` contrast to `14.36:1` | ✓ Good (`v1.2`, `4993daf`) |
 
 ## Evolution
 
@@ -130,4 +138,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current commit, release tag, and coverage snapshot
 
 ---
-*Last updated: 2026-12-22 after brownfield doc-ingest synthesis and v1.2 roadmap initialization*
+*Last updated: 2026-12-23 after v1.2 milestone*

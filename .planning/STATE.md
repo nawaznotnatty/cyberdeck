@@ -1,6 +1,12 @@
 ---
-gsd_state_version: '1.0'
+gsd_state_version: "1.0"
+milestone: v1.2
 status: complete
+stopped_at: Archived v1.2 milestone (`4993daf`, tag `v1.2` local)
+last_updated: "2026-12-23T03:17:00.000Z"
+last_activity: 2026-12-23
+last_activity_desc: Milestone v1.2 completed, UI audit remediated, and archived
+state_head: 4993daffd632cea489eca69a30f67ae953804f1b
 progress:
   total_phases: 6
   completed_phases: 6
@@ -13,62 +19,51 @@ progress:
 
 ## Project Reference
 
-See: [.planning/PROJECT.md](file:///home/nawaznotnatty/Dev/active/cyberdeck/.planning/PROJECT.md) (updated 2026-12-22)
+See: [.planning/PROJECT.md](file:///home/nawaznotnatty/Dev/active/cyberdeck/.planning/PROJECT.md) (updated 2026-12-23)
 
 **Core value:** One zero-cloud, zero-CGO binary that turns any desktop, tablet, phone, legacy WebView, or e-ink panel into an encrypted, least-privilege command deck and AI-agent cockpit over LAN, Tailscale, or USB `adb reverse`.
-**Current focus:** v1.2 Hardening, Parity & Edge Federation — Complete
+**Current focus:** Planning next milestone (post-`v1.2`)
 
 ## Current Position
 
-Phase: 6 of 6 (Satellite Edge Node Federation)
-Plan: 1 of 1 in current phase
-Status: Complete (all 31/31 v1.2 requirements verified)
-Last activity: 2026-12-23 — Completed Phase 6 (Satellite Edge Node Federation) & v1.2 milestone audit (`./scripts/verify.sh` + `./scripts/verify_features.sh` passed)
+Phase: Milestone v1.2 complete (6/6 phases archived)
+Plan: —
+Status: Awaiting next milestone
+Last activity: 2026-12-23 — Archived v1.2 milestone after Phase 06 UI audit remediation (`4993daf`)
 
 Progress: [██████████] 100%
 
 ## Performance Metrics
 
 **Velocity:**
-- Total plans completed: 0 (v1.2)
-- Average duration: -
-- Total execution time: -
+- Total plans completed: 6 (v1.2)
+- UI audits completed: 1 (`06-UI-REVIEW.md`, remediated in `4993daf`)
 
 **By Phase:**
 
-| Phase | Plans | Total | Avg/Plan |
-|-------|-------|-------|----------|
-| 1. Spec, Checklist & Contract Parity | 0/TBD | - | - |
-| 2. Security & Durability Hardening | 0/TBD | - | - |
-| 3. Performance, Reliability & Backend Tests | 0/TBD | - | - |
-| 4. Cross-Platform OS Provider Parity & Native CI | 0/TBD | - | - |
-| 5. Web Quality, Android Kiosk Hardening & Release Signing | 0/TBD | - | - |
-| 6. Satellite Edge Node Federation | 0/TBD | - | - |
-
-**Recent Trend:**
-- Last 5 plans: -
-- Trend: Baseline initialized
+| Phase | Plans | Status |
+|-------|-------|--------|
+| 1. Spec, Checklist & Contract Parity | 1/1 | Complete (`de69b00`) |
+| 2. Security & Durability Hardening | 1/1 | Complete (`6fd6f07`) |
+| 3. Performance, Reliability & Backend Tests | 1/1 | Complete (`271355c`) |
+| 4. Cross-Platform OS Provider Parity & Native CI | 1/1 | Complete (`f433cbe`) |
+| 5. Web Quality, Android Kiosk Hardening & Release Signing | 1/1 | Complete (`04b24a0`) |
+| 6. Satellite Edge Node Federation | 1/1 | Complete (`fc5124d`, UI fixes `4993daf`) |
 
 ## Accumulated Context
 
 ### Decisions
 
-Full locked decision log lives in `.planning/PROJECT.md` (`ADR-0001`–`ADR-0006`). Recent context affecting v1.2 work:
-
-- Baseline: `v1.1.0` shipped on 2026-12-20; `main` (`25e12401`) also includes `[Unreleased]` 20-feature expansion (33 widgets, 13 MCP tools), P0–P3 UI modernization, and `GO-2026-5942` fix.
-- Ingest precedence: `ADR (0) > SPEC (1) > DOC (2)` — 0 blockers, 0 warnings, 10 INFO notes resolved in `.planning/INGEST-CONFLICTS.md`.
-- `ADR 0002` governs `/admin/v1/ui` + `/admin/v1/onboard*` auth exemptions and `/plugin/v1/*` launch-secret protection; `page.select` stays `ops:admin` without server-side `ARMED`.
-- `RESEARCH_AND_ROADMAP.md` §3 items #1, #2, #3, #5, #6 are already shipped v1 contracts; only #4 Satellite Edge Node Federation remains (Phase 6).
+Full locked decision log lives in `.planning/PROJECT.md` (`ADR-0001`–`ADR-0006` plus v1.2 outcomes).
 
 ### Pending Todos
 
-None yet.
+None.
 
 ### Blockers/Concerns
 
-- `CONCERNS.md` flags Darwin `CGO_ENABLED=0` `_cgo_init` collision between `goffi` (`gogpu/systray`) and `purego` (`gopsutil/v4`), keeping `tray_darwin.go` headless and `hid_darwin.go` read-only `ioreg` (tracked in `PLAT-03` / `DEPS-01`).
-- Windows/macOS providers are currently cross-compiled only on `ubuntu-latest` CI until Phase 4 (`PLAT-04`) adds native OS runners.
-- Published Android APKs currently sign with an ephemeral debug keystore until persistent CI secrets are provisioned in Phase 5 (`REL-01`).
+- Darwin `CGO_ENABLED=0` `_cgo_init` collision between `goffi` (`gogpu/systray`) and `purego` (`gopsutil/v4`) remains upstream (`DEPS-01`, deferred post-v1.2); `tray_darwin.go` and `hid_darwin.go` stay honestly diagnostic.
+- Remote CI jobs (`native-tests` on `windows-latest`/`macos-latest` and Docker `android-apk` build of `MainActivity.java`) await push to `origin`; persistent Android release keystore secrets must be configured in GitHub Secrets before cutting a release tag.
 
 ## Deferred Items
 
@@ -82,7 +77,12 @@ None yet.
 
 ## Session Continuity
 
-Last session: 2026-12-22
-Stopped at: Initialized v1.2 planning artifacts (`PROJECT.md`, `REQUIREMENTS.md`, `ROADMAP.md`, `STATE.md`)
+Last session: 2026-12-23
+Stopped at: Archived v1.2 milestone (local tag `v1.2`, unpushed)
 Resume file: None
-Next action: `/gsd-new-milestone` (or `/gsd-cleanup` to review phase directory archiving)
+Next action: `/gsd-new-milestone`
+
+## Operator Next Steps
+
+- Push `main` and tag `v1.2` when ready to run remote `native-tests` and `android-apk` CI
+- Start the next milestone with `/gsd-new-milestone`

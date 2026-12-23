@@ -1,0 +1,43 @@
+{
+  "contract": "1.0.0",
+  "flavor": "core",
+  "milestone": "v1.0",
+  "phases": [
+    {
+      "number": "1",
+      "name": "Spec, Checklist & Contract Parity",
+      "status": "complete"
+    },
+    {
+      "number": "2",
+      "name": "Security & Durability Hardening",
+      "status": "complete"
+    },
+    {
+      "number": "3",
+      "name": "Performance, Reliability & Backend Tests",
+      "status": "complete"
+    },
+    {
+      "number": "4",
+      "name": "Cross-Platform OS Provider Parity & Native CI",
+      "status": "complete"
+    },
+    {
+      "number": "5",
+      "name": "Web Quality, Android Kiosk Hardening & Release Signing",
+      "status": "complete"
+    },
+    {
+      "number": "6",
+      "name": "Satellite Edge Node Federation",
+      "status": "complete"
+    }
+  ],
+  "next": {
+    "command": "/gsd-progress",
+    "label": "Show progress",
+    "reason": "Unsure of state — showing progress"
+  },
+  "updated_at": "2026-12-23T03:16:36.909Z"
+}
