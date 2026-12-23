@@ -52,10 +52,10 @@ Committed requirements for the active v1.2 milestone. Every requirement maps to 
 
 ### Satellite Edge Node Federation
 
-- [ ] **FED-01**: Paired `cmd/cyberdeck-satellite` nodes advertise local GPIO buttons, rotary encoders, sysfs battery/thermal telemetry, and DNS sinkhole status to the desktop host over TOFU-pinned `coder/websocket` (with HTTP poll fallback), preserving `ADR 0001` (`CGO_ENABLED=0`, `linux/arm` GOARM=7 + `linux/arm64`, root/sysfs isolated to satellite).
-- [ ] **FED-02**: Paired satellites subscribe to host telemetry, beacon, and alert envelopes under least-privilege scopes (`hud:view`, `telemetry:read`) and terminate immediately upon host device revocation or scope downgrade.
-- [ ] **FED-03**: Authenticated satellite hardware button and rotary-encoder events route into desktop host macro/command dispatch under explicit scope checks, enforcing single-use `ARMED` interlock tokens for any high-risk action.
-- [ ] **FED-04**: Desktop host API and both UIs (`/app/` modern and `/legacy/` strict ES5, zero CSS Grid/`aspect-ratio`/`backdrop-filter`) display connected satellite node health and recent hardware events, verified end-to-end in `scripts/verify_features.sh`.
+- [x] **FED-01**: Paired `cmd/cyberdeck-satellite` nodes advertise local GPIO buttons, rotary encoders, sysfs battery/thermal telemetry, and DNS sinkhole status to the desktop host over TOFU-pinned `coder/websocket` (with HTTP poll fallback), preserving `ADR 0001` (`CGO_ENABLED=0`, `linux/arm` GOARM=7 + `linux/arm64`, root/sysfs isolated to satellite).
+- [x] **FED-02**: Paired satellites subscribe to host telemetry, beacon, and alert envelopes under least-privilege scopes (`hud:view`, `telemetry:read`) and terminate immediately upon host device revocation or scope downgrade.
+- [x] **FED-03**: Authenticated satellite hardware button and rotary-encoder events route into desktop host macro/command dispatch under explicit scope checks, enforcing single-use `ARMED` interlock tokens for any high-risk action.
+- [x] **FED-04**: Desktop host API and both UIs (`/app/` modern and `/legacy/` strict ES5, zero CSS Grid/`aspect-ratio`/`backdrop-filter`) display connected satellite node health and recent hardware events, verified end-to-end in `scripts/verify_features.sh`.
 
 ## Deferred / Future (Post-v1.2)
 
@@ -115,10 +115,10 @@ Every active v1.2 requirement maps to exactly one phase.
 | ANDR-01 | Phase 5 | Complete |
 | ANDR-02 | Phase 5 | Complete |
 | REL-01 | Phase 5 | Complete |
-| FED-01 | Phase 6 | Pending |
-| FED-02 | Phase 6 | Pending |
-| FED-03 | Phase 6 | Pending |
-| FED-04 | Phase 6 | Pending |
+| FED-01 | Phase 6 | Complete |
+| FED-02 | Phase 6 | Complete |
+| FED-03 | Phase 6 | Complete |
+| FED-04 | Phase 6 | Complete |
 
 **Coverage:**
 - v1.2 requirements: 31 total

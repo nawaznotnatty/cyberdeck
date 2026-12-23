@@ -190,26 +190,36 @@ func (h *Hub) DisconnectDevice(deviceID string) {
 	}
 }
 
-// UpdateDeviceScopes updates cached scopes for active sessions belonging to deviceID
+// UpdateDeviceScopes updates cached scopes for active sessions belonging to deviceID,
+// disconnects streaming sessions that lose hud:view or telemetry:read,
 // and terminates active PTY sessions immediately if terminal:pty is removed.
 func (h *Hub) UpdateDeviceScopes(deviceID string, scopes []domain.Scope) {
-	var ptyCancels []context.CancelFunc
+	var cancels []context.CancelFunc
 	hasPTY := slices.Contains(scopes, domain.ScopeTerminalPTY)
+	hasHUD := slices.Contains(scopes, domain.ScopeHUDView)
+	hasTel := slices.Contains(scopes, domain.ScopeTelemetryRead)
 	h.mu.Lock()
 	for _, s := range h.clients {
 		if s.DeviceID == deviceID {
+			hadHUD := slices.Contains(s.Scopes, domain.ScopeHUDView)
+			hadTel := slices.Contains(s.Scopes, domain.ScopeTelemetryRead)
 			s.Scopes = append([]domain.Scope(nil), scopes...)
+			if (hadHUD && !hasHUD) || (hadTel && !hasTel) {
+				if s.cancel != nil {
+					cancels = append(cancels, s.cancel)
+				}
+			}
 		}
 	}
 	if !hasPTY {
 		for _, p := range h.ptySessions {
 			if p.deviceID == deviceID && p.cancel != nil {
-				ptyCancels = append(ptyCancels, p.cancel)
+				cancels = append(cancels, p.cancel)
 			}
 		}
 	}
 	h.mu.Unlock()
-	for _, c := range ptyCancels {
+	for _, c := range cancels {
 		c()
 	}
 }

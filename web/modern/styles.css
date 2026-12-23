@@ -2813,3 +2813,36 @@ html[data-theme="eink"] .split-flap-cell {
   align-items: center;
   gap: 8px;
 }
+
+.satellite-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--bg-inset);
+  border-bottom: 1px solid var(--border);
+}
+.satellite-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg);
+}
+.satellite-chip.is-offline {
+  color: var(--muted);
+  border-color: var(--border);
+}
+.satellite-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.satellite-chip.is-online .satellite-dot {
+  background: var(--accent);
+}

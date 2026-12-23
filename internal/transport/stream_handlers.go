@@ -59,7 +59,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusInternalError, "session id collision")
 		return
 	}
-	defer s.hub.Unregister(sessID)
+	defer func() {
+		s.hub.Unregister(sessID)
+		if snap, ok := s.satellites.MarkDisconnected(dc.Device.ID); ok {
+			s.hub.Publish(Envelope{Type: "satellite.updated", Payload: snap}, domain.ScopeHUDView)
+		}
+	}()
 
 	// Send initial welcome + deck snapshot.
 	hello := Envelope{
@@ -163,7 +168,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		if s.OnCommand == nil {
+		if req.Action != "satellite.report" && req.Action != "satellite.event" && s.OnCommand == nil {
 			continue
 		}
 		select {
@@ -178,7 +183,16 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 					cancel()
 					return
 				}
-				res, code, cmdErr := s.OnCommand(ctx, liveDC, cmdReq)
+				var (
+					res    any
+					code   int
+					cmdErr error
+				)
+				if handled, sRes, sCode, sErr := s.handleSatelliteCommand(ctx, liveDC, cmdReq); handled {
+					res, code, cmdErr = sRes, sCode, sErr
+				} else {
+					res, code, cmdErr = s.OnCommand(ctx, liveDC, cmdReq)
+				}
 				if ctx.Err() != nil {
 					return
 				}
@@ -228,7 +242,12 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusInternalServerError, "session id collision")
 		return
 	}
-	defer s.hub.Unregister(sessID)
+	defer func() {
+		s.hub.Unregister(sessID)
+		if snap, ok := s.satellites.MarkDisconnected(dc.Device.ID); ok {
+			s.hub.Publish(Envelope{Type: "satellite.updated", Payload: snap}, domain.ScopeHUDView)
+		}
+	}()
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -290,6 +309,17 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ArmToken == "" {
 		req.ArmToken = r.Header.Get(security.ArmTokenHeader)
+	}
+	if handled, sRes, sCode, sErr := s.handleSatelliteCommand(r.Context(), dc, req); handled {
+		if sErr != nil {
+			if sCode == 0 {
+				sCode = http.StatusBadRequest
+			}
+			WriteError(w, sCode, sErr.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, sRes)
+		return
 	}
 	if s.OnCommand == nil {
 		WriteJSON(w, http.StatusOK, map[string]any{"status": "noop"})

@@ -720,6 +720,35 @@ sum_obj = json.loads(sum_raw)
 for k in ("cpuPercent", "memPercent", "agentsRunning", "beacons", "tally", "focus"):
     assert k in sum_obj, f"/admin/v1/summary missing {k}"
 print("PASS: --demo API endpoints, card exports, crop validation, onboarding & summary verified")
+
+# Satellite Edge Node Federation (Phase 6: FED-01..FED-04)
+st, _, sat_open = req("POST", admin_base + "/admin/v1/pairing/open", headers=adm_hdr, data={"ttlSeconds": 60})
+assert st == 200, (st, sat_open)
+sat_pin = json.loads(sat_open)["pin"]
+st, _, sat_req = req("POST", pub_base + "/api/v1/pair/request", data={"deviceName": "verify-sat", "deviceType": "satellite", "pin": sat_pin})
+assert st == 202, (st, sat_req)
+sat_rid = json.loads(sat_req)["requestId"]
+st, _, sat_app = req("POST", admin_base + "/admin/v1/pairing/approve", headers=adm_hdr, data={"requestId": sat_rid, "scopes": ["hud:view", "telemetry:read", "macros:exec"]})
+assert st == 200, (st, sat_app)
+sat_obj = json.loads(sat_app)
+sat_id = sat_obj["deviceId"]
+sat_hdr = {"Authorization": "Bearer " + sat_obj["credential"]}
+
+st, _, rep_raw = req("POST", pub_base + "/api/v1/satellites/report", headers=sat_hdr, data={"name": "verify-sat", "arch": "linux/arm64", "batteryPct": 77, "tempC": 41.2, "dnsSinkholeActive": True, "dnsBlockedCount": 9, "buttons": ["event0"]})
+assert st == 200, (st, rep_raw)
+st, _, ev_raw = req("POST", pub_base + "/api/v1/satellites/event", headers=sat_hdr, data={"kind": "button", "control": "key:1", "value": 1})
+assert st == 200, (st, ev_raw)
+st, _, pub_sats = req("GET", pub_base + "/api/v1/satellites", headers=owner_hdr)
+assert st == 200, (st, pub_sats)
+sats_list = json.loads(pub_sats)["satellites"]
+assert any(s["deviceId"] == sat_id and s["report"]["batteryPct"] == 77 and len(s.get("recentEvents", [])) >= 1 for s in sats_list), sats_list
+st, _, adm_sats = req("GET", admin_base + "/admin/v1/satellites", headers=adm_hdr)
+assert st == 200 and any(s["deviceId"] == sat_id for s in json.loads(adm_sats)["satellites"]), adm_sats
+st, _, _ = req("DELETE", admin_base + "/admin/v1/devices/" + sat_id, headers=adm_hdr)
+assert st == 200, st
+st, _, _ = req("POST", pub_base + "/api/v1/satellites/report", headers=sat_hdr, data={"batteryPct": 50})
+assert st == 401, f"expected 401 from revoked satellite, got {st}"
+print("PASS: Satellite Edge Node Federation report/event/listing/revocation verified")
 PY
 
 echo "==> [5/5] CLI Subcommands Check (status --short, install-hooks --dry-run, watch)"

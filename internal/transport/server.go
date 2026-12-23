@@ -147,6 +147,7 @@ type Server struct {
 	idem             *idempotencyStore
 	onboarding       *OnboardingManager
 	shares           *shareStore
+	satellites       *SatelliteRegistry
 	displayTokenHash string
 	paused           bool
 	autoApproveQR    bool
@@ -240,6 +241,7 @@ func NewServer(
 		idem:          newIdempotencyStore(),
 		onboarding:    NewOnboardingManager(),
 		shares:        newShareStore(),
+		satellites:    newSatelliteRegistry(),
 		adminMux:      http.NewServeMux(),
 		publicMux:     http.NewServeMux(),
 		autoApproveQR: true,

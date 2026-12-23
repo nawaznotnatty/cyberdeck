@@ -356,9 +356,25 @@ func (c *Client) Pair(ctx context.Context, opts PairOptions) (PairResponse, erro
 	return out, nil
 }
 
+// OutboundCommand is a command envelope pushed from a paired satellite to the host
+// (e.g. satellite.report or satellite.event) over WebSocket or HTTP fallback.
+type OutboundCommand struct {
+	ID       string         `json:"id,omitempty"`
+	Action   string         `json:"action"`
+	Target   string         `json:"target,omitempty"`
+	Params   map[string]any `json:"params,omitempty"`
+	ArmToken string         `json:"armToken,omitempty"`
+}
+
 // Stream connects to the host's /api/v1/ws stream using github.com/coder/websocket,
 // falling back to /api/v1/poll if WebSocket upgrade is unavailable.
 func (c *Client) Stream(ctx context.Context, token string, onEvent func(StreamEvent)) error {
+	return c.StreamBidirectional(ctx, token, nil, onEvent)
+}
+
+// StreamBidirectional maintains a bidirectional paired channel to the host over
+// github.com/coder/websocket (with HTTP poll + POST /api/v1/command fallback).
+func (c *Client) StreamBidirectional(ctx context.Context, token string, outbound <-chan OutboundCommand, onEvent func(StreamEvent)) error {
 	if strings.TrimSpace(token) == "" {
 		return errors.New("satellite: bearer token is required to stream")
 	}
@@ -390,7 +406,7 @@ func (c *Client) Stream(ctx context.Context, token string, onEvent func(StreamEv
 		if isTerminalTLSError(err) {
 			return wrapTLSHint(err, strings.TrimSpace(c.cfg.PinnedCertFP) != "")
 		}
-		return c.streamPoll(ctx, hc, token, onEvent)
+		return c.streamPoll(ctx, hc, token, outbound, onEvent)
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "shutdown")
 	conn.SetReadLimit(256 * 1024)
@@ -433,6 +449,31 @@ func (c *Client) Stream(ctx context.Context, token string, onEvent func(StreamEv
 		}
 	}()
 
+	// Forward outbound satellite reports/events over the paired WebSocket.
+	if outbound != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-wsCtx.Done():
+					return
+				case cmd, ok := <-outbound:
+					if !ok {
+						return
+					}
+					wCtx, wCancel := context.WithTimeout(wsCtx, 5*time.Second)
+					wErr := wsjson.Write(wCtx, conn, cmd)
+					wCancel()
+					if wErr != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	for {
 		var ev StreamEvent
 		if err := wsjson.Read(wsCtx, conn, &ev); err != nil {
@@ -446,10 +487,61 @@ func (c *Client) Stream(ctx context.Context, token string, onEvent func(StreamEv
 	}
 }
 
-func (c *Client) streamPoll(ctx context.Context, hc *http.Client, token string, onEvent func(StreamEvent)) error {
+func (c *Client) postCommand(ctx context.Context, hc *http.Client, token string, cmd OutboundCommand) error {
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		return err
+	}
+	endpoint := strings.TrimRight(c.cfg.HostURL, "/") + "/api/v1/command"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("satellite: command rejected (%d)", resp.StatusCode)
+	}
+	return nil
+}
+
+func (c *Client) streamPoll(ctx context.Context, hc *http.Client, token string, outbound <-chan OutboundCommand, onEvent func(StreamEvent)) error {
 	base := strings.TrimRight(c.cfg.HostURL, "/") + "/api/v1/poll"
 	var lastSeq uint64
 	hasPin := strings.TrimSpace(c.cfg.PinnedCertFP) != ""
+	pollCtx, pollCancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer pollCancel()
+
+	if outbound != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-pollCtx.Done():
+					return
+				case cmd, ok := <-outbound:
+					if !ok {
+						return
+					}
+					if err := c.postCommand(pollCtx, hc, token, cmd); err != nil {
+						if strings.Contains(err.Error(), "rejected (401)") {
+							pollCancel()
+							return
+						}
+					}
+				}
+			}
+		}()
+	}
 
 	for {
 		pollURL := base + "?since=" + strconv.FormatUint(lastSeq, 10) + "&timeout=3000"

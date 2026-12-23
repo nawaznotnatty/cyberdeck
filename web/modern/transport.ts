@@ -11,6 +11,7 @@ import {
 import { AmbientController } from "./ambient";
 import { EditorController } from "./editor";
 import { FleetController } from "./fleet";
+import { setSatellitesSnapshot, upsertSatelliteSnapshot } from "./satellites";
 import { ModalsController } from "./modals";
 import { nativeVibrate } from "./native-bridge";
 import { NotificationsController } from "./notifications";
@@ -873,6 +874,11 @@ export function createTransportController(
         }
       });
       if (fleetCtrl) fleetCtrl.refreshHosts();
+      client.requestJSON("GET", "/api/v1/satellites", null, (satErr, _satSt, satData) => {
+        if (!satErr && satData && Array.isArray(satData.satellites)) {
+          setSatellitesSnapshot(satData.satellites);
+        }
+      });
       client.sendCommand("media.state", "", {}, (mErr, m) => {
         if (!mErr && m) {
           s.mediaState = m;
@@ -1020,6 +1026,11 @@ export function createTransportController(
         if (env.payload) {
           s.gitStatus = env.payload;
           patchTilesByType("git_status");
+        }
+        break;
+      case "satellite.updated":
+        if (env.payload) {
+          upsertSatelliteSnapshot(env.payload);
         }
         break;
       case "budget.updated":

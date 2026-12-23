@@ -15,6 +15,7 @@ import (
 func (s *Server) registerAdminExtRoutes() {
 	m := s.adminMux
 
+	m.HandleFunc("GET /admin/v1/satellites", s.handleSatellitesList)
 	m.HandleFunc("GET /admin/v1/summary", func(w http.ResponseWriter, r *http.Request) {
 		if s.OnSummary != nil {
 			WriteJSON(w, http.StatusOK, s.OnSummary(r.Context()))

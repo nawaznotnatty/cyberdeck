@@ -229,12 +229,64 @@ function renderApprovals(): void {
   listEl.appendChild(frag);
 }
 
+var legacySatellites: any = {};
+
+function renderLegacySatellites(): void {
+  var card = byId("l-satellites-card");
+  var listEl = byId("l-sat-list");
+  var countEl = byId("l-sat-count");
+  if (!card || !listEl) return;
+  var keys: string[] = [];
+  for (var k in legacySatellites) {
+    if (Object.prototype.hasOwnProperty.call(legacySatellites, k) && legacySatellites[k]) {
+      keys.push(k);
+    }
+  }
+  keys.sort();
+  if (countEl) countEl.textContent = String(keys.length);
+  if (keys.length === 0) {
+    card.className = "l-card hidden";
+    listEl.textContent = "No paired satellites connected.";
+    return;
+  }
+  card.className = "l-card";
+  listEl.innerHTML = "";
+  for (var i = 0; i < keys.length; i++) {
+    var n = legacySatellites[keys[i]];
+    var rep = n.report || {};
+    var parts: string[] = [
+      String(n.name || n.deviceId).toUpperCase(),
+      n.connected ? "ONLINE" : "OFFLINE"
+    ];
+    if (typeof rep.batteryPct === "number" && rep.batteryPct >= 0) {
+      parts.push("BAT " + String(rep.batteryPct) + "%");
+    }
+    if (typeof rep.tempC === "number" && rep.tempC > 0) {
+      parts.push(String(Math.round(rep.tempC)) + "C");
+    }
+    if (rep.dnsSinkholeActive) {
+      parts.push("DNS " + String(rep.dnsBlockedCount || 0));
+    }
+    if (n.recentEvents && n.recentEvents.length > 0) {
+      var ev = n.recentEvents[n.recentEvents.length - 1];
+      parts.push(String(ev.kind || "ev").toUpperCase() + ":" + String(ev.control || ""));
+    }
+    var row = document.createElement("div");
+    row.className = n.connected ? "l-sat-row" : "l-sat-row l-muted";
+    row.textContent = parts.join(" | ");
+    listEl.appendChild(row);
+  }
+}
+
 var client = new CyberdeckClient({
   token: getStoredToken(),
   onEnvelope: function (env) {
     if (!env) return;
     if (env.type === "telemetry.snapshot" && env.payload) {
       updateTelemetry(env.payload);
+    } else if (env.type === "satellite.updated" && env.payload && env.payload.deviceId) {
+      legacySatellites[String(env.payload.deviceId)] = env.payload;
+      renderLegacySatellites();
     } else if (env.type === "agent.status" && env.payload) {
       if (env.payload.tileId) agentTilesMap[env.payload.tileId] = env.payload;
       updateAgent(env.payload);
@@ -844,6 +896,16 @@ function bootSession(): void {
     if (ext) ext.onBootSession();
     client.sendCommand("media.state", "", {}, function (mErr, m) {
       if (!mErr && m && m.title) byId("l-media-title").textContent = String(m.title);
+    });
+    client.requestJSON("GET", "/api/v1/satellites", null, function (sErr, _sSt, sData) {
+      if (!sErr && sData && sData.satellites && sData.satellites.length) {
+        legacySatellites = {};
+        for (var si = 0; si < sData.satellites.length; si++) {
+          var sn = sData.satellites[si];
+          if (sn && sn.deviceId) legacySatellites[String(sn.deviceId)] = sn;
+        }
+        renderLegacySatellites();
+      }
     });
   });
 }

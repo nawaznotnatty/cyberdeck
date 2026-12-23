@@ -209,6 +209,9 @@ func (s *Server) registerPublicRoutes() {
 				WriteError(w, http.StatusForbidden, "action requires ARMED interlock for scope terminal:pty")
 				return
 			}
+		} else if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			WriteError(w, http.StatusForbidden, "action requires ARMED interlock for scope terminal:pty")
+			return
 		} else {
 			ptyCtx = withPTYArmCheck(ptyCtx, func(tok string) bool {
 				return s.arm.Consume(tok, devID, domain.ScopeTerminalPTY)

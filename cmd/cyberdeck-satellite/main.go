@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -92,6 +93,15 @@ type DNSSinkhole struct {
 	mu        sync.RWMutex
 	blocklist map[string]bool
 	upstream  string
+	blocked   atomic.Uint64
+}
+
+// BlockedCount returns the total number of queries blocked by the sinkhole.
+func (s *DNSSinkhole) BlockedCount() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.blocked.Load()
 }
 
 // NewDNSSinkhole parses a hosts/domain blocklist file.
@@ -259,6 +269,7 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 			defer func() { <-sem }()
 			qname := ParseDNSQuestionName(q)
 			if qname != "" && s.IsBlocked(qname) {
+				s.blocked.Add(1)
 				if nx := BuildNXDomain(q); nx != nil {
 					_, _ = pc.WriteTo(nx, remote)
 				}
@@ -283,7 +294,7 @@ func (s *DNSSinkhole) Run(ctx context.Context, listenAddr string, logger *slog.L
 	}
 }
 
-func watchHWKeys(ctx context.Context, devPath string, logger *slog.Logger) {
+func watchHWKeys(ctx context.Context, devPath string, logger *slog.Logger, outbound chan<- satellite.OutboundCommand) {
 	if devPath == "" {
 		return
 	}
@@ -321,6 +332,36 @@ func watchHWKeys(ctx context.Context, devPath string, logger *slog.Logger) {
 		evVal := int32(binary.LittleEndian.Uint32(ev[offset+4 : offset+8]))
 		if evType == 1 && evVal == 1 {
 			logger.Info("hwkey press detected", "code", evCode, "device", filepath.Base(devPath))
+			if outbound != nil {
+				select {
+				case outbound <- satellite.OutboundCommand{
+					Action: "satellite.event",
+					Target: fmt.Sprintf("key:%d", evCode),
+					Params: map[string]any{
+						"kind":    "button",
+						"control": fmt.Sprintf("key:%d", evCode),
+						"value":   int(evVal),
+					},
+				}:
+				default:
+				}
+			}
+		} else if evType == 2 && evVal != 0 {
+			logger.Info("rotary encoder event", "code", evCode, "delta", evVal, "device", filepath.Base(devPath))
+			if outbound != nil {
+				select {
+				case outbound <- satellite.OutboundCommand{
+					Action: "satellite.event",
+					Target: fmt.Sprintf("rel:%d", evCode),
+					Params: map[string]any{
+						"kind":    "encoder",
+						"control": fmt.Sprintf("rel:%d", evCode),
+						"value":   int(evVal),
+					},
+				}:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -410,12 +451,15 @@ func runDoctor(dir, hostURL string, allowLegacyHTTPFlag, hwOptIn bool) []doctorC
 	return checks
 }
 
-func runSysfsLoop(ctx context.Context, batPath, thmPath, grdPath string, logger *slog.Logger) {
+func runSysfsLoop(ctx context.Context, batPath, thmPath, grdPath string, logger *slog.Logger, reportFn func(SatelliteStats)) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
 		stats := ReadSysfsStats(batPath, thmPath, grdPath)
 		logger.Info("satellite telemetry", "battery_pct", stats.BatteryPct, "temp_c", stats.TempC, "charge_guard", stats.ChargeGuard)
+		if reportFn != nil {
+			reportFn(stats)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -470,19 +514,22 @@ func run() error {
 		bgWG.Wait()
 	}()
 
+	outbound := make(chan satellite.OutboundCommand, 32)
 	hw := satellite.ProbeHardware(*hardwareFlag)
 	logger.Info("cyberdeck-satellite started", "version", version, "arch", runtime.GOARCH, "hardware_enabled", hw.Enabled)
 	bgWG.Add(1)
 	go func() {
 		defer bgWG.Done()
-		watchHWKeys(ctx, *inputDev, logger)
+		watchHWKeys(ctx, *inputDev, logger, outbound)
 	}()
 
+	var activeSinkhole *DNSSinkhole
 	if *dnsListen != "" {
 		sh, err := NewDNSSinkhole(*dnsBlock, *dnsUp)
 		if err != nil {
 			logger.Warn("dns blocklist load failed", "error", err)
 		} else {
+			activeSinkhole = sh
 			bgWG.Add(1)
 			go func() {
 				defer bgWG.Done()
@@ -495,7 +542,7 @@ func run() error {
 
 	// Standalone mode when --host is omitted.
 	if strings.TrimSpace(*hostFlag) == "" {
-		runSysfsLoop(ctx, *batteryPath, *thermalPath, *guardPath, logger)
+		runSysfsLoop(ctx, *batteryPath, *thermalPath, *guardPath, logger, nil)
 		return nil
 	}
 
@@ -562,10 +609,35 @@ func run() error {
 		return errors.New("missing session credential: pass --pair-token <qr-token>, --pin <6-digit-pin>, or --token <bearer-credential>")
 	}
 
-	go runSysfsLoop(ctx, *batteryPath, *thermalPath, *guardPath, logger)
+	var buttons []string
+	if strings.TrimSpace(*inputDev) != "" {
+		buttons = []string{filepath.Base(strings.TrimSpace(*inputDev))}
+	}
+	reportFn := func(stats SatelliteStats) {
+		params := map[string]any{
+			"nodeId":            id.DeviceID,
+			"name":              devName,
+			"arch":              runtime.GOOS + "/" + runtime.GOARCH,
+			"batteryPct":        stats.BatteryPct,
+			"tempC":             stats.TempC,
+			"chargeGuard":       stats.ChargeGuard,
+			"dnsSinkholeActive": activeSinkhole != nil,
+			"dnsBlockedCount":   activeSinkhole.BlockedCount(),
+			"buttons":           buttons,
+		}
+		select {
+		case outbound <- satellite.OutboundCommand{Action: "satellite.report", Params: params}:
+		default:
+		}
+	}
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		runSysfsLoop(ctx, *batteryPath, *thermalPath, *guardPath, logger, reportFn)
+	}()
 
 	logger.Info("satellite streaming", "host", *hostFlag, "device_id", id.DeviceID, "tier", *tierFlag, "hardware", hw.Enabled)
-	err = client.Stream(ctx, token, func(ev satellite.StreamEvent) {
+	err = client.StreamBidirectional(ctx, token, outbound, func(ev satellite.StreamEvent) {
 		logger.Info("satellite event", "seq", ev.Seq, "type", ev.Type)
 	})
 	if errors.Is(err, context.Canceled) {

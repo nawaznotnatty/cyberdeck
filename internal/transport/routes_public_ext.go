@@ -17,6 +17,10 @@ import (
 func (s *Server) registerPublicExtRoutes() {
 	m := s.publicMux
 
+	m.Handle("GET /api/v1/satellites", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handleSatellitesList)))
+	m.Handle("POST /api/v1/satellites/report", s.requireScope(domain.ScopeHUDView, http.HandlerFunc(s.handleSatelliteReport)))
+	m.Handle("POST /api/v1/satellites/event", s.requireScope(domain.ScopeMacrosExec, http.HandlerFunc(s.handleSatelliteEvent)))
+
 	m.Handle("GET /api/v1/audio/peak", s.requireScope(domain.ScopeTelemetryRead, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.OnAudioPeak != nil {
 			pk, err := s.OnAudioPeak(r.Context())

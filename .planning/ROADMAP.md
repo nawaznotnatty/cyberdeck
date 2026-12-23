@@ -4,7 +4,7 @@
 
 - ✅ **v1.0 MVP** — Initial dual-listener daemon, 3-tier transport, ES5/modern UIs, E-Ink renderer, MCP, Android Kiosk (shipped 2026-12-20)
 - ✅ **v1.1 Core Expansion** — N-Dot C-arc brand, 5 themes, multi-step macros, R1–R7 protocol contracts, 33 widgets, 13 MCP tools, P0–P3 UI modernization (shipped `v1.1.0` 2026-12-20 + merged `[Unreleased]` baseline on `main`)
-- 🚧 **v1.2 Hardening, Parity & Edge Federation** — Phases 1–6 (planned)
+- ✅ **v1.2 Hardening, Parity & Edge Federation** — Phases 1–6 (shipped 2026-12-23)
 
 ## Overview
 
@@ -21,7 +21,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
 - [x] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
 - [x] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
 - [x] **Phase 5: Web Quality, Android Kiosk Hardening & Release Signing** - Tighten TS types/errors/auth cookies/CSP, add `web/runtime/` unit tests, enforce per-profile Android TOFU pinning + CI Java tests, and wire persistent APK release signing
-- [ ] **Phase 6: Satellite Edge Node Federation** - Connect `cmd/cyberdeck-satellite` GPIO/encoder/sensor nodes bidirectionally to the desktop host over TOFU-pinned `coder/websocket` with dual-tier web UI visibility
+- [x] **Phase 6: Satellite Edge Node Federation** - Connect `cmd/cyberdeck-satellite` GPIO/encoder/sensor nodes bidirectionally to the desktop host over TOFU-pinned `coder/websocket` with dual-tier web UI visibility
 
 ## Phase Details
 
@@ -93,7 +93,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
   2. The satellite receives scoped host telemetry, beacon, and alert envelopes (`hud:view`, `telemetry:read`) and disconnects immediately when revoked or downgraded from Loopback Admin.
   3. Pressing a satellite hardware button or turning a rotary encoder triggers authorized host macros/commands while still enforcing single-use `ARMED` interlock tokens for high-risk actions.
   4. Both `/app/` (modern) and `/legacy/` (strict ES5, zero CSS Grid/`aspect-ratio`/`backdrop-filter`) display connected satellite node health and recent events, verified end-to-end by `scripts/verify_features.sh`.
-**Plans**: TBD
+**Plans**: 1/1 complete
 **UI hint**: yes
 
 ## Progress
@@ -108,7 +108,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | 3. Performance, Reliability & Backend Tests | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 5. Web Quality, Android Kiosk Hardening & Release Signing | v1.2 | 1/1 | Complete | 2026-12-23 |
-| 6. Satellite Edge Node Federation | v1.2 | 0/TBD | Not started | - |
+| 6. Satellite Edge Node Federation | v1.2 | 1/1 | Complete | 2026-12-23 |
 
 ---
 *Roadmap initialized: 2026-12-22*
