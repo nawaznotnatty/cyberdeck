@@ -268,7 +268,7 @@ func IsLANHostname(host string) bool {
 	return false
 }
 
-// ValidateLANBroker validates that broker is host:port or tcp://host:port targeting a LAN/Tailscale/loopback host.
+// ValidateLANBroker validates that broker is host:port, tcp://, mqtts://, or tls:// targeting a LAN/Tailscale/loopback host.
 func ValidateLANBroker(broker string) error {
 	raw := strings.TrimSpace(broker)
 	if raw == "" {
@@ -280,8 +280,10 @@ func ValidateLANBroker(broker string) error {
 		if err != nil {
 			return fmt.Errorf("invalid mqtt broker url: %w", err)
 		}
-		if u.Scheme != "tcp" {
-			return fmt.Errorf("mqtt broker scheme %q must be tcp", u.Scheme)
+		switch strings.ToLower(u.Scheme) {
+		case "tcp", "mqtts", "tls":
+		default:
+			return fmt.Errorf("mqtt broker scheme %q must be tcp, mqtts, or tls", u.Scheme)
 		}
 		if u.User != nil {
 			return errors.New("mqtt broker must not embed credentials in url")

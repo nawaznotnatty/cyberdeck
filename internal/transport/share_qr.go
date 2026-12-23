@@ -32,6 +32,7 @@ type shareEntry struct {
 	text      string
 	fileName  string
 	filePath  string
+	singleUse bool
 	createdAt time.Time
 	expiresAt time.Time
 }
@@ -86,12 +87,17 @@ func (st *shareStore) get(token string) (shareEntry, bool) {
 		}
 	}
 	var matched shareEntry
+	matchedKey := ""
 	found := false
-	for _, v := range st.entries {
+	for k, v := range st.entries {
 		if subtle.ConstantTimeCompare([]byte(token), []byte(v.token)) == 1 {
 			matched = v
+			matchedKey = k
 			found = true
 		}
+	}
+	if found && matched.singleUse {
+		delete(st.entries, matchedKey)
 	}
 	return matched, found
 }
@@ -106,8 +112,9 @@ func isHex64(s string) bool {
 
 func (s *Server) handleShareQRCreate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text string `json:"text"`
-		File string `json:"file"`
+		Text      string `json:"text"`
+		File      string `json:"file"`
+		SingleUse *bool  `json:"singleUse"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&body); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid JSON")
@@ -184,6 +191,12 @@ func (s *Server) handleShareQRCreate(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC()
 	entry.token = tok
+	if body.SingleUse != nil {
+		entry.singleUse = *body.SingleUse
+	} else {
+		// Text share tokens default to single-use; file downloads allow retries/range requests.
+		entry.singleUse = hasText
+	}
 	entry.createdAt = now
 	entry.expiresAt = now.Add(shareTTL)
 	s.shares.put(entry)
@@ -191,6 +204,7 @@ func (s *Server) handleShareQRCreate(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"token":        tok,
 		"url":          shareURL,
+		"singleUse":    entry.singleUse,
 		"qrPngDataUri": "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes),
 		"expiresAt":    entry.expiresAt,
 	})

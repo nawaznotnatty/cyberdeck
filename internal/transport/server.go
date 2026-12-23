@@ -475,6 +475,35 @@ func securityHeaders(csp string, next http.Handler) http.Handler {
 }
 
 // Start binds both isolated listeners and begins serving until Shutdown.
+func isStreamingOrUploadRoute(path string) bool {
+	switch path {
+	case "/api/v1/ws",
+		"/api/v1/events",
+		"/api/v1/poll",
+		"/api/v1/mirror/stream",
+		"/api/v1/pty/ws",
+		"/api/v1/files/upload",
+		"/api/v1/deck/import/streamdeck",
+		"/admin/v1/firmware/upload",
+		"/admin/v1/streamdeck/import":
+		return true
+	default:
+		return false
+	}
+}
+
+func nonStreamingDeadlines(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isStreamingOrUploadRoute(r.URL.Path) {
+			rc := http.NewResponseController(w)
+			now := time.Now()
+			_ = rc.SetReadDeadline(now.Add(15 * time.Second))
+			_ = rc.SetWriteDeadline(now.Add(30 * time.Second))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) Start(ctx context.Context) error {
 	// Guarantee admin listener binds exclusively to loopback.
 	adminHost, _, err := net.SplitHostPort(s.cfg.AdminAddr)
@@ -501,14 +530,14 @@ func (s *Server) Start(ctx context.Context) error {
 	s.mu.Unlock()
 
 	s.adminSrv = &http.Server{
-		Handler:           securityHeaders(adminCSP, s.onboarding.Middleware(s.secret.Middleware)(s.adminMux)),
+		Handler:           securityHeaders(adminCSP, nonStreamingDeadlines(s.onboarding.Middleware(s.secret.Middleware)(s.adminMux))),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
 	s.publicSrv = &http.Server{
-		Handler:           securityHeaders(publicCSP, s.publicMux),
+		Handler:           securityHeaders(publicCSP, nonStreamingDeadlines(s.publicMux)),
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,

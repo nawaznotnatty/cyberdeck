@@ -823,6 +823,28 @@ func TestDeckCardRedactionAndQRShareAndMirrorCrop(t *testing.T) {
 			rGet.Header.Get("Content-Security-Policy") != "sandbox" {
 			t.Fatalf("share GET failed: status=%d body=%q headers=%v", rGet.StatusCode, string(bodyGet), rGet.Header)
 		}
+		// Default text share token is single-use: second unauthenticated fetch returns 401.
+		rReplay, _ := client.Get(pubBase + "/api/v1/share/" + qrRes.Token)
+		rReplay.Body.Close()
+		if rReplay.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on replayed single-use text share token, got %d", rReplay.StatusCode)
+		}
+		// Explicit singleUse: false allows repeat reads.
+		req, _ = http.NewRequest("POST", pubBase+"/api/v1/share/qr", strings.NewReader(`{"text":"reusable qr","singleUse":false}`))
+		req.Header.Set("Authorization", "Bearer "+admCred)
+		resp, _ = client.Do(req)
+		var qrReuse struct {
+			Token string `json:"token"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&qrReuse)
+		resp.Body.Close()
+		for i := 0; i < 2; i++ {
+			rr, _ := client.Get(pubBase + "/api/v1/share/" + qrReuse.Token)
+			rr.Body.Close()
+			if rr.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 on reusable share token read #%d, got %d", i+1, rr.StatusCode)
+			}
+		}
 		// Unauthenticated fetch with wrong token fails 401.
 		rBad, _ := client.Get(pubBase + "/api/v1/share/bad-token")
 		rBad.Body.Close()

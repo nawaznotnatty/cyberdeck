@@ -17,14 +17,14 @@ Committed requirements for the active v1.2 milestone. Every requirement maps to 
 
 ### Security & Durability Hardening
 
-- [ ] **SEC-01**: Open `/api/v1/ws` sessions enforce live device scopes on every incoming command (reading current device scopes or disconnecting the session on scope downgrade via `POST /admin/v1/devices/:id/scopes`).
-- [ ] **SEC-02**: Daemon enables `pluginHost.SetRequireSignedMacrosExec(true)` by default (with an explicit local-dev opt-out flag), treats empty `Manifest.Actions` as allowing zero actions, rejects `/plugin/v1/events` for unregistered or disabled plugin IDs, and drains plugin worker goroutines via `sync.WaitGroup` + daemon shutdown context.
-- [ ] **SEC-03**: `SecretEscrow.Rotate()` performs a crash-safe two-phase swap (re-encrypting `secrets.enc.json` to temp before replacing `recovery.key`), `OpenSecretEscrow` / `loadOrCreateEd25519Key` / `loadOrCreateECDSAKey` fail closed on corrupt/unreadable key files (regenerating only on `os.ErrNotExist`), and first-boot logging omits `recovery_key` from `slog` in favor of a `0600` file-path notice.
-- [ ] **SEC-04**: `POST /admin/v1/pairing/approve` atomically validates expiry and reserves the pending pairing request before persisting the device (rolling back on race/conflict), `PairManager.pending` evicts resolved entries on a short TTL with a bounded cap, and per-IP exponential backoff replaces hard 30s LAN-wide pairing lockouts.
-- [ ] **SEC-05**: `If-Match` precondition checks execute inside a single `store.UpdateDeck` critical section (eliminating dual `Server.deckMu` interleaving), backup restore/`Import` trigger `Engine.RecomputeCachedState`, `ArmManager.Disarm`, and `Hub.DisconnectDevice` for revoked/removed devices (with dependent icon/escrow artifacts committed before `deck.json`), and `AddNote`/`Import` truncate text on valid UTF-8 rune boundaries.
-- [ ] **SEC-06**: `security.RedactingHandler` redacts JSON-quoted inline secrets (e.g., `{"pin":"..."}`), `private_key`/`pair_pin`/`pin_code`, and recursively inspects `slog.Any` maps/slices/structs; `onboarding.go` eliminates `innerHTML` concatenation via safe DOM APIs; QR text share tokens default to `singleUse`; and `http.NewResponseController` applies read/write deadlines to non-streaming routes.
-- [ ] **SEC-07**: Feeds/Radar SSRF guards reuse resolved-IP pinning on both initial `probeService` targets and HTTP redirects (blocking metadata `169.254.169.254`, loopback, link-local, multicast), `queryReadOnlyBridge` caps reads with `io.LimitReader`, `runGitReadOnly` passes `-c core.fsmonitor=false -c core.pager=cat -c diff.external=` + `--no-ext-diff --no-textconv` and refuses omitted `widgetId` CWD fallback, Stream Deck Marketplace import strips active SVG elements/attributes, MQTT client adds optional `mqtts://`/`tls://` support, and unchecked `RandomHex`, SSE `fmt.Fprintf`, and `metrics.Record` errors are handled.
-- [ ] **SEC-08**: Automated security and fault-injection regression tests verify `SEC-01`–`SEC-07` failure paths (live WS scope downgrade, unsigned plugin denial, mid-rotation escrow failure, corrupt key fail-closed, pending eviction, JSON-quoted secret redaction, and SSRF initial/redirect blocking).
+- [x] **SEC-01**: Open `/api/v1/ws` sessions enforce live device scopes on every incoming command (reading current device scopes or disconnecting the session on scope downgrade via `POST /admin/v1/devices/:id/scopes`).
+- [x] **SEC-02**: Daemon enables `pluginHost.SetRequireSignedMacrosExec(true)` by default (with an explicit local-dev opt-out flag), treats empty `Manifest.Actions` as allowing zero actions, rejects `/plugin/v1/events` for unregistered or disabled plugin IDs, and drains plugin worker goroutines via `sync.WaitGroup` + daemon shutdown context.
+- [x] **SEC-03**: `SecretEscrow.Rotate()` performs a crash-safe two-phase swap (re-encrypting `secrets.enc.json` to temp before replacing `recovery.key`), `OpenSecretEscrow` / `loadOrCreateEd25519Key` / `loadOrCreateECDSAKey` fail closed on corrupt/unreadable key files (regenerating only on `os.ErrNotExist`), and first-boot logging omits `recovery_key` from `slog` in favor of a `0600` file-path notice.
+- [x] **SEC-04**: `POST /admin/v1/pairing/approve` atomically validates expiry and reserves the pending pairing request before persisting the device (rolling back on race/conflict), `PairManager.pending` evicts resolved entries on a short TTL with a bounded cap, and per-IP exponential backoff replaces hard 30s LAN-wide pairing lockouts.
+- [x] **SEC-05**: `If-Match` precondition checks execute inside a single `store.UpdateDeck` critical section (eliminating dual `Server.deckMu` interleaving), backup restore/`Import` trigger `Engine.RecomputeCachedState`, `ArmManager.Disarm`, and `Hub.DisconnectDevice` for revoked/removed devices (with dependent icon/escrow artifacts committed before `deck.json`), and `AddNote`/`Import` truncate text on valid UTF-8 rune boundaries.
+- [x] **SEC-06**: `security.RedactingHandler` redacts JSON-quoted inline secrets (e.g., `{"pin":"..."}`), `private_key`/`pair_pin`/`pin_code`, and recursively inspects `slog.Any` maps/slices/structs; `onboarding.go` eliminates `innerHTML` concatenation via safe DOM APIs; QR text share tokens default to `singleUse`; and `http.NewResponseController` applies read/write deadlines to non-streaming routes.
+- [x] **SEC-07**: Feeds/Radar SSRF guards reuse resolved-IP pinning on both initial `probeService` targets and HTTP redirects (blocking metadata `169.254.169.254`, loopback, link-local, multicast), `queryReadOnlyBridge` caps reads with `io.LimitReader`, `runGitReadOnly` passes `-c core.fsmonitor=false -c core.pager=cat -c diff.external=` + `--no-ext-diff --no-textconv` and refuses omitted `widgetId` CWD fallback, Stream Deck Marketplace import strips active SVG elements/attributes, MQTT client adds optional `mqtts://`/`tls://` support, and unchecked `RandomHex`, SSE `fmt.Fprintf`, and `metrics.Record` errors are handled.
+- [x] **SEC-08**: Automated security and fault-injection regression tests verify `SEC-01`–`SEC-07` failure paths (live WS scope downgrade, unsigned plugin denial, mid-rotation escrow failure, corrupt key fail-closed, pending eviction, JSON-quoted secret redaction, and SSRF initial/redirect blocking).
 
 ### Performance, Reliability & Backend Tests
 
@@ -92,14 +92,14 @@ Every active v1.2 requirement maps to exactly one phase.
 | DOCS-02 | Phase 1 | Complete |
 | DOCS-03 | Phase 1 | Complete |
 | DOCS-04 | Phase 1 | Complete |
-| SEC-01 | Phase 2 | Pending |
-| SEC-02 | Phase 2 | Pending |
-| SEC-03 | Phase 2 | Pending |
-| SEC-04 | Phase 2 | Pending |
-| SEC-05 | Phase 2 | Pending |
-| SEC-06 | Phase 2 | Pending |
-| SEC-07 | Phase 2 | Pending |
-| SEC-08 | Phase 2 | Pending |
+| SEC-01 | Phase 2 | Complete |
+| SEC-02 | Phase 2 | Complete |
+| SEC-03 | Phase 2 | Complete |
+| SEC-04 | Phase 2 | Complete |
+| SEC-05 | Phase 2 | Complete |
+| SEC-06 | Phase 2 | Complete |
+| SEC-07 | Phase 2 | Complete |
+| SEC-08 | Phase 2 | Complete |
 | PERF-01 | Phase 3 | Pending |
 | PERF-02 | Phase 3 | Pending |
 | PERF-03 | Phase 3 | Pending |

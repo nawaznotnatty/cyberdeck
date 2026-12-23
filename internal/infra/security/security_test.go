@@ -150,6 +150,35 @@ func TestPairingOneTimeQRAndRateLimit(t *testing.T) {
 	if !errors.Is(err, ErrPairingRateLimited) {
 		t.Fatalf("expected ErrPairingRateLimited, got %v", err)
 	}
+	// Innocent LAN peer must NOT be locked out even after 20 failures from an offending IP.
+	for i := 0; i < 15; i++ {
+		_, _, _ = pm.ValidatePINOrToken("10.0.0.99", "000000", "")
+	}
+	_, ok, err = pm.ValidatePINOrToken("10.0.0.2", win.PIN, "")
+	if err != nil || !ok {
+		t.Fatalf("innocent peer locked out unexpectedly: ok=%v err=%v", ok, err)
+	}
+	// Offending IP gets strike 1 (5s backoff), escalating to strike 2 (10s) after expiry.
+	pm.mu.Lock()
+	st := pm.ipFails["10.0.0.99"]
+	if st == nil || st.strikes != 1 {
+		pm.mu.Unlock()
+		t.Fatalf("expected strike 1 for offending IP, got %+v", st)
+	}
+	firstDur := st.lockedUntil.Sub(st.lastFail)
+	st.lockedUntil = time.Now().Add(-time.Second)
+	pm.mu.Unlock()
+	for i := 0; i < 5; i++ {
+		_, _, _ = pm.ValidatePINOrToken("10.0.0.99", "000000", "")
+	}
+	pm.mu.Lock()
+	st = pm.ipFails["10.0.0.99"]
+	secondDur := st.lockedUntil.Sub(st.lastFail)
+	strikes := st.strikes
+	pm.mu.Unlock()
+	if strikes != 2 || secondDur <= firstDur {
+		t.Fatalf("expected escalating exponential backoff (strike 2 > strike 1): strikes=%d first=%v second=%v", strikes, firstDur, secondDur)
+	}
 }
 
 func TestLogRedactor(t *testing.T) {

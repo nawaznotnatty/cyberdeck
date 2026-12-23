@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -55,6 +56,7 @@ type ClientConfig struct {
 	Password     string
 	KeepAliveSec uint16
 	OpTimeout    time.Duration
+	TLSConfig    *tls.Config
 	OnMessage    func(topic string, payload []byte)
 }
 
@@ -155,25 +157,32 @@ func validateAndResolveLANBrokerWithLookup(broker string, lookupIP func(string) 
 	return chosen, portStr, nil
 }
 
-func parseBrokerHostPort(broker string) (string, string, error) {
+func parseBrokerSchemeHostPort(broker string) (scheme, host, portStr string, err error) {
 	raw := strings.TrimSpace(broker)
+	scheme = "tcp"
 	hostPort := raw
 	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", "", err
+		u, parseErr := url.Parse(raw)
+		if parseErr != nil {
+			return "", "", "", parseErr
 		}
+		scheme = strings.ToLower(u.Scheme)
 		hostPort = u.Host
 	}
-	host, portStr, err := net.SplitHostPort(hostPort)
+	host, portStr, err = net.SplitHostPort(hostPort)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
-		return "", "", fmt.Errorf("invalid mqtt port %q", portStr)
+		return "", "", "", fmt.Errorf("invalid mqtt port %q", portStr)
 	}
-	return host, portStr, nil
+	return scheme, host, portStr, nil
+}
+
+func parseBrokerHostPort(broker string) (string, string, error) {
+	_, host, portStr, err := parseBrokerSchemeHostPort(broker)
+	return host, portStr, err
 }
 
 // Connect validates and resolves the LAN broker immediately before dialing the validated IP directly,
@@ -206,6 +215,34 @@ func (c *Client) Connect(ctx context.Context) error {
 	if err != nil {
 		c.setError(err.Error())
 		return fmt.Errorf("mqtt dial %s: %w", dialAddr, err)
+	}
+
+	scheme, host, _, err := parseBrokerSchemeHostPort(c.cfg.Broker)
+	if err != nil {
+		_ = conn.Close()
+		c.setError(err.Error())
+		return err
+	}
+	if scheme == "mqtts" || scheme == "tls" {
+		var tlsCfg *tls.Config
+		if c.cfg.TLSConfig != nil {
+			tlsCfg = c.cfg.TLSConfig.Clone()
+		} else {
+			tlsCfg = &tls.Config{}
+		}
+		if tlsCfg.MinVersion < tls.VersionTLS12 {
+			tlsCfg.MinVersion = tls.VersionTLS12
+		}
+		if tlsCfg.ServerName == "" {
+			tlsCfg.ServerName = host
+		}
+		tlsConn := tls.Client(conn, tlsCfg)
+		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+			_ = tlsConn.Close()
+			c.setError(err.Error())
+			return fmt.Errorf("mqtt tls handshake %s: %w", dialAddr, err)
+		}
+		conn = tlsConn
 	}
 
 	deadline := time.Now().Add(c.opTimeout)

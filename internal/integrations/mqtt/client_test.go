@@ -3,8 +3,15 @@ package mqtt
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
+	"math/big"
 	"net"
 	"sync"
 	"testing"
@@ -18,6 +25,8 @@ func TestValidateAndResolveLANBroker(t *testing.T) {
 	valid := []string{
 		"127.0.0.1:1883",
 		"tcp://192.168.1.50:1883",
+		"mqtts://127.0.0.1:8883",
+		"tls://192.168.1.50:8883",
 		"10.0.0.12:1883",
 		"172.16.4.10:1883",
 		"100.100.10.2:1883",
@@ -213,5 +222,91 @@ func TestMQTTClientConnectRejectsDNSRebindingBeforeDial(t *testing.T) {
 	err := client.Connect(context.Background())
 	if err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected immediate LAN-policy rejection, got %v", err)
+	}
+}
+
+func TestMQTTClientConnectTLS(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("CreateCertificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+
+	srvTLS := &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		MinVersion:   tls.VersionTLS12,
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvTLS)
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			func() {
+				defer func() { _ = conn.Close() }()
+				br := bufio.NewReader(conn)
+				pktType, _, _, err := readMQTTPacket(br)
+				if err != nil || pktType != pktConnect {
+					return
+				}
+				_, _ = conn.Write([]byte{pktConnack << 4, 2, 0, 0})
+				_, _, _, _ = readMQTTPacket(br)
+			}()
+		}
+	}()
+
+	// Default TLS client without trusting self-signed cert must fail closed.
+	untrusted := NewClient(ClientConfig{Broker: "mqtts://" + ln.Addr().String(), OpTimeout: 2 * time.Second})
+	if err := untrusted.Connect(context.Background()); err == nil {
+		_ = untrusted.Close()
+		t.Fatal("expected mqtts client to reject untrusted certificate by default")
+	}
+
+	// Trusted cert succeeds over mqtts://.
+	trusted := NewClient(ClientConfig{
+		Broker:    "mqtts://" + ln.Addr().String(),
+		OpTimeout: 2 * time.Second,
+		TLSConfig: &tls.Config{RootCAs: pool},
+	})
+	if err := trusted.Connect(context.Background()); err != nil {
+		t.Fatalf("expected mqtts Connect with trusted RootCAs to succeed, got %v", err)
+	}
+	if !trusted.State().Connected {
+		t.Fatal("expected connected=true over mqtts://")
+	}
+	_ = trusted.Close()
+	_ = ln.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("mock tls broker goroutine did not exit")
 	}
 }

@@ -350,6 +350,8 @@ func TestIntegrationsAndLANBrokerValidation(t *testing.T) {
 		{"tcp://10.0.0.4:1883", false},
 		{"tcp://172.16.5.4:1883", false},
 		{"tcp://100.64.0.2:1883", false},
+		{"mqtts://192.168.1.50:8883", false},
+		{"tls://10.0.0.4:8883", false},
 		{"tcp://[fd00::1]:1883", false},
 		{"mosquitto.local:1883", false},
 		{"homebox.ts.net:1883", false},

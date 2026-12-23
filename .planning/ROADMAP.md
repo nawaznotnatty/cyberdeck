@@ -17,7 +17,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
 - Decimal phases (2.1, 2.2): Urgent insertions (marked with INSERTED)
 
 - [x] **Phase 1: Spec, Checklist & Contract Parity** - Reconcile `EVALUATION_GUIDELINES.md`, `PROTOCOL.md`, `SECURITY.md`, `RESEARCH_AND_ROADMAP.md`, `CLAUDE.md`, and stale symbols/comments with live code and locked ADRs
-- [ ] **Phase 2: Security & Durability Hardening** - Close live WS scope revocation, signed-plugin default, escrow rotation, pairing race/DoS, single deck-lock, redactor, SSRF, and injection gaps with regression tests
+- [x] **Phase 2: Security & Durability Hardening** - Close live WS scope revocation, signed-plugin default, escrow rotation, pairing race/DoS, single deck-lock, redactor, SSRF, and injection gaps with regression tests
 - [ ] **Phase 3: Performance, Reliability & Backend Tests** - Add non-blocking WS dispatch, streaming uploads, concurrent feeds, shared mirror broadcaster, dynamic discovery, PTY/window cleanup, and tests for zero-coverage Go packages
 - [ ] **Phase 4: Cross-Platform OS Provider Parity & Native CI** - Fix Linux `/dev/uinput`/Wayland and Windows input/window/HID/bridge/CLI paths, expand desktop parity within `CGO_ENABLED=0`, and run Go tests on Windows/macOS CI with pinned `govulncheck`
 - [ ] **Phase 5: Web Quality, Android Kiosk Hardening & Release Signing** - Tighten TS types/errors/auth cookies/CSP, add `web/runtime/` unit tests, enforce per-profile Android TOFU pinning + CI Java tests, and wire persistent APK release signing
@@ -46,7 +46,7 @@ Cyberdeck is a brownfield shipped codebase with all six locked ADRs (`0001`–`0
   3. Concurrent `POST /admin/v1/pairing/approve` calls never orphan an active device, resolved `PairManager.pending` entries expire under a cap, and failed LAN pairing attempts apply per-IP backoff without locking out innocent peers.
   4. Concurrent `If-Match` deck/audio mutations serialize cleanly inside `store.UpdateDeck`, backup restore disconnects revoked devices and recomputes cached state, and multi-byte UTF-8 notes truncate cleanly on rune boundaries.
   5. JSON-quoted secrets and `slog.Any` maps are redacted, `onboarding.go` uses safe DOM creation without `innerHTML`, SSRF initial/redirect probes and unsafe `git` config hooks are blocked, active SVG tags are stripped on import, MQTT supports optional `mqtts://`/`tls://`, and regression tests pass under `go test -race -count=1 ./cmd/... ./internal/...`.
-**Plans**: TBD
+**Plans**: 1/1 complete
 
 ### Phase 3: Performance, Reliability & Backend Tests
 **Goal**: Daemon networking, uploads, feeds, screen mirroring, discovery, and subprocess teardown stay responsive and leak-free under slow clients or multi-viewer load, with unit tests covering every Go provider package.
@@ -104,7 +104,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6
 | Phase | Milestone | Plans Complete | Status | Completed |
 |-------|-----------|----------------|--------|-----------|
 | 1. Spec, Checklist & Contract Parity | v1.2 | 1/1 | Complete | 2026-12-22 |
-| 2. Security & Durability Hardening | v1.2 | 0/TBD | Not started | - |
+| 2. Security & Durability Hardening | v1.2 | 1/1 | Complete | 2026-12-23 |
 | 3. Performance, Reliability & Backend Tests | v1.2 | 0/TBD | Not started | - |
 | 4. Cross-Platform OS Provider Parity & Native CI | v1.2 | 0/TBD | Not started | - |
 | 5. Web Quality, Android Kiosk Hardening & Release Signing | v1.2 | 0/TBD | Not started | - |

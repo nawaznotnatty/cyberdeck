@@ -18,9 +18,10 @@ var ErrPairingRateLimited = errors.New("too many failed pairing attempts; try ag
 
 const (
 	maxFailuresPerIP     = 5
-	maxFailuresGlobal    = 15
 	maxTrackedIPFails    = 1024
 	maxPendingPairs      = 64
+	pairingBackoffBase   = 5 * time.Second
+	pairingBackoffMax    = 5 * time.Minute
 	pairingLockoutPeriod = 30 * time.Second
 	resolvedRetention    = 5 * time.Minute
 )
@@ -68,18 +69,17 @@ type PairResult struct {
 
 type ipFailState struct {
 	count       int
+	strikes     int
 	lockedUntil time.Time
 	lastFail    time.Time
 }
 
-// PairManager coordinates short-lived pairing windows, rate limits, and pending approval requests.
+// PairManager coordinates short-lived pairing windows, per-IP exponential backoff, and pending approval requests.
 type PairManager struct {
-	mu           sync.Mutex
-	window       *PairingWindow
-	pending      map[string]*PendingPairRequest
-	ipFails      map[string]*ipFailState
-	globalFails  int
-	globalLocked time.Time
+	mu      sync.Mutex
+	window  *PairingWindow
+	pending map[string]*PendingPairRequest
+	ipFails map[string]*ipFailState
 }
 
 // NewPairManager creates a new pairing coordinator.
@@ -112,8 +112,6 @@ func (pm *PairManager) Open(ttl time.Duration) (PairingWindow, error) {
 	pm.mu.Lock()
 	pm.window = &w
 	pm.ipFails = make(map[string]*ipFailState)
-	pm.globalFails = 0
-	pm.globalLocked = time.Time{}
 	pm.mu.Unlock()
 	return w, nil
 }
@@ -130,14 +128,11 @@ func (pm *PairManager) ActiveWindow() (PairingWindow, bool) {
 }
 
 // ValidatePINOrToken validates either the 6-digit PIN or one-time QR pair token in constant time,
-// enforcing per-IP and global failure lockouts and consuming the QR token on first valid use.
+// enforcing per-IP exponential backoff (without locking out innocent peers) and consuming the QR token on first valid use.
 func (pm *PairManager) ValidatePINOrToken(remoteIP, pin, token string) (usedQRToken bool, ok bool, err error) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	now := time.Now()
-	if now.Before(pm.globalLocked) {
-		return false, false, ErrPairingRateLimited
-	}
 	if remoteIP != "" {
 		if st, exists := pm.ipFails[remoteIP]; exists && now.Before(st.lockedUntil) {
 			return false, false, ErrPairingRateLimited
@@ -150,9 +145,11 @@ func (pm *PairManager) ValidatePINOrToken(remoteIP, pin, token string) (usedQRTo
 	}
 	if token != "" && !pm.window.TokenUsed && subtle.ConstantTimeCompare([]byte(token), []byte(pm.window.Token)) == 1 {
 		pm.window.TokenUsed = true
+		delete(pm.ipFails, remoteIP)
 		return true, true, nil
 	}
 	if pin != "" && subtle.ConstantTimeCompare([]byte(pin), []byte(pm.window.PIN)) == 1 {
+		delete(pm.ipFails, remoteIP)
 		return false, true, nil
 	}
 	pm.recordFailureLocked(remoteIP, now)
@@ -160,33 +157,37 @@ func (pm *PairManager) ValidatePINOrToken(remoteIP, pin, token string) (usedQRTo
 }
 
 func (pm *PairManager) recordFailureLocked(remoteIP string, now time.Time) {
-	pm.globalFails++
-	if pm.globalFails >= maxFailuresGlobal {
-		pm.globalLocked = now.Add(pairingLockoutPeriod)
-		pm.globalFails = 0
+	if remoteIP == "" {
+		return
 	}
-	if remoteIP != "" {
-		st, exists := pm.ipFails[remoteIP]
-		if !exists {
-			if len(pm.ipFails) >= maxTrackedIPFails {
-				for ip, entry := range pm.ipFails {
-					if !now.Before(entry.lockedUntil) && (entry.lastFail.IsZero() || now.Sub(entry.lastFail) > pairingLockoutPeriod) {
-						delete(pm.ipFails, ip)
-					}
-				}
-				if len(pm.ipFails) >= maxTrackedIPFails {
-					return
+	st, exists := pm.ipFails[remoteIP]
+	if !exists {
+		if len(pm.ipFails) >= maxTrackedIPFails {
+			for ip, entry := range pm.ipFails {
+				if !now.Before(entry.lockedUntil) && (entry.lastFail.IsZero() || now.Sub(entry.lastFail) > pairingLockoutPeriod) {
+					delete(pm.ipFails, ip)
 				}
 			}
-			st = &ipFailState{}
-			pm.ipFails[remoteIP] = st
+			if len(pm.ipFails) >= maxTrackedIPFails {
+				return
+			}
 		}
-		st.lastFail = now
-		st.count++
-		if st.count >= maxFailuresPerIP {
-			st.lockedUntil = now.Add(pairingLockoutPeriod)
-			st.count = 0
+		st = &ipFailState{}
+		pm.ipFails[remoteIP] = st
+	}
+	st.lastFail = now
+	st.count++
+	if st.count >= maxFailuresPerIP {
+		backoff := pairingBackoffBase
+		for i := 0; i < st.strikes && backoff < pairingBackoffMax; i++ {
+			backoff *= 2
 		}
+		if backoff > pairingBackoffMax {
+			backoff = pairingBackoffMax
+		}
+		st.lockedUntil = now.Add(backoff)
+		st.strikes++
+		st.count = 0
 	}
 }
 
