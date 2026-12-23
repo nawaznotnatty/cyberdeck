@@ -9,7 +9,7 @@
       "0409": {
         "identity": {
           "name": "Cyberdeck",
-          "version": "1.1.0.0"
+          "version": "1.2.0.0"
         },
         "settings": {
           "dpi-awareness": "PerMonitorV2",
@@ -22,19 +22,19 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "1.1.0.0",
-          "product_version": "1.1.0.0"
+          "file_version": "1.2.0.0",
+          "product_version": "1.2.0.0"
         },
         "info": {
           "0409": {
             "CompanyName": "Cyberdeck Contributors",
             "FileDescription": "Cyberdeck Local-First Companion Deck & Telemetry HUD Host",
-            "FileVersion": "1.1.0",
+            "FileVersion": "1.2.0",
             "InternalName": "cyberdeck",
             "LegalCopyright": "MIT License",
             "OriginalFilename": "cyberdeck.exe",
             "ProductName": "Cyberdeck",
-            "ProductVersion": "1.1.0"
+            "ProductVersion": "1.2.0"
           }
         }
       }

@@ -26,7 +26,7 @@ import (
 )
 
 // version is overridden at release build time via -ldflags "-X main.version=X.Y.Z".
-var version = "1.1.0"
+var version = "1.2.0"
 
 var (
 	showVersion     = flag.Bool("version", false, "Print satellite version and exit")

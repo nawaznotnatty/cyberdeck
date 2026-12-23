@@ -6,7 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-23
+
 ### Added
+- **Nothing OS V2 Modern HUD Overhaul**:
+  - Decluttered 4-pillar single-row bezel topbar with `#deck-drawer` (`DECK // SYSTEM`) housing secondary utilities (`SYNC HOST`, `DIAG`, `ALERTS`, `SPLIT`, `SFX`, `QR SHARE`, `EDIT`, `STUDIO`, `TICKER`, `FRAME`, `LEGACY`) and an unread alert dot indicator.
+  - 3-tier tile hierarchy (`hero`, `instrument`, `utility`) with `UNIT // CD-01` serial stamps and `L`-corner crimson registration ticks on hero anchors, recessed `--bg-oled` sub-display cutout wells, dot-matrix numerals on sparkline and build beacon tiles, sentence-case sans prose (`.prose-line`), and progressive-disclosure toggles (`1M ▾`, `+ SNAPSHOT`, `KEYBOARD` / `CLIPBOARD`).
+  - Overlaid physical flip-cover `SAFETY GUARD` slide chamber, 20-segment discrete LED ladders under faders/mixer channels, 24 radial detent ticks on the rotary dial, `ARMED // 00:28` interlock countdown with stepped burst pulse, ambient-reactive `GLYPH MATRIX` animations, global 1-row mechanical split-flap event ticker (`ticker.ts`), and 5-second OLED Standby Quick Action Ring (`MUTE MIC`, `NEXT TRACK`, urgent MCP `APPROVE`/`DENY`, `WAKE`).
+  - Theme Studio live Deck Card hardware passport preview (5×7 dot-matrix hostname, contrast badge, 6×3 layout silhouette, swatches), 4 non-destructive showcase layout presets (`AI COMMAND`, `STREAMER TALLY`, `HOMELAB WALL`, `DESK CLOCK`), `SHOWCASE FRAME` bezel mode, and opt-in SVG/filter FX (`none` default, `scanlines`, `grain`, `phosphor`, suppressed in `eink`).
+- **Bidirectional Satellite Edge Node Federation (`cmd/cyberdeck-satellite`)**:
+  - Full Phase 06 edge node registration, telemetry/event reporting, live strip UI across modern (`/app/`) and legacy ES5 (`/legacy/`) tiers, and Phase 06 UI audit fixes.
+- **Cross-Platform Provider Parity & Native CI**:
+  - Windows `AttachConsole` & LHM/HWiNFO bridge parser, macOS Music/Seek support, Watch polling, native CI checks, pinned `govulncheck@v1.11.0`, and runtime `node:test` suite (`web/scripts/test-runtime.mjs`).
 - **P0–P3 UI/UX Modernization across `/app/`, `/admin/v1/ui`, and Pure-Go E-Ink**:
   - **Core UX Fixes**: Stacked dial canvas & stepper controls to eliminate clipping (`dial-tile.ts`), removed mid-word truncation in `control_strip` with full hover tooltips, compacted mobile (`<= 640px`) topbar to 2 rows, and enabled secret-free `GET /admin/v1/ui` shell unlock with in-memory `X-Cyberdeck-Launch-Secret` entry, `LOCK / CLEAR`, and QR blob rendering (keeping `POST /admin/v1/ui` and all `/admin/v1/*` APIs strictly `401`-gated).
   - **Visual Editor, Command Palette & Approvals**: WYSIWYG 2D drag-and-drop grid canvas with tile inspector and viewport previews (`desktop`/`tablet`/`mobile`/`eink`), global offline `Ctrl+K`/`Cmd+K` Command Palette, and structured `ToolName`/`ToolArgs` (`<= 8192 B`) preview inside the compact approval banner.
@@ -43,6 +54,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 - Drained PTY reader goroutines and WebSocket ping/writer goroutines before closing connections to eliminate close-race hazards.
 - Bounded MCP JSON-RPC request bodies to 1 MiB (`io.LimitReader`) and replaced raw byte slicing in `cyberdeck_send_notification` with rune-safe UTF-8 truncation.
+- **Stitch Design Critique Remediation**: Ported accessibility, contrast, safety-default, and redaction fixes across `/app/`, `/legacy/`, `/admin/v1/ui`, and `docs/deck/index.html` (`inert` background focus traps, `computeAccentFg` WCAG contrast calculation, safe-default `DENY` / armed-only crimson CTAs, `buildDoctorReport` state-dir masking, and strict ES5 legacy navigation/AOD parity).
+- **Security & Durability Hardening (Phases 01–05)**: Enforced opening-frame PTY auth, strict `adminCSP` (`script-src 'self'`), per-IP pairing backoff, single-use QR shares, HTTP read/write deadlines, MQTT TLS, live WS/PTY revocation, CSRF checks, single deck lock, SSRF feed guards, hub resync, O(1) credential indexing, shared mirror broadcaster, fail-closed Android release APK signing, and spec/doc parity.
 - Fixed `idempotencyStore.release()` leaving stale orphan keys in eviction order, and replaced unchecked `fmt.Sscanf` port parsing with `strconv.Atoi` validation.
 
 ## [1.1.0] - 2026-12-20
@@ -81,6 +94,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **v0.1.1 (2026-12-20):** ECDSA P-256 TLS certificate with local SANs and compact terminal QR code.
 - **v0.1.0 (2026-12-20):** Initial prototype archive prior to the `v1.0.0` greenfield architecture.
 
-[Unreleased]: https://github.com/nawaznotnatty/cyberdeck/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/nawaznotnatty/cyberdeck/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/nawaznotnatty/cyberdeck/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/nawaznotnatty/cyberdeck/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/nawaznotnatty/cyberdeck/releases/tag/v1.0.0
