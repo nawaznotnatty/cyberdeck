@@ -667,7 +667,7 @@ func runDaemonMain() int {
 	pubPort := 9443
 	if _, pubPortStr, err := net.SplitHostPort(*publicAddr); err != nil {
 		logger.Warn("failed to parse public bind address for discovery port; defaulting to 9443", "addr", *publicAddr, "error", err)
-	} else if parsed, err := strconv.Atoi(pubPortStr); err == nil && parsed > 0 {
+	} else if parsed, err := strconv.Atoi(pubPortStr); err == nil && parsed > 0 && parsed <= 65535 {
 		pubPort = parsed
 	}
 	adv := discovery.NewAdvertiser(discovery.Announcement{

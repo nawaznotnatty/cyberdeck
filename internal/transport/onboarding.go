@@ -381,9 +381,8 @@ func (s *Server) handleOnboardPairOpen(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleOnboardInstallHooks(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Agent     string `json:"agent"`
-		TargetDir string `json:"targetDir"`
-		DryRun    bool   `json:"dryRun"`
+		Agent  string `json:"agent"`
+		DryRun bool   `json:"dryRun"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid JSON")
@@ -397,9 +396,9 @@ func (s *Server) handleOnboardInstallHooks(w http.ResponseWriter, r *http.Reques
 	if err != nil || strings.TrimSpace(exePath) == "" {
 		exePath = "cyberdeck"
 	}
+	// Never accept TargetDir over HTTP; confine hook installs to the default ~/.<agent> directory.
 	res, err := hooks.Install(hooks.Options{
 		Agent:     body.Agent,
-		TargetDir: body.TargetDir,
 		ConfigDir: s.store.Dir(),
 		AdminAddr: adminAddr,
 		ExePath:   exePath,

@@ -639,7 +639,7 @@ func TestOnboardingDualListenerIsolationAndSingleUseBootstrap(t *testing.T) {
 	}
 
 	targetHome := t.TempDir()
-	hookBody, _ := json.Marshal(map[string]any{"agent": "claude", "targetDir": targetHome})
+	hookBody, _ := json.Marshal(map[string]any{"agent": "claude", "targetDir": targetHome, "dryRun": true})
 	req, _ = http.NewRequest("POST", adminBase+"/admin/v1/onboard/install-hooks", bytes.NewReader(hookBody))
 	req.Header.Set(onboardHeader, sessTok)
 	rHook, _ := client.Do(req)
@@ -647,6 +647,19 @@ func TestOnboardingDualListenerIsolationAndSingleUseBootstrap(t *testing.T) {
 	rHook.Body.Close()
 	if rHook.StatusCode != http.StatusOK {
 		t.Fatalf("onboard/install-hooks failed: status=%d body=%s", rHook.StatusCode, string(rawHook))
+	}
+	var hookRes struct {
+		ConfigPath string `json:"configPath"`
+		DryRun     bool   `json:"dryRun"`
+	}
+	if err := json.Unmarshal(rawHook, &hookRes); err != nil {
+		t.Fatalf("decode install-hooks response: %v", err)
+	}
+	if !hookRes.DryRun {
+		t.Fatal("expected dryRun=true in install-hooks response")
+	}
+	if strings.HasPrefix(hookRes.ConfigPath, targetHome) {
+		t.Fatalf("onboard/install-hooks must ignore HTTP targetDir, got configPath=%q", hookRes.ConfigPath)
 	}
 	if strings.Contains(string(rawHook), sec.Hex) {
 		t.Fatal("install-hooks leaked launch.secret!")
