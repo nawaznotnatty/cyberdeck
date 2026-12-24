@@ -123,7 +123,35 @@ sequenceDiagram
 
 ### 1. Run from a Prebuilt Release (Recommended)
 
-Grab the archive for your OS/architecture (or `cyberdeck-kiosk.apk` and `cyberdeck-satellite`) from [**GitHub Releases**](https://github.com/nawaznotnatty/cyberdeck/releases/latest). Every release ships SHA-256 checksums signed keyless via Sigstore Cosign `v3.1.5`:
+Try the latest release immediately with ephemeral synthetic demo data (no config files written to `~/.config/cyberdeck`):
+
+```bash
+# Linux / macOS — download latest release tarball and launch --demo
+VER=$(curl -fsSL https://api.github.com/repos/nawaznotnatty/cyberdeck/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -n1)
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
+mkdir -p cyberdeck-demo && cd cyberdeck-demo
+curl -fsSLO "https://github.com/nawaznotnatty/cyberdeck/releases/download/v${VER}/cyberdeck_${VER}_${OS}_${ARCH}.tar.gz"
+tar -xzf "cyberdeck_${VER}_${OS}_${ARCH}.tar.gz"
+./cyberdeck --demo --headless --open-onboarding
+```
+
+<details>
+<summary><strong>Windows (PowerShell)</strong></summary>
+
+```powershell
+$tag = (Invoke-RestMethod https://api.github.com/repos/nawaznotnatty/cyberdeck/releases/latest).tag_name
+$ver = $tag.TrimStart('v')
+$arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64') { 'arm64' } else { 'amd64' }
+$zip = "cyberdeck_${ver}_windows_${arch}.zip"
+Invoke-WebRequest "https://github.com/nawaznotnatty/cyberdeck/releases/download/$tag/$zip" -OutFile $zip
+Expand-Archive $zip -DestinationPath .\cyberdeck-demo -Force
+.\cyberdeck-demo\cyberdeck.exe --demo --headless --open-onboarding
+```
+
+</details>
+
+For persistent installs, download the archive for your OS/architecture (or `cyberdeck-kiosk.apk` and `cyberdeck-satellite`) from [**GitHub Releases**](https://github.com/nawaznotnatty/cyberdeck/releases/latest) and verify the SHA-256 checksums signed keyless via Sigstore Cosign `v3.1.5`:
 
 ```bash
 cosign verify-blob \
