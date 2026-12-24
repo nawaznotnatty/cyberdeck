@@ -113,22 +113,48 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Upload APK and checksum to GitHub Release
+      - name: Build Linux AppImage (x86_64) and checksum
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! command -v rsvg-convert >/dev/null 2>&1 && ! command -v magick >/dev/null 2>&1 && ! command -v convert >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq librsvg2-bin
+          fi
+          VER="${TAG#v}"
+          ./scripts/build-appimage.sh --arch amd64 --version "$VER" --output-dir dist
+          APPIMAGE_SHA="dist/Cyberdeck-${VER}-x86_64.AppImage.sha256"
+          test -s "dist/Cyberdeck-${VER}-x86_64.AppImage"
+          test -s "$APPIMAGE_SHA"
+          if command -v cosign >/dev/null 2>&1; then
+            cosign sign-blob --yes \
+              --bundle "${APPIMAGE_SHA}.sigstore.json" \
+              "$APPIMAGE_SHA"
+          fi
+
+      - name: Upload APK, AppImage, and checksums to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
+          VER="${TAG#v}"
           UPLOAD_FILES=(
             clients/android/cyberdeck-kiosk.apk
             clients/android/cyberdeck-kiosk.apk.sha256
+            "dist/Cyberdeck-${VER}-x86_64.AppImage"
+            "dist/Cyberdeck-${VER}-x86_64.AppImage.sha256"
           )
           if [ -f clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json ]; then
             UPLOAD_FILES+=(clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json)
+          fi
+          if [ -f "dist/Cyberdeck-${VER}-x86_64.AppImage.sha256.sigstore.json" ]; then
+            UPLOAD_FILES+=("dist/Cyberdeck-${VER}-x86_64.AppImage.sha256.sigstore.json")
           fi
           gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber
           {
             echo "### Release Artifacts (${TAG})"
             echo '```text'
             cat clients/android/cyberdeck-kiosk.apk.sha256
+            cat "dist/Cyberdeck-${VER}-x86_64.AppImage.sha256"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
