@@ -232,21 +232,25 @@ func normalizeOptions(opts Options) (Options, error) {
 }
 
 func resolveConfigPath(agent, targetDir string) (string, error) {
+	var subdir, file string
+	switch agent {
+	case AgentClaude:
+		subdir, file = ".claude", "settings.json"
+	case AgentGemini:
+		subdir, file = ".gemini", "settings.json"
+	case AgentCodex:
+		subdir, file = ".codex", "config.toml"
+	default:
+		return "", fmt.Errorf("unsupported agent %q", agent)
+	}
 	if targetDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil || strings.TrimSpace(home) == "" {
 			return "", fmt.Errorf("resolve home dir for %s hooks: %w", agent, err)
 		}
-		targetDir = filepath.Join(home, "."+agent)
+		targetDir = filepath.Join(home, subdir)
 	}
-	switch agent {
-	case AgentClaude, AgentGemini:
-		return filepath.Join(targetDir, "settings.json"), nil
-	case AgentCodex:
-		return filepath.Join(targetDir, "config.toml"), nil
-	default:
-		return "", fmt.Errorf("unsupported agent %q", agent)
-	}
+	return filepath.Join(targetDir, file), nil
 }
 
 func hookArgs(agent, configDir, adminAddr string) []string {
