@@ -42,19 +42,24 @@
 <table>
   <tr>
     <td align="center" width="33.3%">
-      <img src="assets/mockups/hero-desk-setup.jpg" alt="Cyberdeck docked tablet next to laptop" width="100%" />
-      <br /><sub><strong>DESK SETUP</strong> &middot; OLED Dock &amp; Clock</sub>
+      <a href="assets/previews/hud-dark.png"><img src="assets/previews/hud-dark.png" alt="Cyberdeck Modern HUD live dark OLED interface" width="100%" /></a>
+      <br /><sub><strong>MODERN HUD</strong> &middot; <code>/app/</code> Live Telemetry &amp; Media</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="assets/mockups/tablet-hud-closeup.jpg" alt="Cyberdeck tablet HUD macro view" width="100%" />
-      <br /><sub><strong>TABLET HUD</strong> &middot; Dials &amp; Live Controls</sub>
+      <a href="assets/previews/legacy-es5.png"><img src="assets/previews/legacy-es5.png" alt="Cyberdeck Legacy ES5 interface for Android 4.4 and iOS 9" width="100%" /></a>
+      <br /><sub><strong>LEGACY ES5</strong> &middot; <code>/legacy/</code> Android 4.4+ &amp; iOS 9+</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="assets/mockups/eink-panel-mockup.jpg" alt="Cyberdeck ambient e-ink panel" width="100%" />
-      <br /><sub><strong>AMBIENT E-INK</strong> &middot; 6-Color Pure-Go PNG</sub>
+      <a href="assets/previews/eink-hud.png"><img src="assets/previews/eink-hud.png" alt="Cyberdeck Pure-Go 6-color paletted e-ink HUD PNG render" width="100%" /></a>
+      <br /><sub><strong>AMBIENT E-INK</strong> &middot; 3.6 KB Pure-Go 6-Color PNG</sub>
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <a href="assets/previews/cyberdeck-demo.mp4"><img src="assets/previews/cyberdeck-demo.gif" alt="Cyberdeck live walkthrough — Modern HUD, CTRL mixer, DEMO deck, Braun theme switch, OPS shell, Legacy ES5, and Pure-Go E-Ink" width="100%" /></a>
+  <br /><sub><strong>LIVE WALKTHROUGH</strong> &middot; Captured from <code>cyberdeck --demo</code> &middot; <a href="assets/previews/cyberdeck-demo.mp4">Watch full 1280&times;800 MP4 (411 KB)</a></sub>
+</p>
 
 <p align="center">
   <sub>
