@@ -63,7 +63,7 @@
 
 <p align="center">
   <sub>
-    <a href="docs/deck/index.html">Interactive 10-Slide Launch Deck</a> &nbsp;&middot;&nbsp;
+    <a href="https://nawaznotnatty.github.io/cyberdeck/">Interactive 10-Slide Launch Deck</a> &nbsp;&middot;&nbsp;
     <a href="docs/BRAND.md">Brand Guidelines</a> &nbsp;&middot;&nbsp;
     <a href="assets/design-tokens.json">W3C Design Tokens</a> &nbsp;&middot;&nbsp;
     <a href="docs/PROTOCOL.md">Protocol Spec (v1)</a> &nbsp;&middot;&nbsp;
