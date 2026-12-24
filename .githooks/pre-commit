@@ -1,0 +1,65 @@
+#!/bin/sh
+set -eu
+
+STAGED="$(git diff --cached --name-only --diff-filter=ACMR)"
+if [ -z "$STAGED" ]; then
+  exit 0
+fi
+
+# 1. Block secret/key filenames from entering git history.
+BAD_FILES="$(printf '%s\n' "$STAGED" | grep -E '(^|/)\.env($|\.)|\.pem$|\.key$|\.p12$|\.pfx$|\.csr$|\.keystore$|\.jks$|(^|/)launch\.secret$' | grep -vE '(^|/)\.env\.example$' || true)"
+if [ -n "$BAD_FILES" ]; then
+  echo "pre-commit FAIL: refusing to commit sensitive file(s):" >&2
+  printf '  %s\n' "$BAD_FILES" >&2
+  exit 1
+fi
+
+# 2. Scan staged added lines for high-confidence secret patterns.
+ADDED="$(git diff --cached -U0 --diff-filter=ACMR -- ':!.githooks/pre-commit' | grep '^+' | grep -v '^+++' || true)"
+if [ -n "$ADDED" ]; then
+  if printf '%s\n' "$ADDED" | grep -qE -e '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,}|X-Cyberdeck-Launch-Secret:[[:space:]]*[0-9a-fA-F]{32,}'; then
+    echo "pre-commit FAIL: potential secret material detected in staged diff" >&2
+    exit 1
+  fi
+fi
+
+# 3. Enforce repo invariants on staged files (excluding this hook and verify.sh).
+BAD_WS="gorilla""/websocket"
+BAD_DRV="WinRing""0"
+BAD_PACK="up""x"
+INV_FILES="$(printf '%s\n' "$STAGED" | grep -E '^(cmd|internal|web|clients|go\.mod|go\.sum|\.goreleaser\.yml|\.github/)' || true)"
+if [ -n "$INV_FILES" ]; then
+  if printf '%s\n' "$INV_FILES" | xargs -r git grep --cached -nE "$BAD_WS" -- >/dev/null 2>&1; then
+    echo "pre-commit FAIL: banned dependency $BAD_WS detected in staged files" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$INV_FILES" | xargs -r git grep --cached -niE "$BAD_DRV" -- >/dev/null 2>&1; then
+    echo "pre-commit FAIL: banned driver reference $BAD_DRV detected in staged files" >&2
+    exit 1
+  fi
+fi
+REL_FILES="$(printf '%s\n' "$STAGED" | grep -E '^(\.goreleaser\.yml|\.github/workflows/(release|ci)\.yml)$' || true)"
+if [ -n "$REL_FILES" ]; then
+  if printf '%s\n' "$REL_FILES" | xargs -r git grep --cached -niE "\\b${BAD_PACK}\\b" -- >/dev/null 2>&1; then
+    echo "pre-commit FAIL: banned compressor $BAD_PACK detected in release config" >&2
+    exit 1
+  fi
+fi
+
+# 4. Require gofmt formatting on staged Go files.
+GO_FILES="$(printf '%s\n' "$STAGED" | grep '\.go$' || true)"
+if [ -n "$GO_FILES" ] && command -v gofmt >/dev/null 2>&1; then
+  UNFMT="$(printf '%s\n' "$GO_FILES" | xargs -r gofmt -l)"
+  if [ -n "$UNFMT" ]; then
+    echo "pre-commit FAIL: run gofmt -w on:" >&2
+    printf '  %s\n' "$UNFMT" >&2
+    exit 1
+  fi
+fi
+
+# 5. Enforce version parity whenever any version-bearing file is staged.
+if printf '%s\n' "$STAGED" | grep -qE '^(cmd/cyberdeck/main\.go|cmd/cyberdeck-satellite/main\.go|cmd/cyberdeck/winres/winres\.json|internal/mcp/server\.go|web/package(-lock)?\.json|clients/android/AndroidManifest\.xml|clients/android/fastlane/metadata/android/en-US/changelogs/)'; then
+  if [ -x ./scripts/check-version.sh ]; then
+    ./scripts/check-version.sh
+  fi
+fi

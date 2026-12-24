@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CYBERDECK // Launch Deck</title>
+  <link rel="icon" type="image/svg+xml" href="../../assets/brand/favicon.svg" />
+  <link rel="stylesheet" href="../../assets/design-tokens.css" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: var(--sans);
+      overflow: hidden;
+    }
+    .deck-chrome {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      border-bottom: 1px var(--divider-style) var(--border);
+      background: var(--bg);
+      z-index: 20;
+    }
+    .chrome-left { display: flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: 0.14em; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); display: inline-block; }
+    html[data-theme="braun"] .dot, html[data-theme="field"] .dot { border-radius: 2px; }
+    .theme-bar { display: flex; gap: 4px; flex-wrap: wrap; }
+    .theme-cycle-mobile { display: none; }
+    .tbtn {
+      min-height: 48px;
+      min-width: 48px;
+      padding: 0 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      color: var(--fg);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      cursor: pointer;
+    }
+    .tbtn.active { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+    .tbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    .stage {
+      height: 100%;
+      padding: 84px 32px 84px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .slide {
+      display: none;
+      width: 100%;
+      max-width: 1080px;
+      max-height: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-card);
+      padding: 40px 44px;
+      overflow-y: auto;
+    }
+    .slide.active { display: block; }
+    .kicker { font-family: var(--mono); font-size: 11px; font-weight: 700; letter-spacing: 0.16em; color: var(--accent); text-transform: uppercase; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+    h1 { font-size: clamp(32px, 5vw, 56px); line-height: 1.05; letter-spacing: -0.03em; margin: 0 0 14px; }
+    h2 { font-size: clamp(24px, 3.6vw, 38px); line-height: 1.1; letter-spacing: -0.02em; margin: 0 0 18px; }
+    p.lead { font-size: clamp(16px, 2vw, 20px); color: var(--muted); line-height: 1.5; max-width: 68ch; margin: 0 0 22px; }
+    .rule { border-top: 1px var(--divider-style) var(--border); margin: 20px 0; }
+    .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+    .box {
+      background: var(--bg-inset);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-ctrl);
+      padding: 16px;
+    }
+    .box h3 { font-family: var(--mono); font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+    .metric { font-family: var(--mono); font-size: 36px; font-weight: 700; line-height: 1; margin-bottom: 6px; }
+    .metric.hot { color: var(--accent); }
+    .box p { font-size: 13px; color: var(--muted); margin: 0; line-height: 1.45; }
+    .hero-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 24px; align-items: center; }
+    .hero-grid img, .mockup-img { width: 100%; border-radius: var(--radius-ctrl); border: 1px solid var(--border); display: block; }
+    table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px var(--divider-style) var(--border); }
+    th { color: var(--muted); font-size: 11px; letter-spacing: 0.1em; }
+    canvas.chart { width: 100%; height: 220px; display: block; background: var(--bg-inset); border: 1px solid var(--border); border-radius: var(--radius-ctrl); }
+    .mono { font-family: var(--mono); }
+    .badge { display: inline-block; padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-pill); font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; margin: 4px 4px 0 0; }
+    .badge.accent { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+
+    .deck-footer {
+      position: fixed;
+      bottom: 0; left: 0; right: 0;
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      border-top: 1px var(--divider-style) var(--border);
+      background: var(--bg);
+    }
+    .progress-track { flex: 1; height: 4px; background: var(--border); margin: 0 18px; border-radius: 2px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--accent); width: 10%; transition: width 180ms ease; }
+    .nav-group { display: flex; gap: 8px; }
+    .nav-btn {
+      min-height: 48px; min-width: 72px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-pill);
+      background: var(--surface);
+      color: var(--fg);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      cursor: pointer;
+    }
+    .nav-btn:hover { border-color: var(--fg); }
+    .nav-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .cta-btn {
+      margin-top: 18px;
+      min-height: 48px;
+      padding: 0 20px;
+      border: 1px solid var(--accent);
+      border-radius: var(--radius-pill);
+      background: var(--accent);
+      color: #FFFFFF;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      cursor: pointer;
+    }
+    .cta-btn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+    @media (max-width: 760px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .slide { padding: 24px 20px; }
+      .theme-bar { display: none; }
+      .theme-cycle-mobile { display: inline-block; }
+    }
+  </style>
+</head>
+<body>
+  <header class="deck-chrome">
+    <div class="chrome-left"><span class="dot"></span> CYBERDECK // LAUNCH DECK</div>
+    <div class="theme-bar" id="theme-bar" role="group" aria-label="Switch deck theme">
+      <button class="tbtn active" data-set-theme="dark" type="button" aria-pressed="true">DARK</button>
+      <button class="tbtn" data-set-theme="light" type="button" aria-pressed="false">LIGHT</button>
+      <button class="tbtn" data-set-theme="braun" type="button" aria-pressed="false">BRAUN</button>
+      <button class="tbtn" data-set-theme="field" type="button" aria-pressed="false">FIELD</button>
+      <button class="tbtn" data-set-theme="eink" type="button" aria-pressed="false">EINK</button>
+    </div>
+    <button class="tbtn theme-cycle-mobile" id="theme-cycle-btn" type="button" aria-label="Cycle theme">DARK</button>
+  </header>
+
+  <main class="stage" id="stage">
+    <!-- 1. Title -->
+    <section class="slide active">
+      <div class="hero-grid">
+        <div>
+          <div class="kicker"><span class="dot"></span> 01 // V1.2.0 RELEASE — MIT</div>
+          <h1>Every old screen becomes a hardware deck.</h1>
+          <p class="lead">Zero-bloat telemetry HUD, remote input pad, AI-agent status deck, and e-ink host powered by a single static Pure-Go binary.</p>
+          <div>
+            <span class="badge accent">CGO_ENABLED=0</span>
+            <span class="badge">ANDROID 4.4+</span>
+            <span class="badge">IOS 9–12</span>
+            <span class="badge">E-INK</span>
+            <span class="badge">MCP</span>
+          </div>
+          <div><button class="cta-btn" id="hero-cta-btn" type="button">EXPLORE DECK →</button></div>
+        </div>
+        <img src="../../assets/mockups/hero-desk-setup.jpg" alt="Cyberdeck docked hardware setup" />
+      </div>
+    </section>
+
+    <!-- 2. Problem -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 02 // WHAT IS</div>
+      <h2>Spare tablets die behind cloud bloat and broken WebViews.</h2>
+      <p class="lead">Modern dashboards ship megabytes of JS frameworks, demand cloud accounts, fail on 2013 Chromium 30, and leak unauthenticated LAN endpoints.</p>
+      <div class="cols">
+        <div class="box"><h3>FRAMEWORK BLOAT</h3><p>Electron hosts and React bundles choke 1 GB tablets and drain desk batteries.</p></div>
+        <div class="box"><h3>INSECURE LAN</h3><p>Unauthenticated control ports, blank SSL bypasses, and WinRing0 kernel drivers.</p></div>
+        <div class="box"><h3>E-WASTE</h3><p>KitKat tablets, old iPads, and e-ink panels sit in drawers instead of running calmly.</p></div>
+      </div>
+    </section>
+
+    <!-- 3. Solution -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 03 // WHAT COULD BE</div>
+      <h2>One static binary. Three progressive display tiers.</h2>
+      <div class="hero-grid">
+        <div class="cols" style="grid-template-columns: 1fr;">
+          <div class="box"><h3>/APP/ — MODERN ES2020+</h3><p>Full multi-span Bento HUD, visual deck editor, AOD Glyph dial clock, WebSocket + SSE + XHR negotiation.</p></div>
+          <div class="box"><h3>/LEGACY/ — STRICT ES5</h3><p>Babel-downleveled script + block/table/webkit-flex CSS verified by es-check es5 for Android 4.4 and iOS 9–12.</p></div>
+          <div class="box"><h3>/API/V1/RENDER/FRAME.PNG</h3><p>Pure-Go 6-color paletted PNG (~3.3 KB) with TRMNL-compatible refresh scheduling. Zero Chromium.</p></div>
+        </div>
+        <img src="../../assets/mockups/tablet-hud-closeup.jpg" alt="Cyberdeck tablet HUD macro" />
+      </div>
+    </section>
+
+    <!-- 4. Compatibility Matrix -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 04 // UNIVERSAL REACH</div>
+      <h2>Runs everywhere — from 2013 silicon to modern desktops.</h2>
+      <table>
+        <thead><tr><th>TARGET</th><th>TIER</th><th>TRANSPORT</th><th>NOTES</th></tr></thead>
+        <tbody>
+          <tr><td>Modern Phone / Desktop</td><td>/app/ (ES2020+)</td><td>WS → SSE → XHR</td><td>5 switchable themes, AOD dial clock, editor</td></tr>
+          <tr><td>Android 4.4 / iOS 9–12</td><td>/legacy/ (ES5)</td><td>WS / SSE / XHR</td><td>Zero Grid, zero backdrop-filter, es-check verified</td></tr>
+          <tr><td>ESP32 / TRMNL E-Ink</td><td>frame.png</td><td>HTTP + displayToken</td><td>6-color PNG, &lt;= 90 KB, adaptive refresh rate</td></tr>
+          <tr><td>Android Kiosk APK</td><td>minSdk 19–35</td><td>TOFU-pinned WebView</td><td>Zero AndroidX, origin-pinned native bridge</td></tr>
+          <tr><td>ARM Satellite</td><td>linux/arm, arm64</td><td>Paired daemon</td><td>Sysfs battery/thermals, hw keys, DNS sinkhole</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 5. Security -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 05 // ZERO-TRUST BOUNDARY</div>
+      <h2>Dual-listener isolation by construction.</h2>
+      <div class="cols">
+        <div class="box"><h3>127.0.0.1 ADMIN</h3><p>Per-launch 32-byte secret (0600 file), constant-time header check, pairing approval, scope grants, MCP server.</p></div>
+        <div class="box"><h3>PUBLIC LISTENER</h3><p>LAN, Tailscale, and adb reverse terminate here. Admin and MCP routes return 404. Zero unauthenticated control.</p></div>
+        <div class="box"><h3>9 SCOPES + ARMED</h3><p>Guests default to hud:view + telemetry:read. Destructive and PTY actions demand explicit scope + single-use ARMED interlock.</p></div>
+        <div class="box"><h3>CLEAN DRIVERS</h3><p>Zero WinRing0, zero gorilla/websocket, zero UPX on Windows, redacted slog output, atomic temp→fsync→rename persistence.</p></div>
+      </div>
+    </section>
+
+    <!-- 6. Reactive Engine + MCP -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 06 // AI-AGENT DECK</div>
+      <h2>Live status &amp; one-tap approvals over loopback MCP.</h2>
+      <div class="cols">
+        <div class="box"><h3>SUB/UNSUB TELEMETRY</h3><p>Cached feedback evaluation pauses unused OS collectors automatically when no active tile or trigger subscribes.</p></div>
+        <div class="box"><h3>EXPRESSION ENGINE</h3><p>Safe deterministic parser with global + widget-local variables, cycle guards, and toggleable Trigger Collections.</p></div>
+        <div class="box"><h3>13 MCP TOOLS</h3><p>Agent status, 5-step rings, bounded approvals, notifications, glyphs, build beacon, token/USD budget, focus timer, and allowlisted actions.</p></div>
+      </div>
+    </section>
+
+    <!-- 7. Five Themes -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 07 // DESIGN SYSTEM</div>
+      <h2>Five switchable hardware themes — click to try live.</h2>
+      <img class="mockup-img" style="margin-bottom: 16px;" src="../../assets/brand/theme-strip.svg" alt="Nothing OS Dark, Light, Braun, Field Instrument, and E-Ink themes" />
+      <div class="cols">
+        <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="dark" type="button"><h3>DARK</h3><p>Nothing OS obsidian + circular dots</p></button>
+        <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="light" type="button"><h3>LIGHT</h3><p>Nothing OS bone paper + circular dots</p></button>
+        <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="braun" type="button"><h3>BRAUN</h3><p>Dieter Rams sharp 2px warm gray grid</p></button>
+        <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="field" type="button"><h3>FIELD</h3><p>Matte graphite + square LED ticks</p></button>
+        <button class="box" style="text-align:left;cursor:pointer;color:var(--fg)" data-set-theme="eink" type="button"><h3>EINK</h3><p>Zero-motion high-contrast paper</p></button>
+      </div>
+    </section>
+
+    <!-- 8. Verification Metrics Chart -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 08 // VERIFIED ENGINEERING</div>
+      <h2>Measured on HEAD — zero races, zero CVEs, 8 targets.</h2>
+      <div class="cols" style="margin-bottom: 16px;">
+        <div class="box"><div class="metric">8</div><p>CGO_ENABLED=0 cross-compile targets (6 desktop + 2 ARM satellite)</p></div>
+        <div class="box"><div class="metric hot">3.2 KB</div><p>Rendered 800×480 6-color e-ink PNG (cap: 90 KB)</p></div>
+        <div class="box"><div class="metric">0</div><p>npm high+ vulnerabilities &amp; Go data races</p></div>
+      </div>
+      <canvas id="cov-chart" class="chart" width="960" height="220" aria-label="Package test coverage chart"></canvas>
+    </section>
+
+    <!-- 9. E-Ink & Android -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 09 // EDGE HARDWARE</div>
+      <h2>Dedicated e-ink panels and zero-AndroidX kiosks.</h2>
+      <div class="hero-grid">
+        <div class="cols" style="grid-template-columns: 1fr;">
+          <div class="box"><h3>TRMNL / ESP32</h3><p>Read-only revocable displayToken URL, adaptive day/night/locked refresh interval, crisp circular dot-matrix clock.</p></div>
+          <div class="box"><h3>ANDROID KIOSK APK</h3><p>Pure Framework Java, minSdk 19 / targetSdk 35, exact SHA-256 TOFU cert pinning, origin-pinned battery &amp; brightness bridge.</p></div>
+          <div class="box"><h3>ARM SATELLITE</h3><p>Bidirectional Go daemon for sysfs battery/thermals, hardware button events, charge guard, and local UDP DNS sinkhole.</p></div>
+        </div>
+        <img src="../../assets/mockups/eink-panel-mockup.jpg" alt="Cyberdeck e-ink display stand" />
+      </div>
+    </section>
+
+    <!-- 10. CTA -->
+    <section class="slide">
+      <div class="kicker"><span class="dot"></span> 10 // SHIP &amp; EXTEND</div>
+      <h2>One command to verify. One binary to run.</h2>
+      <p class="lead">MIT licensed, GoReleaser + Cosign ready, Dependabot-maintained, and zero external runtime dependencies.</p>
+      <div class="box mono" style="font-size: 14px; line-height: 1.8;">
+        $ ./scripts/verify.sh<br/>
+        $ go run ./cmd/cyberdeck --doctor<br/>
+        $ go run ./cmd/cyberdeck --headless
+      </div>
+      <div class="rule"></div>
+      <p class="mono" style="font-size:12px;color:var(--muted);">DOCS: README.md · docs/BRAND.md · docs/PROTOCOL.md · docs/SECURITY.md · docs/RELEASING.md</p>
+    </section>
+  </main>
+
+  <footer class="deck-footer">
+    <span class="mono" id="counter" style="font-size:12px;">01 / 10</span>
+    <div class="progress-track" id="progress-track" role="progressbar" aria-label="Slide progress" aria-valuemin="1" aria-valuemax="10" aria-valuenow="1"><div class="progress-fill" id="progress"></div></div>
+    <div class="nav-group">
+      <button class="nav-btn" id="prev-btn" type="button">PREV</button>
+      <button class="nav-btn" id="next-btn" type="button">NEXT</button>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var slides = document.querySelectorAll(".slide");
+      var idx = 0;
+      var counter = document.getElementById("counter");
+      var progress = document.getElementById("progress");
+
+      function drawCoverageChart() {
+        var cv = document.getElementById("cov-chart");
+        if (!cv) return;
+        var ctx = cv.getContext("2d");
+        var cs = getComputedStyle(document.documentElement);
+        var fg = cs.getPropertyValue("--fg").trim() || "#F4F4F4";
+        var muted = cs.getPropertyValue("--muted").trim() || "#9A9A9A";
+        var border = cs.getPropertyValue("--border").trim() || "#2A2A2A";
+        var accent = cs.getPropertyValue("--accent").trim() || "#D71921";
+        var data = [
+          ["domain", 83.3], ["telemetry", 75.7], ["security", 72.3], ["mcp", 68.6],
+          ["transport", 51.4], ["plugins", 51.1], ["store", 50.4], ["discovery", 50.0],
+          ["app", 48.6], ["feeds", 38.8], ["mirror", 38.3], ["audio", 37.5]
+        ];
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        var padL = 44, padR = 24, padT = 28, padB = 42;
+        var chartW = cv.width - padL - padR;
+        var chartH = cv.height - padT - padB;
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1;
+        for (var g = 0; g <= 4; g++) {
+          var gy = padT + (chartH * g / 4);
+          ctx.beginPath();
+          ctx.setLineDash([4, 4]);
+          ctx.moveTo(padL, gy);
+          ctx.lineTo(cv.width - padR, gy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = muted;
+          ctx.font = "10px monospace";
+          ctx.fillText((100 - g * 25) + "%", 8, gy + 3);
+        }
+        var slot = chartW / data.length;
+        for (var i = 0; i < data.length; i++) {
+          var name = data[i][0], val = data[i][1];
+          var bw = slot * 0.62;
+          var bh = (val / 100) * chartH;
+          var bx = padL + i * slot + (slot - bw) / 2;
+          var by = padT + chartH - bh;
+          ctx.fillStyle = val >= 70 ? accent : fg;
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = muted;
+          ctx.font = "10px monospace";
+          ctx.textAlign = "center";
+          ctx.fillText(name, bx + bw / 2, cv.height - 16);
+          ctx.fillStyle = fg;
+          ctx.fillText(val.toFixed(0) + "%", bx + bw / 2, by - 6);
+        }
+      }
+
+      function show(n) {
+        idx = Math.max(0, Math.min(slides.length - 1, n));
+        for (var i = 0; i < slides.length; i++) {
+          slides[i].classList.toggle("active", i === idx);
+        }
+        counter.textContent = (idx + 1 < 10 ? "0" : "") + (idx + 1) + " / " + slides.length;
+        progress.style.width = ((idx + 1) / slides.length * 100) + "%";
+        var pt = document.getElementById("progress-track");
+        if (pt) pt.setAttribute("aria-valuenow", String(idx + 1));
+        if (idx === 7) drawCoverageChart();
+      }
+
+      var themeOrder = ["dark", "light", "braun", "field", "eink"];
+      var curTheme = "dark";
+      function setTheme(t) {
+        curTheme = t;
+        document.documentElement.setAttribute("data-theme", t);
+        var btns = document.querySelectorAll(".tbtn[data-set-theme]");
+        for (var i = 0; i < btns.length; i++) {
+          var isAct = btns[i].getAttribute("data-set-theme") === t;
+          btns[i].classList.toggle("active", isAct);
+          btns[i].setAttribute("aria-pressed", isAct ? "true" : "false");
+        }
+        var mob = document.getElementById("theme-cycle-btn");
+        if (mob) mob.textContent = t.toUpperCase();
+        drawCoverageChart();
+      }
+
+      var ctaBtn = document.getElementById("hero-cta-btn");
+      if (ctaBtn) ctaBtn.onclick = function () { show(1); };
+      var mobBtn = document.getElementById("theme-cycle-btn");
+      if (mobBtn) mobBtn.onclick = function () {
+        var next = themeOrder[(themeOrder.indexOf(curTheme) + 1) % themeOrder.length];
+        setTheme(next);
+      };
+
+      document.getElementById("prev-btn").onclick = function () { show(idx - 1); };
+      document.getElementById("next-btn").onclick = function () { show(idx + 1); };
+      var themeButtons = document.querySelectorAll("[data-set-theme]");
+      for (var t = 0; t < themeButtons.length; t++) {
+        (function (btn) {
+          btn.onclick = function () { setTheme(btn.getAttribute("data-set-theme")); };
+        })(themeButtons[t]);
+      }
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "ArrowRight" || ev.key === " ") { ev.preventDefault(); show(idx + 1); }
+        else if (ev.key === "ArrowLeft") { ev.preventDefault(); show(idx - 1); }
+        else if (ev.key === "Home") { show(0); }
+        else if (ev.key === "End") { show(slides.length - 1); }
+      });
+      show(0);
+    })();
+  </script>
+</body>
+</html>

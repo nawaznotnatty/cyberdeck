@@ -3,56 +3,68 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CYBERDECK // NOTHING OS LEGACY</title>
+  <title>CYBERDECK LEGACY</title>
+  <link rel="icon" type="image/svg+xml" href="/legacy/favicon.svg" />
   <link rel="stylesheet" href="/legacy/styles.css" />
 </head>
 <body class="theme-dark">
-  <div id="l-approval" class="l-banner hidden">
-    <span class="l-badge">APPROVAL</span>
-    <span id="l-apr-title"></span>
-    <button id="l-apr-yes" class="l-btn l-btn-accent" type="button">APPROVE</button>
-    <button id="l-apr-no" class="l-btn" type="button">DENY</button>
+  <a href="#l-main" class="skip-link">Skip to dashboard controls</a>
+  <div id="l-notify" class="l-notify hidden" role="status" aria-live="polite"></div>
+  <div id="l-approval" class="l-banner hidden" role="alert" aria-live="assertive">
+    <div id="l-approval-list"></div>
   </div>
 
   <div id="l-pair" class="l-pair hidden">
     <div class="l-card l-pair-card">
       <div class="l-pair-head">
         <span class="l-muted">SETUP // 01</span>
-        <span class="l-dot"></span>
+        <span>
+          <button id="l-pair-theme-btn" class="l-btn l-btn-sm" type="button" aria-label="Switch theme">DARK</button>
+          <span class="l-dot"></span>
+        </span>
       </div>
-      <div class="l-wordmark"><canvas id="l-pair-brand" width="196" height="26" class="l-brand-cv">CYBERDECK</canvas></div>
+      <div class="l-wordmark"><canvas id="l-pair-brand" width="196" height="26" class="l-brand-cv" role="img" aria-label="CYBERDECK">CYBERDECK</canvas></div>
       <div class="l-dashed-rule"></div>
       <p id="l-pair-info" class="l-muted">Host info loading...</p>
       <label class="l-label" for="l-pin">6-DIGIT PIN</label>
-      <input id="l-pin" class="l-input l-input-pin" type="text" maxlength="6" placeholder="000000" />
+      <input id="l-pin" class="l-input l-input-pin" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" />
       <label class="l-label" for="l-token">OR QR PAIR TOKEN</label>
       <input id="l-token" class="l-input" type="text" placeholder="pair token" />
       <div class="l-spacer"></div>
       <button id="l-pair-btn" class="l-btn l-btn-accent l-btn-block" type="button">PAIR DEVICE</button>
-      <p id="l-pair-msg" class="l-muted"></p>
+      <p id="l-pair-msg" class="l-muted" role="status" aria-live="polite">Get PIN or QR token from Loopback Admin -&gt; Pairing Window.</p>
     </div>
   </div>
 
   <div id="l-app" class="hidden">
-    <div class="l-topbar">
+    <div id="l-topbar" class="l-topbar">
       <table class="l-bar-table">
         <tr>
           <td class="l-bar-left">
             <span id="l-dot" class="l-dot"></span>
             <canvas id="l-brand" width="144" height="18" class="l-brand-cv">CYBERDECK</canvas>
             <span id="l-conn" class="l-tag">OFFLINE</span>
+            <span id="l-tally-bar" class="l-tally-bar"></span>
           </td>
           <td class="l-bar-right">
             <button id="l-arm-btn" class="l-btn" type="button">LOCKED</button>
             <button id="l-theme-btn" class="l-btn" type="button">DARK</button>
+            <button id="l-accent-btn" class="l-btn" type="button">SIGNAL RED</button>
+            <button id="l-aod-btn" class="l-btn" type="button">AOD</button>
             <button id="l-modern-btn" class="l-btn" type="button">MOD</button>
           </td>
         </tr>
       </table>
     </div>
 
-    <div class="l-container">
-      <div class="l-row">
+    <div id="l-nav-strip" class="l-nav-strip" role="navigation" aria-label="Dashboard sections">
+      <a href="#sec-hud" class="l-nav-link">HUD</a>
+      <a href="#sec-ctrl" class="l-nav-link">CTRL</a>
+      <a href="#sec-ops" class="l-nav-link">OPS</a>
+    </div>
+
+    <div id="l-main" class="l-container">
+      <div id="sec-hud" class="l-row">
         <div class="l-col-half">
           <div class="l-card">
             <div class="l-card-head">CLOCK // N-DOT <span id="l-date" class="l-head-right">24H</span></div>
@@ -69,24 +81,18 @@
 
       <div class="l-row">
         <div class="l-col-third">
-          <div class="l-card l-center">
-            <div class="l-card-head">MEMORY</div>
-            <canvas id="l-mem-ring" width="136" height="120" class="l-ring-cv"></canvas>
-            <div id="l-mem-sub" class="l-sub">NOMINAL</div>
+          <div class="l-card l-center l-gauge-card">
+            <canvas id="l-mem-ring" width="160" height="142" class="l-ring-cv" role="img" aria-label="Memory usage gauge">MEM</canvas>
           </div>
         </div>
         <div class="l-col-third">
-          <div class="l-card l-center">
-            <div class="l-card-head">DISK</div>
-            <canvas id="l-disk-ring" width="136" height="120" class="l-ring-cv"></canvas>
-            <div id="l-disk-sub" class="l-sub">NOMINAL</div>
+          <div class="l-card l-center l-gauge-card">
+            <canvas id="l-disk-ring" width="160" height="142" class="l-ring-cv" role="img" aria-label="Disk usage gauge">DISK</canvas>
           </div>
         </div>
         <div class="l-col-third">
-          <div class="l-card l-center">
-            <div class="l-card-head">GPU</div>
-            <canvas id="l-gpu-ring" width="136" height="120" class="l-ring-cv"></canvas>
-            <div id="l-gpu-sub" class="l-sub">NOMINAL</div>
+          <div class="l-card l-center l-gauge-card">
+            <canvas id="l-gpu-ring" width="160" height="142" class="l-ring-cv" role="img" aria-label="GPU usage gauge">GPU</canvas>
           </div>
         </div>
       </div>
@@ -94,22 +100,67 @@
       <div class="l-row">
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">AGENT STATUS</div>
+            <div class="l-card-head">AGENT STATUS <span id="l-agent-meta" class="l-head-right"></span></div>
             <div id="l-agent-state" class="l-big-sm"><span id="l-agent-dot" class="l-dot l-dot-off"></span> <span id="l-agent-txt">IDLE</span></div>
             <div id="l-agent-msg" class="l-muted">Ready</div>
+            <div id="l-agent-tokens" class="l-muted"></div>
             <div class="l-spacer"></div>
             <canvas id="l-agent-bar" width="300" height="16" class="l-canvas"></canvas>
+            <div id="l-agent-steps" class="l-steps"></div>
           </div>
         </div>
         <div class="l-col-half">
           <div class="l-card">
-            <div class="l-card-head">MEDIA &amp; AUDIO</div>
+            <div class="l-card-head">MEDIA &amp; AUDIO <span id="l-audio-prof" class="l-head-right">PROFILE: NONE</span></div>
             <div id="l-media-title" class="l-media-title">No Active Media</div>
             <div class="l-spacer"></div>
-            <button id="l-prev" class="l-btn" type="button">PREV</button>
-            <button id="l-play" class="l-btn l-btn-accent" type="button">PLAY</button>
-            <button id="l-next" class="l-btn" type="button">NEXT</button>
-            <button id="l-mute" class="l-btn" type="button">MUTE</button>
+            <div class="l-btn-row">
+              <button id="l-prev" class="l-btn" type="button">PREV</button>
+              <button id="l-play" class="l-btn l-btn-accent" type="button">PLAY</button>
+              <button id="l-next" class="l-btn" type="button">NEXT</button>
+              <button id="l-mute" class="l-btn" type="button">MUTE</button>
+            </div>
+            <div class="l-dashed-rule"></div>
+            <div class="l-btn-row">
+              <button id="l-prof-focus" class="l-btn" type="button">FOCUS</button>
+              <button id="l-prof-call" class="l-btn" type="button">CALL</button>
+              <button id="l-prof-stream" class="l-btn" type="button">STREAM</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="sec-ctrl" class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">SENSORS / NET / TOP PROCS</div>
+            <div id="l-sensors" class="l-muted">CPU --C | GPU --C | FAN -- RPM | RX 0K | TX 0K</div>
+            <div class="l-dashed-rule"></div>
+            <div id="l-procs" class="l-procs">Awaiting process telemetry...</div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">REMOTE INPUT &amp; CLIPBOARD</div>
+            <div class="l-btn-row">
+              <button id="l-click-l" class="l-btn" type="button">L-CLK</button>
+              <button id="l-click-m" class="l-btn" type="button">M-CLK</button>
+              <button id="l-click-r" class="l-btn" type="button">R-CLK</button>
+              <button id="l-scr-up" class="l-btn" type="button">SCR UP</button>
+              <button id="l-scr-dn" class="l-btn" type="button">SCR DN</button>
+            </div>
+            <div class="l-btn-row">
+              <button id="l-key-esc" class="l-btn" type="button">ESC</button>
+              <button id="l-key-tab" class="l-btn" type="button">TAB</button>
+              <button id="l-key-ret" class="l-btn" type="button">ENTER</button>
+            </div>
+            <div class="l-spacer"></div>
+            <input id="l-kbd-input" class="l-input" type="text" placeholder="Type text or clipboard payload" aria-label="Remote text or clipboard payload" />
+            <div class="l-btn-row">
+              <button id="l-kbd-send" class="l-btn l-btn-accent" type="button">SEND TEXT</button>
+              <button id="l-clip-pull" class="l-btn" type="button">PULL CLIP</button>
+              <button id="l-clip-push" class="l-btn" type="button">PUSH CLIP</button>
+            </div>
           </div>
         </div>
       </div>
@@ -117,13 +168,209 @@
       <div class="l-row">
         <div class="l-col-full">
           <div class="l-card">
-            <div class="l-card-head">MJPEG MIRROR</div>
+            <div class="l-card-head">MJPEG MIRROR <span class="l-tag">MJPEG</span></div>
             <img id="l-mirror" class="l-mirror hidden" alt="mirror stream" />
             <div id="l-mirror-idle" class="l-muted">Stream standby. Press START STREAM to begin MJPEG feed.</div>
             <div class="l-spacer"></div>
             <button id="l-mirror-btn" class="l-btn" type="button">START STREAM</button>
+            <button id="l-mirror-flip" class="l-btn" type="button">FLIP H</button>
+            <select id="l-mirror-w" class="l-select" aria-label="Mirror width">
+              <option value="480">480PX</option>
+              <option value="640" selected="selected">640PX</option>
+              <option value="960">960PX</option>
+            </select>
+            <select id="l-mirror-fps" class="l-select" aria-label="Mirror FPS">
+              <option value="1">1 FPS</option>
+              <option value="2" selected="selected">2 FPS</option>
+              <option value="5">5 FPS</option>
+            </select>
           </div>
         </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">TALLY &amp; VU METER</div>
+            <div class="l-btn-row">
+              <span id="l-badge-air" class="l-tag l-tag-off">ON AIR</span>
+              <span id="l-badge-call" class="l-tag l-tag-off">ON CALL</span>
+              <span id="l-badge-mute" class="l-tag l-tag-off">MUTED</span>
+            </div>
+            <div class="l-spacer"></div>
+            <canvas id="l-vu-meter" width="320" height="24" class="l-canvas"></canvas>
+            <div class="l-spacer"></div>
+            <div class="l-btn-row">
+              <button id="l-tally-air-btn" class="l-btn" type="button">GO ON AIR</button>
+              <button id="l-tally-mute-btn" class="l-btn" type="button">MUTE</button>
+            </div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">ROTARY DIAL FALLBACK <span id="l-dial-val" class="l-head-right">50%</span></div>
+            <div class="l-btn-row">
+              <button id="l-dial-mode" class="l-btn" type="button">VOLUME</button>
+              <button id="l-dial-dec" class="l-btn" type="button">-</button>
+              <button id="l-dial-inc" class="l-btn l-btn-accent" type="button">+</button>
+            </div>
+            <div class="l-muted">Modes: volume, timeline, zoom, brightness, windows</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">MEETING &amp; FOCUS BAR</div>
+            <div id="l-meeting-state" class="l-big-sm">FOCUS IDLE</div>
+            <div id="l-meeting-summary" class="l-muted">CALENDAR CLEAR // POMODORO READY</div>
+            <div class="l-spacer"></div>
+            <div class="l-btn-row">
+              <button id="l-focus-start" class="l-btn" type="button">WORK 25M</button>
+              <button id="l-focus-reset" class="l-btn" type="button">RESET</button>
+              <button id="l-focus-call" class="l-btn" type="button">CALL MODE</button>
+              <button id="l-focus-batch" class="l-btn" type="button">BATCH: OFF</button>
+            </div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div id="l-beacon-card" class="l-card">
+            <div class="l-card-head">BUILD BEACON <span id="l-beacon-meta" class="l-head-right">IDLE</span></div>
+            <div id="l-beacon-state" class="l-big-sm">IDLE</div>
+            <div id="l-beacon-cmd" class="l-muted">cyberdeck watch -- &lt;cmd&gt;</div>
+            <div id="l-beacon-line" class="l-muted">Awaiting watch event</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="sec-ops" class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">SAFETY SWITCH &amp; WAKE-ON-LAN</div>
+            <div class="l-btn-row">
+              <span id="l-safety-state" class="l-tag">COVER LOCKED</span>
+              <button id="l-safety-cover" class="l-btn" type="button">UNCOVER</button>
+              <button id="l-safety-fire" class="l-btn" type="button" disabled="disabled">ARM &amp; FIRE</button>
+            </div>
+            <div class="l-dashed-rule"></div>
+            <div class="l-btn-row">
+              <span id="l-wol-state" class="l-tag">LAN HOST</span>
+              <button id="l-wol-cover" class="l-btn" type="button">UNCOVER</button>
+              <button id="l-wol-fire" class="l-btn" type="button" disabled="disabled">WAKE HOST</button>
+            </div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">CONTEXT CONTROL STRIP <span id="l-cstrip-meta" class="l-head-right">AUTO</span></div>
+            <div id="l-cstrip-modes" class="l-btn-row"></div>
+            <div class="l-dashed-rule"></div>
+            <div id="l-cstrip-actions" class="l-btn-row"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">AI FLEET SWIMLANE <span id="l-fleet-budget" class="l-head-right">BURN: 0 TOK / $0.00</span></div>
+            <div id="l-fleet-lanes" class="l-procs">No active AI agent lanes reporting.</div>
+            <div class="l-dashed-rule"></div>
+            <div class="l-card-head">GIT STATUS <span class="l-head-right"><button id="l-git-sync" class="l-btn" type="button">SYNC</button></span></div>
+            <div id="l-git-head" class="l-media-title">GIT // OFFLINE</div>
+            <div id="l-git-meta" class="l-muted">Awaiting read-only git status</div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">SNIPPET VAULT &amp; QR SHARE <span id="l-snippet-count" class="l-head-right">0 SNIPPETS</span></div>
+            <div class="l-btn-row">
+              <button id="l-snippet-qr-btn" class="l-btn" type="button">QR SHARE</button>
+            </div>
+            <div id="l-qr-box" class="l-qr-box hidden">
+              <img id="l-qr-img" class="l-qr-img" alt="QR Share" />
+              <div id="l-qr-url" class="l-muted"></div>
+              <button id="l-qr-close" class="l-btn" type="button">CLOSE QR</button>
+            </div>
+            <div class="l-dashed-rule"></div>
+            <div id="l-snippet-list" class="l-procs">No pinned snippets configured in deck.snippets.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">PER-CORE MATRIX <span id="l-core-meta" class="l-head-right">8 CORES</span></div>
+            <canvas id="l-core-matrix" width="280" height="84" class="l-canvas"></canvas>
+            <div class="l-dashed-rule"></div>
+            <div class="l-card-head">GLYPH MATRIX 16X16 <span id="l-glyph-meta" class="l-head-right">16X16 LED</span></div>
+            <div class="l-center"><canvas id="l-glyph-matrix" width="144" height="144" class="l-glyph-cv"></canvas></div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">SPLIT-FLAP SOLARI BOARD</div>
+            <div id="l-split-flap" class="l-flap-board"></div>
+            <div class="l-dashed-rule"></div>
+            <div class="l-btn-row">
+              <button id="l-card-svg" class="l-btn" type="button">DECK CARD SVG</button>
+              <button id="l-card-png" class="l-btn" type="button">DECK CARD PNG</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="l-row">
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">WATCH ZONE CROP</div>
+            <img id="l-watch-img" class="l-mirror hidden" alt="cropped watch zone" />
+            <div id="l-watch-idle" class="l-muted">Watch crop standby (0,0,480,320).</div>
+            <div class="l-spacer"></div>
+            <input id="l-watch-crop" class="l-input" type="text" value="0,0,480,320" placeholder="x,y,w,h" aria-label="Watch zone crop coordinates" />
+            <div class="l-btn-row">
+              <button id="l-watch-btn" class="l-btn" type="button">WATCH</button>
+              <button id="l-watch-snap" class="l-btn" type="button">SNAP</button>
+            </div>
+          </div>
+        </div>
+        <div class="l-col-half">
+          <div class="l-card">
+            <div class="l-card-head">OBS &amp; SCENE BRIDGE</div>
+            <div id="l-obs-state" class="l-muted">OBS // OFFLINE</div>
+            <div id="l-obs-scenes" class="l-btn-row"></div>
+            <div id="l-obs-transport" class="l-btn-row"></div>
+            <div class="l-dashed-rule"></div>
+            <div id="l-mqtt-state" class="l-muted">MQTT // STANDBY</div>
+            <div id="l-mqtt-scenes" class="l-btn-row"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="l-satellites-row" class="l-row">
+        <div class="l-col-full">
+          <div id="l-satellites-card" class="l-card">
+            <div class="l-card-head">SATELLITES // EDGE NODES <span id="l-sat-count" class="l-head-right">0</span></div>
+            <div id="l-sat-list"><div class="l-sat-row l-muted">0 EDGE NODES CONNECTED</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="l-oled" class="l-oled hidden" role="dialog" aria-modal="true" aria-label="Ambient standby">
+    <div class="l-oled-inner">
+      <div id="l-oled-alerts" class="l-oled-alerts hidden" role="alert" aria-live="assertive"></div>
+      <canvas id="l-oled-clock" width="320" height="320" class="l-oled-cv" role="img" aria-label="Standby clock">AMBIENT CLOCK</canvas>
+      <div id="l-oled-clock-label" class="l-muted"></div>
+      <canvas id="l-oled-banner" width="240" height="32" class="l-oled-banner" role="img" aria-label="Standby status banner"></canvas>
+      <div id="l-oled-sub" class="l-muted">AMBIENT STANDBY · PIXEL SHIFT: ON // DIM: OFF</div>
+      <div class="l-spacer"></div>
+      <div class="l-btn-row">
+        <button id="l-oled-dim" class="l-btn" type="button">DIM: OFF</button>
+        <button id="l-oled-close" class="l-btn l-btn-accent" type="button">WAKE</button>
       </div>
     </div>
   </div>

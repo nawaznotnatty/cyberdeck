@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/domain"
@@ -142,6 +144,34 @@ func EvaluateWidgetFeedbacks(w domain.MultiSpanWidget, lookup func(ident string)
 				res.Style = fb.TrueStyle
 			} else {
 				res.Style = fb.FalseStyle
+			}
+			if fb.Kind == "boolean" && fb.LabelFormat != "" {
+				if strings.Contains(fb.LabelFormat, "{val}") {
+					res.Label = strings.ReplaceAll(fb.LabelFormat, "{val}", toString(val))
+				} else {
+					lbl, lerr := EvalExpression(fb.LabelFormat, func(ident string) (any, error) {
+						if ident == "val" {
+							return val, nil
+						}
+						if len(ident) > 6 && ident[:6] == "local." && w.LocalVars != nil {
+							if v, ok := w.LocalVars[ident[6:]]; ok {
+								return v, nil
+							}
+							return nil, fmt.Errorf("unknown local %q", ident)
+						}
+						if lookup != nil {
+							if v := lookup(ident); v != nil {
+								return v, nil
+							}
+						}
+						return nil, fmt.Errorf("unknown ident %q", ident)
+					})
+					if lerr == nil && lbl != nil {
+						res.Label = toString(lbl)
+					} else {
+						res.Label = fb.LabelFormat
+					}
+				}
 			}
 		}
 		results = append(results, res)

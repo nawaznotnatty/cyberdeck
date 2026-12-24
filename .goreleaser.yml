@@ -6,7 +6,7 @@ before:
   hooks:
     - npm --prefix web ci
     - npm --prefix web run verify
-    - sh -c 'go install github.com/tc-hib/go-winres@latest && go-winres make --in cmd/cyberdeck/winres/winres.json --out cmd/cyberdeck/rsrc'
+    - sh -c 'go install github.com/tc-hib/go-winres@v0.3.3 && go-winres make --in cmd/cyberdeck/winres/winres.json --out cmd/cyberdeck/rsrc'
 
 builds:
   - id: cyberdeck-linux
@@ -20,7 +20,7 @@ builds:
     goos: [linux]
     goarch: [amd64, arm64]
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
 
   - id: cyberdeck-windows
     main: ./cmd/cyberdeck
@@ -30,7 +30,7 @@ builds:
     goos: [windows]
     goarch: [amd64, arm64]
     ldflags:
-      - -s -w -H=windowsgui
+      - -s -w -H=windowsgui -X main.version={{ .Version }}
     # Windows binaries ship uncompressed with embedded PE VSVersionInfo metadata.
 
   - id: cyberdeck-darwin
@@ -41,7 +41,7 @@ builds:
     goos: [darwin]
     goarch: [amd64, arm64]
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
 
   - id: cyberdeck-satellite
     main: ./cmd/cyberdeck-satellite
@@ -55,15 +55,31 @@ builds:
     goarch: [arm, arm64]
     goarm: ["7"]
     ldflags:
-      - -s -w
+      - -s -w -X main.version={{ .Version }}
 
 archives:
-  - id: default
+  - id: cyberdeck
+    ids:
+      - cyberdeck-linux
+      - cyberdeck-windows
+      - cyberdeck-darwin
     formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+  - id: satellite
+    ids:
+      - cyberdeck-satellite
+    formats: [tar.gz]
+    name_template: "cyberdeck-satellite_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
+    files:
+      - LICENSE
+      - README.md
 
 checksum:
   name_template: "checksums.txt"
@@ -72,10 +88,11 @@ checksum:
 signs:
   - cmd: cosign
     artifacts: checksum
+    signature: "${artifact}.sigstore.json"
     args:
       - sign-blob
       - "--yes"
-      - "--output-signature=${signature}"
+      - "--bundle=${signature}"
       - "${artifact}"
 
 release:

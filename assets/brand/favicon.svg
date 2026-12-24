@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Cyberdeck logo mark">
+  <rect x="1" y="1" width="30" height="30" rx="6" fill="#0A0A0A" stroke="#2A2A2A" stroke-width="2"/>
+  <circle cx="22.8" cy="22.2" r="1.9" fill="#F4F4F4"/>
+  <circle cx="18.1" cy="24.9" r="1.9" fill="#F4F4F4"/>
+  <circle cx="12.7" cy="24.6" r="1.9" fill="#F4F4F4"/>
+  <circle cx="8.4" cy="21.2" r="1.9" fill="#F4F4F4"/>
+  <circle cx="6.8" cy="16.0" r="1.9" fill="#F4F4F4"/>
+  <circle cx="8.4" cy="10.8" r="1.9" fill="#F4F4F4"/>
+  <circle cx="12.7" cy="7.4" r="1.9" fill="#F4F4F4"/>
+  <circle cx="18.1" cy="7.1" r="1.9" fill="#F4F4F4"/>
+  <circle cx="22.8" cy="9.8" r="1.9" fill="#F4F4F4"/>
+  <circle cx="18.0" cy="16.0" r="3.1" fill="#D71921"/>
+</svg>

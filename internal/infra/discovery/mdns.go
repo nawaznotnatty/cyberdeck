@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -55,7 +58,7 @@ func BuildTXTRecord(a Announcement) ([]byte, error) {
 	var buf bytes.Buffer
 	for _, p := range pairs {
 		if len(p) > 255 {
-			p = p[:255]
+			p = truncStr(p, 255)
 		}
 		if buf.Len()+1+len(p) >= MaxMDNSTXTBytes {
 			break
@@ -151,42 +154,44 @@ func NewAdvertiser(ann Announcement, beaconPort int) *Advertiser {
 	return &Advertiser{ann: ann, beaconPort: beaconPort}
 }
 
-// Run starts mDNS announcements and the companion UDP broadcast beacon until ctx is cancelled.
+// Run starts mDNS announcements and the companion UDP broadcast beacon until ctx is cancelled,
+// waiting for both background goroutines to exit before returning.
 func (adv *Advertiser) Run(ctx context.Context) error {
-	netInfo := DetectNetworks()
-	go adv.runBeacon(ctx, netInfo)
-	go adv.runMDNS(ctx, netInfo)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		adv.runBeacon(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		adv.runMDNS(ctx)
+	}()
 	<-ctx.Done()
+	wg.Wait()
 	return nil
 }
 
-func (adv *Advertiser) runMDNS(ctx context.Context, netInfo NetworkInfo) {
-	if len(netInfo.LANIfaces) == 0 || len(netInfo.LANIPs) == 0 {
-		return
-	}
+func (adv *Advertiser) runMDNS(ctx context.Context) {
 	dst, err := net.ResolveUDPAddr("udp4", MDNSAddr)
 	if err != nil {
 		return
 	}
 	send := func() {
-		for i, iface := range netInfo.LANIfaces {
-			ip := netInfo.LANIPs[0]
-			if i < len(netInfo.LANIPs) {
-				ip = netInfo.LANIPs[i]
-			}
+		netInfo := DetectNetworks()
+		for _, ep := range netInfo.LANEndpoints {
 			ann := adv.ann
-			ann.IPv4 = ip
+			ann.IPv4 = ep.IP
 			pkt, err := BuildMDNSPacket(ann)
 			if err != nil {
 				continue
 			}
-			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ip, Port: 0})
+			conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: ep.IP, Port: 0})
 			if err != nil {
 				continue
 			}
 			_, _ = conn.WriteToUDP(pkt, dst)
 			_ = conn.Close()
-			_ = iface
 		}
 	}
 	send()
@@ -202,25 +207,18 @@ func (adv *Advertiser) runMDNS(ctx context.Context, netInfo NetworkInfo) {
 	}
 }
 
-func (adv *Advertiser) runBeacon(ctx context.Context, netInfo NetworkInfo) {
-	addr := &net.UDPAddr{IP: net.IPv4zero, Port: adv.beaconPort}
-	conn, err := net.ListenUDP("udp4", addr)
-	if err != nil {
-		return
+func (adv *Advertiser) buildBeaconPayload(netInfo NetworkInfo) ([]byte, error) {
+	// Unauthenticated UDP beacon replies advertise physical LAN IPv4 addresses only (omit TailscaleIPs).
+	hosts := make([]string, 0, len(netInfo.LANIPs))
+	for _, ip := range netInfo.LANIPs {
+		if ip == nil {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			hosts = append(hosts, fmt.Sprintf("%s:%d", v4.String(), adv.ann.Port))
+		}
 	}
-	defer conn.Close()
-	bCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		<-bCtx.Done()
-		_ = conn.Close()
-	}()
-
-	var hosts []string
-	for _, ip := range netInfo.AllAdvertisedIPs() {
-		hosts = append(hosts, fmt.Sprintf("%s:%d", ip.String(), adv.ann.Port))
-	}
-	resp, err := json.Marshal(BeaconPayload{
+	return json.Marshal(BeaconPayload{
 		HostID:   adv.ann.HostID,
 		Hostname: adv.ann.Hostname,
 		Port:     adv.ann.Port,
@@ -229,7 +227,45 @@ func (adv *Advertiser) runBeacon(ctx context.Context, netInfo NetworkInfo) {
 		Version:  adv.ann.Version,
 		Hosts:    hosts,
 	})
+}
+
+func (adv *Advertiser) runBeacon(ctx context.Context) {
+	addr := &net.UDPAddr{IP: net.IPv4zero, Port: adv.beaconPort}
+	conn, err := net.ListenUDP("udp4", addr)
 	if err != nil {
+		return
+	}
+	defer conn.Close()
+	bCtx, cancel := context.WithCancel(ctx)
+	var closeWG sync.WaitGroup
+	closeWG.Add(1)
+	go func() {
+		defer closeWG.Done()
+		<-bCtx.Done()
+		_ = conn.Close()
+	}()
+	defer func() {
+		cancel()
+		closeWG.Wait()
+	}()
+
+	const beaconNetTTL = 15 * time.Second
+	var (
+		cachedResp []byte
+		cachedAt   time.Time
+	)
+	getResp := func() ([]byte, error) {
+		if len(cachedResp) == 0 || time.Since(cachedAt) >= beaconNetTTL {
+			resp, err := adv.buildBeaconPayload(DetectNetworks())
+			if err != nil {
+				return cachedResp, err
+			}
+			cachedResp = resp
+			cachedAt = time.Now()
+		}
+		return cachedResp, nil
+	}
+	if _, err := getResp(); err != nil {
 		return
 	}
 
@@ -237,13 +273,22 @@ func (adv *Advertiser) runBeacon(ctx context.Context, netInfo NetworkInfo) {
 	for {
 		n, remote, err := conn.ReadFromUDP(buf)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
+			}
+			timer := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
 			continue
 		}
 		if strings.TrimSpace(string(buf[:n])) == BeaconMagic {
-			_, _ = conn.WriteToUDP(resp, remote)
+			if resp, err := getResp(); err == nil && len(resp) > 0 {
+				_, _ = conn.WriteToUDP(resp, remote)
+			}
 		}
 	}
 }
@@ -295,8 +340,19 @@ func sanitizeDNSLabel(s string) string {
 }
 
 func truncStr(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	if len(s) <= max {
 		return s
 	}
-	return s[:max]
+	n := 0
+	for n < len(s) {
+		_, size := utf8.DecodeRuneInString(s[n:])
+		if n+size > max {
+			break
+		}
+		n += size
+	}
+	return s[:n]
 }

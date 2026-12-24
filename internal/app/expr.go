@@ -89,7 +89,18 @@ func tokenize(src string) ([]token, error) {
 			for i < len(src) {
 				if src[i] == '\\' && i+1 < len(src) {
 					i++
-					sb.WriteByte(src[i])
+					switch src[i] {
+					case 'n':
+						sb.WriteByte('\n')
+					case 't':
+						sb.WriteByte('\t')
+					case 'r':
+						sb.WriteByte('\r')
+					case '\\', '"', '\'':
+						sb.WriteByte(src[i])
+					default:
+						sb.WriteByte(src[i])
+					}
 					i++
 					continue
 				}
@@ -199,10 +210,11 @@ func isIdentPart(c byte) bool {
 }
 
 type parser struct {
-	toks  []token
-	pos   int
-	depth int
-	env   func(name string) (any, error)
+	toks     []token
+	pos      int
+	depth    int
+	skipEval bool
+	env      func(name string) (any, error)
 }
 
 func (p *parser) peek() token {
@@ -239,6 +251,10 @@ func EvalExpression(src string, lookup func(name string) (any, error)) (any, err
 	if err != nil {
 		return nil, err
 	}
+	return evalTokens(toks, lookup)
+}
+
+func evalTokens(toks []token, lookup func(name string) (any, error)) (any, error) {
 	p := &parser{toks: toks, env: lookup}
 	val, err := p.parseTernary()
 	if err != nil {
@@ -261,18 +277,28 @@ func (p *parser) parseTernary() (any, error) {
 	}
 	if p.peek().kind == tokQuestion {
 		p.next()
+		prevSkip := p.skipEval
+		condTrue := !prevSkip && toBool(cond)
+		p.skipEval = prevSkip || !condTrue
 		thenVal, err := p.parseTernary()
 		if err != nil {
+			p.skipEval = prevSkip
 			return nil, err
 		}
 		if p.next().kind != tokColon {
+			p.skipEval = prevSkip
 			return nil, errors.New("expected ':' in ternary expression")
 		}
+		p.skipEval = prevSkip || condTrue
 		elseVal, err := p.parseTernary()
+		p.skipEval = prevSkip
 		if err != nil {
 			return nil, err
 		}
-		if toBool(cond) {
+		if prevSkip {
+			return nil, nil
+		}
+		if condTrue {
 			return thenVal, nil
 		}
 		return elseVal, nil
@@ -287,11 +313,23 @@ func (p *parser) parseOr() (any, error) {
 	}
 	for p.peek().kind == tokOr {
 		p.next()
+		prevSkip := p.skipEval
+		shortCircuit := prevSkip || toBool(left)
+		p.skipEval = shortCircuit
 		right, err := p.parseAnd()
+		p.skipEval = prevSkip
 		if err != nil {
 			return nil, err
 		}
-		left = toBool(left) || toBool(right)
+		if prevSkip {
+			left = false
+			continue
+		}
+		if shortCircuit {
+			left = true
+		} else {
+			left = toBool(right)
+		}
 	}
 	return left, nil
 }
@@ -303,11 +341,23 @@ func (p *parser) parseAnd() (any, error) {
 	}
 	for p.peek().kind == tokAnd {
 		p.next()
+		prevSkip := p.skipEval
+		shortCircuit := prevSkip || !toBool(left)
+		p.skipEval = shortCircuit
 		right, err := p.parseEq()
+		p.skipEval = prevSkip
 		if err != nil {
 			return nil, err
 		}
-		left = toBool(left) && toBool(right)
+		if prevSkip {
+			left = false
+			continue
+		}
+		if shortCircuit {
+			left = false
+		} else {
+			left = toBool(right)
+		}
 	}
 	return left, nil
 }
@@ -503,7 +553,13 @@ func (p *parser) parsePrimary() (any, error) {
 			if p.next().kind != tokRParen {
 				return nil, fmt.Errorf("expected ')' after call to %s", t.val)
 			}
+			if p.skipEval {
+				return nil, nil
+			}
 			return callBuiltin(t.val, args)
+		}
+		if p.skipEval {
+			return nil, nil
 		}
 		if p.env != nil {
 			return p.env(t.val)
@@ -628,8 +684,14 @@ func toString(v any) string {
 		}
 		return "false"
 	case float64:
-		if x == math.Trunc(x) {
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return strconv.FormatFloat(x, 'f', -1, 64)
+		}
+		if x == math.Trunc(x) && x >= -9223372036854775808.0 && x < 9223372036854775808.0 {
 			return strconv.FormatInt(int64(x), 10)
+		}
+		if math.Abs(x) >= 1e15 {
+			return strconv.FormatFloat(x, 'g', -1, 64)
 		}
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	default:
@@ -671,6 +733,13 @@ func NewExprRateLimiter(maxPerSec int) *ExprRateLimiter {
 func (r *ExprRateLimiter) Allow(key string, now time.Time) (bool, any) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(r.windows) > 256 {
+		for k, win := range r.windows {
+			if now.Sub(win.secStart) >= time.Minute {
+				delete(r.windows, k)
+			}
+		}
+	}
 	w, ok := r.windows[key]
 	if !ok || now.Sub(w.secStart) >= time.Second {
 		if !ok {
@@ -701,6 +770,11 @@ func (r *ExprRateLimiter) Store(key string, val any) {
 
 // ResolveExpressionVars evaluates all global named expressions with DFS cycle detection and rate limiting.
 func ResolveExpressionVars(exprs map[string]string, baseLookup func(string) any, limiter *ExprRateLimiter) (map[string]any, map[string]error) {
+	return ResolveExpressionVarsCached(exprs, baseLookup, limiter, nil)
+}
+
+// ResolveExpressionVarsCached evaluates all global named expressions using cache when non-nil.
+func ResolveExpressionVarsCached(exprs map[string]string, baseLookup func(string) any, limiter *ExprRateLimiter, cache *ExprCache) (map[string]any, map[string]error) {
 	results := make(map[string]any, len(exprs))
 	errs := make(map[string]error)
 	visiting := make(map[string]bool)
@@ -727,10 +801,16 @@ func ResolveExpressionVars(exprs map[string]string, baseLookup func(string) any,
 			}
 		}
 		visiting[name] = true
-		val, err := EvalExpression(src, func(ident string) (any, error) {
+		val, err := EvalExpressionCached(cache, "var."+name, src, func(ident string) (any, error) {
 			if strings.HasPrefix(ident, "var.") {
 				ref := strings.TrimPrefix(ident, "var.")
-				return resolve(ref)
+				if _, exists := exprs[ref]; exists {
+					return resolve(ref)
+				}
+				if baseLookup != nil {
+					return baseLookup(ident), nil
+				}
+				return nil, nil
 			}
 			if baseLookup != nil {
 				return baseLookup(ident), nil

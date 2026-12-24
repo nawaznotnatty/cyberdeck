@@ -6,13 +6,11 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 
-	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/jfreymuth/pulse/proto"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 const paNorm = 65536.0
@@ -22,6 +20,7 @@ type Provider struct {
 	mu     sync.Mutex
 	client *proto.Client
 	closer interface{ Close() error }
+	peak   linuxPeakMonitor
 }
 
 func New() *Provider {
@@ -36,38 +35,13 @@ func (p *Provider) connectLocked() error {
 	if err != nil {
 		return fmt.Errorf("pulse connect: %w", err)
 	}
-	cookie := loadPulseCookie()
-	auth := &proto.Auth{Version: proto.Version(32), Cookie: cookie}
-	var authReply proto.AuthReply
-	if err := client.Request(auth, &authReply); err != nil {
-		_ = conn.Close()
-		return fmt.Errorf("pulse auth: %w", err)
-	}
-	// Cap negotiated protocol version strictly at 32 to match jfreymuth/pulse/proto struct layouts.
-	client.SetVersion(authReply.Version.Min(proto.Version(32)))
+	// proto.Connect already authenticates; keep negotiated protocol version capped at 32.
+	client.SetVersion(proto.Version(32))
 	props := proto.PropList{"application.name": proto.PropListString("cyberdeck")}
 	_ = client.Request(&proto.SetClientName{Props: props}, &proto.SetClientNameReply{})
 	p.client = client
 	p.closer = conn
 	return nil
-}
-
-func loadPulseCookie() []byte {
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		os.Getenv("PULSE_COOKIE"),
-		filepath.Join(home, ".config", "pulse", "cookie"),
-		filepath.Join(home, ".pulse-cookie"),
-	}
-	for _, c := range candidates {
-		if c == "" {
-			continue
-		}
-		if b, err := os.ReadFile(c); err == nil && len(b) > 0 {
-			return b
-		}
-	}
-	return make([]byte, 256)
 }
 
 func (p *Provider) Capability() providers.CapabilityInfo {
@@ -120,19 +94,21 @@ func (p *Provider) State(ctx context.Context) (providers.AudioState, error) {
 		state.MasterVolume = 1.5
 	}
 	var apps proto.GetSinkInputInfoListReply
-	if err := p.client.Request(&proto.GetSinkInputInfoList{}, &apps); err == nil {
-		for _, a := range apps {
-			name := a.MediaName
-			if raw, ok := a.Properties["application.name"]; ok {
-				name = string(raw)
-			}
-			state.Apps = append(state.Apps, providers.AudioApp{
-				ID:     strconv.FormatUint(uint64(a.SinkInputIndex), 10),
-				Name:   name,
-				Volume: float64(a.ChannelVolumes.Avg()) / paNorm,
-				Muted:  a.Muted,
-			})
+	if err := p.client.Request(&proto.GetSinkInputInfoList{}, &apps); err != nil {
+		p.resetLocked()
+		return providers.AudioState{}, err
+	}
+	for _, a := range apps {
+		name := a.MediaName
+		if raw, ok := a.Properties["application.name"]; ok {
+			name = string(raw)
 		}
+		state.Apps = append(state.Apps, providers.AudioApp{
+			ID:     strconv.FormatUint(uint64(a.SinkInputIndex), 10),
+			Name:   name,
+			Volume: float64(a.ChannelVolumes.Avg()) / paNorm,
+			Muted:  a.Muted,
+		})
 	}
 	return state, nil
 }
@@ -159,7 +135,11 @@ func (p *Provider) SetMasterVolume(ctx context.Context, vol float64) error {
 	for i := range vols {
 		vols[i] = pv
 	}
-	return p.client.Request(&proto.SetSinkVolume{SinkIndex: sink.SinkIndex, ChannelVolumes: vols}, nil)
+	if err := p.client.Request(&proto.SetSinkVolume{SinkIndex: sink.SinkIndex, ChannelVolumes: vols}, nil); err != nil {
+		p.resetLocked()
+		return err
+	}
+	return nil
 }
 
 func (p *Provider) SetMasterMute(ctx context.Context, muted bool) error {
@@ -174,7 +154,11 @@ func (p *Provider) SetMasterMute(ctx context.Context, muted bool) error {
 		p.resetLocked()
 		return err
 	}
-	return p.client.Request(&proto.SetSinkMute{SinkIndex: sink.SinkIndex, Mute: muted}, nil)
+	if err := p.client.Request(&proto.SetSinkMute{SinkIndex: sink.SinkIndex, Mute: muted}, nil); err != nil {
+		p.resetLocked()
+		return err
+	}
+	return nil
 }
 
 func (p *Provider) SetAppVolume(ctx context.Context, appID string, vol float64) error {
@@ -189,8 +173,28 @@ func (p *Provider) SetAppVolume(ctx context.Context, appID string, vol float64) 
 	if err := p.connectLocked(); err != nil {
 		return err
 	}
+	chCount := 2
+	var apps proto.GetSinkInputInfoListReply
+	if err := p.client.Request(&proto.GetSinkInputInfoList{}, &apps); err != nil {
+		p.resetLocked()
+		return err
+	}
+	for _, a := range apps {
+		if a.SinkInputIndex == uint32(idx) && len(a.ChannelVolumes) > 0 {
+			chCount = len(a.ChannelVolumes)
+			break
+		}
+	}
+	vols := make(proto.ChannelVolumes, chCount)
 	pv := proto.Volume(math.Round(vol * paNorm))
-	return p.client.Request(&proto.SetSinkInputVolume{SinkInputIndex: uint32(idx), ChannelVolumes: proto.ChannelVolumes{pv, pv}}, nil)
+	for i := range vols {
+		vols[i] = pv
+	}
+	if err := p.client.Request(&proto.SetSinkInputVolume{SinkInputIndex: uint32(idx), ChannelVolumes: vols}, nil); err != nil {
+		p.resetLocked()
+		return err
+	}
+	return nil
 }
 
 func (p *Provider) SetAppMute(ctx context.Context, appID string, muted bool) error {
@@ -204,7 +208,11 @@ func (p *Provider) SetAppMute(ctx context.Context, appID string, muted bool) err
 	if err := p.connectLocked(); err != nil {
 		return err
 	}
-	return p.client.Request(&proto.SetSinkInputMute{SinkInputIndex: uint32(idx), Mute: muted}, nil)
+	if err := p.client.Request(&proto.SetSinkInputMute{SinkInputIndex: uint32(idx), Mute: muted}, nil); err != nil {
+		p.resetLocked()
+		return err
+	}
+	return nil
 }
 
 func (p *Provider) resetLocked() {

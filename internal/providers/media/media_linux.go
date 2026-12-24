@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 	"github.com/godbus/dbus/v5"
+	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 // Provider talks directly to Linux MPRIS media players over D-Bus (godbus/dbus/v5, zero CGO).

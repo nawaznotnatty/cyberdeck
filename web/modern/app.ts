@@ -1,134 +1,22 @@
-import { CyberdeckClient, TransportKind } from "../runtime/client";
-import {
-  DotShape,
-  drawDotClock,
-  drawDotVinyl,
-  drawGlyphDialClock,
-  drawRadialGauge,
-  drawSegmentedBar,
-  drawSparkline,
-  formatShortDate,
-  formatTime,
-} from "../runtime/dotmatrix";
-import {
-  AgentTileStatus,
-  ApprovalPrompt,
-  DeckDef,
-  MAX_CHART_POINTS,
-  MultiSpanWidget,
-  TelemetrySnapshot,
-  WireEnvelope,
-  pushCappedPoint,
-  sanitizeWidget,
-} from "../runtime/types";
-import { createDotWordmark, createIcon } from "./icons";
-
-const TOKEN_KEY = "cyberdeck_token";
-const THEME_KEY = "cyberdeck_theme";
-const themes = ["dark", "light", "eink"];
-
-let deck: DeckDef | null = null;
-let activePageId = "";
-let telemetry: TelemetrySnapshot = { timestamp: "", cpuPercent: 0, memPercent: 0, diskPercent: 0 };
-let cpuHistory: number[] = [];
-let gpuHistory: number[] = [];
-let agentTiles: Record<string, AgentTileStatus> = {};
-let feedbackStyles: Record<string, string> = {};
-let capabilities: Record<string, any> = {};
-let mediaState: any = { status: "Stopped", title: "", artist: "" };
-let audioState: any = { masterVolume: 0.5, masterMuted: false, apps: [] };
-let notes: Array<{ id: string; text: string; createdAt: string }> = [];
-let files: Array<{ name: string; size: number }> = [];
-let feedData: any = { services: [], hn: [] };
-let pendingApproval: ApprovalPrompt | null = null;
-let armToken = "";
-let armTimer: number | null = null;
-let editMode = false;
-let ptyWS: WebSocket | null = null;
-let ptyBuffer = "";
-let vinylAngle = 0;
-let vinylRAF: number | null = null;
-
-function el<T extends HTMLElement>(id: string): T {
-  return document.getElementById(id) as T;
-}
-
-function getTheme(): string {
-  return document.documentElement.getAttribute("data-theme") || "dark";
-}
-
-function getDotShape(): DotShape {
-  return getTheme() === "eink" ? "square" : "circle";
-}
-
-function getPalette() {
-  const theme = getTheme();
-  if (theme === "light") {
-    return { fg: "#0A0A0A", dim: "#C8C8C0", grid: "#B8B8B0", accent: "#D71921", clockDim: "#E2E2DC" };
-  }
-  if (theme === "eink") {
-    return { fg: "#000000", dim: "#CFCFCF", grid: "#888888", accent: "#D71921", clockDim: "#EFEFEF" };
-  }
-  return { fg: "#F4F4F4", dim: "#262626", grid: "#2E2E2E", accent: "#D71921", clockDim: "#1D1D1D" };
-}
-
-function setBtnContent(btn: HTMLElement, iconName: string, label: string): void {
-  btn.innerHTML = "";
-  btn.appendChild(createIcon(iconName, 16));
-  const txt = document.createElement("span");
-  txt.textContent = label;
-  btn.appendChild(txt);
-}
-
-function themeIconName(theme: string): string {
-  if (theme === "light") return "sun";
-  if (theme === "eink") return "eink";
-  return "moon";
-}
-
-function isMediaPlaying(): boolean {
-  return String(mediaState.status || "").toLowerCase() === "playing";
-}
-
-function prefersReducedMotion(): boolean {
-  return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-}
-
-const storedToken = localStorage.getItem(TOKEN_KEY) || "";
-const savedTheme = localStorage.getItem(THEME_KEY) || "dark";
-document.documentElement.setAttribute("data-theme", savedTheme);
-
-const client = new CyberdeckClient({
-  token: storedToken,
-  onEnvelope: handleEnvelope,
-  onTransport: (kind: TransportKind) => {
-    const badge = el("conn-badge");
-    const dot = el("conn-dot");
-    badge.textContent = kind.toUpperCase();
-    dot.classList.toggle("offline", kind === "offline");
-  },
-  onUnauthorized: () => {
-    showPairScreen();
-  },
-});
-
-function showPairScreen(): void {
-  el("shell").classList.add("hidden");
-  el("pair-screen").classList.remove("hidden");
-  client.requestJSON("GET", "/api/v1/pair/info", null, (err, _st, data) => {
-    if (!err && data) {
-      el("pair-host-fp").textContent =
-        "HOST " + String(data.hostId || "").slice(0, 12).toUpperCase() +
-        " // FP " + String(data.certFp || "").slice(0, 16).toUpperCase() +
-        (data.pairingOpen ? " // PAIR OPEN" : " // PAIR CLOSED");
-    }
-  });
-}
-
-function showShell(): void {
-  el("pair-screen").classList.add("hidden");
-  el("shell").classList.remove("hidden");
-}
+import { CyberdeckClient } from "../runtime/client";
+import { createAmbientController } from "./ambient";
+import { createCommandPaletteController } from "./command-palette";
+import { createEditorController } from "./editor";
+import { initFileDropOverlay } from "./filedrop-overlay";
+import { createFleetController } from "./fleet";
+import { createDotWordmark, createIcon, setBtnContent } from "./icons";
+import { createModalsController, initSavedTheme, themeIconName } from "./modals";
+import { nativeVibrate, refreshNativeBadges } from "./native-bridge";
+import { createNotificationsController } from "./notifications";
+import { createPairingController, getStoredToken } from "./pairing";
+import { isSoundpackEnabled, toggleSoundpack } from "./soundpack";
+import { createSplitPaneController } from "./split-pane";
+import { createAppStore, getTheme, getViewportProfile, setRuntimeThemePack } from "./store";
+import { createThemeStudioController } from "./theme-studio";
+import { createEventTickerController } from "./ticker";
+import { renderClocks, updateLiveMeters } from "./tiles/telemetry-tiles";
+import { createTransportController, TransportController } from "./transport";
+import { el, notifyAppRuntimeReady, openOpsTab, showToast } from "./ui";
 
 function mountWordmarks(): void {
   const brand = el("brand-wordmark");
@@ -139,1101 +27,313 @@ function mountWordmarks(): void {
   pairBrand.appendChild(createDotWordmark("CYBERDECK", 1.4, 3.8));
 }
 
+function syncSoundButton(btn: HTMLElement | null): void {
+  if (!btn) return;
+  const on = isSoundpackEnabled();
+  setBtnContent(btn, on ? "volume" : "mute", on ? "SFX: ON" : "SFX", true);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.classList.toggle("btn-inverted", on);
+}
+
 function bootstrap(): void {
+  initSavedTheme();
+  const store = createAppStore();
+
+  let transport: TransportController;
+  let pairing: ReturnType<typeof createPairingController>;
+
+  const client = new CyberdeckClient({
+    token: getStoredToken(),
+    onEnvelope: (env) => transport.handleEnvelope(env),
+    onTransport: (kind) => transport.handleTransport(kind),
+    onUnauthorized: () => pairing.showPairScreen(),
+  });
+
+  const modals = createModalsController(store, client);
+  pairing = createPairingController(client, () => transport.loadInitialState());
+  const editor = createEditorController(store, client, {
+    syncRenderedDeckFromCanonical: () => transport.syncRenderedDeckFromCanonical(),
+    resetArmUI: () => modals.resetArmUI(),
+  });
+  transport = createTransportController(store, client, { modals, pairing, editor });
+
+  const ambient = createAmbientController(store, () => modals.closeAOD());
+  const ticker = createEventTickerController();
+  const fleet = createFleetController(
+    store,
+    client,
+    () => {
+      updateLiveMeters(store);
+      transport.patchTilesByType("core_matrix");
+      transport.patchTilesByType("split_flap");
+    },
+    () => transport.syncTopbarTallyAndPulse()
+  );
+  const themeStudio = createThemeStudioController(
+    store,
+    client,
+    (base) => modals.applyTheme(base),
+    () => {
+      setRuntimeThemePack(store.state.activeThemePack);
+      renderClocks(true);
+      updateLiveMeters(store);
+      transport.patchTilesByType("dial");
+      transport.patchTilesByType("tally_vu");
+      transport.patchTilesByType("fleet_swimlane");
+      transport.patchTilesByType("meeting_bar");
+      transport.patchTilesByType("core_matrix");
+      transport.patchTilesByType("glyph_matrix");
+    },
+    (previewDeck, activePageId) => {
+      store.state.deck = previewDeck;
+      if (activePageId) store.state.activePageId = activePageId;
+      transport.renderDeck();
+    }
+  );
+
+  modals.setAmbient(ambient);
+  modals.setOnEvent((src, msg) => ticker.push(src, msg));
+  modals.setOnArmChanged(() => {
+    transport.patchTilesByType("safety_switch");
+    transport.patchTilesByType("wol");
+    transport.patchTilesByType("snippet_vault");
+    transport.patchTilesByType("terminal");
+    splitPane.refreshIfOpen();
+  });
+  modals.setOnOpenThemeStudio(() => themeStudio.open());
+  const notifications = createNotificationsController(store);
+  const splitPane = createSplitPaneController(store, client, {
+    connectPty: (out, conn) => transport.connectPty(out, conn),
+    disconnectPty: () => transport.disconnectPty(),
+  });
+  const commandPalette = createCommandPaletteController(store, {
+    switchPage: (pageId) => transport.switchPage(pageId, true),
+    applyTheme: (themeId) => modals.applyTheme(themeId),
+    openEditor: () => editor.toggleEditor(),
+    openNotifications: () => notifications.open(),
+    toggleSplitPane: () => splitPane.toggle(),
+    openQRShare: () => modals.openQRShareModal(),
+    openAOD: () => modals.openAOD(),
+    openThemeStudio: () => themeStudio.open(),
+    openLegacyHUD: () => {
+      window.location.href = "/legacy/";
+    },
+    dispatchWidget: (w) => transport.dispatchWidgetAction(w),
+    toggleArm: (desiredArm) => {
+      const armed = Boolean(store.state.armToken);
+      if (desiredArm !== armed) modals.toggleArm();
+    },
+    reconnectStream: () => client.start(),
+    toggleSoundpack: () => {
+      toggleSoundpack();
+      syncSoundButton(document.getElementById("btn-sound"));
+    },
+  });
+
+  transport.setFleet(fleet);
+  transport.setAmbient(ambient);
+  transport.setNotifications(notifications);
+  transport.setSplitPane(splitPane);
+  transport.setOnEvent((src, msg) => ticker.push(src, msg));
+
   mountWordmarks();
+  refreshNativeBadges();
+
   const initialTheme = getTheme();
-  setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase());
-  setBtnContent(el("btn-arm"), "lock", "LOCKED");
-  setBtnContent(el("btn-oled"), "clock", "AOD");
+  setBtnContent(el("btn-theme"), themeIconName(initialTheme), initialTheme.toUpperCase(), true);
+  setBtnContent(el("btn-arm"), "lock", "LOCKED", true);
+  const opsBtn = document.getElementById("btn-ops");
+  if (opsBtn) {
+    setBtnContent(opsBtn, "activity", "DIAG", true);
+    opsBtn.onclick = () => {
+      nativeVibrate(12);
+      openOpsTab("doctor");
+    };
+  }
+  const tallyBtn = document.getElementById("topbar-tally");
+  if (tallyBtn) {
+    tallyBtn.onclick = () => {
+      nativeVibrate(10);
+      const target = document.querySelector<HTMLElement>('.tile[data-type="tally_vu"], .tile[data-type="media"]');
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        return;
+      }
+      const pages = store.state.deck?.pages || [];
+      const ctrlPage = pages.find((p) => (p.widgets || []).some((w) => w.type === "tally_vu" || w.type === "media"));
+      if (ctrlPage) transport.switchPage(ctrlPage.id, false);
+    };
+  }
   setBtnContent(el("btn-edit"), "edit", "EDIT");
+  setBtnContent(el("btn-legacy"), "legacy", "LEGACY");
+  const studioBtn = document.getElementById("btn-theme-studio");
+  if (studioBtn) {
+    studioBtn.innerHTML = "";
+    studioBtn.appendChild(createIcon("sliders", 18));
+  }
+  const deckStudioBtn = document.getElementById("btn-deck-theme-studio");
+  if (deckStudioBtn) {
+    setBtnContent(deckStudioBtn, "sliders", "STUDIO");
+    deckStudioBtn.onclick = () => {
+      closeDeckDrawer();
+      themeStudio.open();
+    };
+  }
+  const qrBtn = document.getElementById("btn-qr-share");
+  if (qrBtn) {
+    setBtnContent(qrBtn, "qr", "QR SHARE");
+    qrBtn.onclick = () => {
+      closeDeckDrawer();
+      modals.openQRShareModal();
+    };
+  }
+  const tickerToggleBtn = document.getElementById("btn-ticker-toggle");
+  if (tickerToggleBtn) {
+    tickerToggleBtn.onclick = () => {
+      nativeVibrate(10);
+      ticker.toggle();
+    };
+  }
+  const showcaseBtn = document.getElementById("btn-showcase-toggle");
+  if (showcaseBtn) {
+    showcaseBtn.onclick = () => {
+      nativeVibrate(10);
+      themeStudio.toggleShowcaseFrame();
+      closeDeckDrawer();
+    };
+  }
+
+  const deckMenuBtn = document.getElementById("btn-deck-menu");
+  const deckDrawer = document.getElementById("deck-drawer");
+  const closeDeckDrawer = (): void => {
+    if (!deckDrawer || !deckMenuBtn) return;
+    deckDrawer.classList.add("hidden");
+    deckMenuBtn.setAttribute("aria-expanded", "false");
+  };
+  if (deckMenuBtn && deckDrawer) {
+    deckMenuBtn.onclick = (ev) => {
+      ev.stopPropagation();
+      modals.closeThemeMenu({ immediate: true });
+      const open = deckDrawer.classList.contains("hidden");
+      deckDrawer.classList.toggle("hidden", !open);
+      deckMenuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    };
+    document.addEventListener("click", (ev) => {
+      if (!deckDrawer.classList.contains("hidden") && !deckDrawer.contains(ev.target as Node) && ev.target !== deckMenuBtn && !deckMenuBtn.contains(ev.target as Node)) {
+        closeDeckDrawer();
+      }
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") closeDeckDrawer();
+    });
+    for (const id of ["btn-ops", "btn-notifications", "btn-split-pane", "btn-edit"]) {
+      const targetBtn = document.getElementById(id);
+      if (targetBtn) {
+        targetBtn.addEventListener("click", () => closeDeckDrawer());
+      }
+    }
+  }
+  const soundBtn = document.getElementById("btn-sound");
+  syncSoundButton(soundBtn);
+  if (soundBtn) {
+    soundBtn.onclick = () => {
+      nativeVibrate(10);
+      toggleSoundpack();
+      syncSoundButton(soundBtn);
+    };
+  }
+
+  setBtnContent(el("btn-sync-host"), "sync", "SYNC HOST", true);
   setBtnContent(el("btn-add-widget"), "plus", "TILE");
   setBtnContent(el("btn-save-deck"), "save", "SAVE DECK");
   setBtnContent(el("btn-close-editor"), "close", "CLOSE");
 
-  el("btn-theme").onclick = () => {
-    const cur = getTheme();
-    const next = themes[(themes.indexOf(cur) + 1) % themes.length];
-    document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem(THEME_KEY, next);
-    setBtnContent(el("btn-theme"), themeIconName(next), next.toUpperCase());
-    renderClocks();
-    updateLiveMeters();
-    renderVinylOnce();
-  };
-
-  el("btn-oled").onclick = () => {
-    el("oled-screen").classList.remove("hidden");
-    document.body.classList.add("aod-open");
-    renderClocks();
-  };
-  const closeAOD = () => {
-    el("oled-screen").classList.add("hidden");
-    document.body.classList.remove("aod-open");
-  };
-  el("oled-screen").onclick = closeAOD;
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape" && !el("oled-screen").classList.contains("hidden")) {
-      closeAOD();
-    }
+  modals.renderThemeMenu();
+  modals.initListeners();
+  ambient.initListeners();
+  themeStudio.initListeners();
+  ticker.init();
+  setRuntimeThemePack(store.state.activeThemePack);
+  editor.initListeners();
+  transport.initListeners();
+  notifications.initListeners();
+  splitPane.initListeners();
+  commandPalette.initListeners();
+  initFileDropOverlay(store, client, {
+    onFilesChanged: () => transport.patchTilesByType("files"),
   });
 
   el("btn-legacy").onclick = () => {
     window.location.href = "/legacy/";
   };
-
-  el("btn-edit").onclick = () => {
-    editMode = !editMode;
-    el("btn-edit").setAttribute("aria-pressed", editMode ? "true" : "false");
-    el("editor-panel").classList.toggle("hidden", !editMode);
-    if (editMode) renderEditor();
-  };
-  el("btn-close-editor").onclick = () => {
-    editMode = false;
-    el("btn-edit").setAttribute("aria-pressed", "false");
-    el("editor-panel").classList.add("hidden");
-  };
-  el("btn-add-widget").onclick = () => {
-    if (!deck) return;
-    const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
-    page.widgets.push({
-      id: "tile-" + Date.now(),
-      type: "button",
-      title: "NEW MACRO",
-      col: 0,
-      row: Math.max(0, page.rows ? page.rows - 1 : 3),
-      colSpan: 1,
-      rowSpan: 1,
-      scope: "macros:exec",
-      action: { kind: "macro", target: "media_play_pause" },
-    });
-    renderDeck();
-    renderEditor();
-  };
-  el("btn-save-deck").onclick = saveDeck;
-
-  el("btn-arm").onclick = toggleArm;
-  el("btn-approve").onclick = () => respondApproval(true);
-  el("btn-deny").onclick = () => respondApproval(false);
-  el("btn-pair-submit").onclick = submitPairing;
-
-  loadInitialState();
-}
-
-function submitPairing(): void {
-  const name = (el<HTMLInputElement>("pair-name").value || "Deck").trim();
-  const pin = (el<HTMLInputElement>("pair-pin").value || "").trim();
-  const pairToken = (el<HTMLInputElement>("pair-token").value || "").trim();
-  el("pair-status").textContent = "Pairing...";
-  client.requestJSON("POST", "/api/v1/pair/request", { deviceName: name, deviceType: "desktop", pin, pairToken }, (err, status, data) => {
-    if (err) {
-      el("pair-status").textContent = "Error: " + err.message;
+  el("btn-sync-host").onclick = () => {
+    nativeVibrate(15);
+    const pageId = store.state.activePageId;
+    if (!pageId) return;
+    if (!store.state.armToken) {
+      showToast("Switch LOCKED -> ARMED (ops:admin) to sync host page", "error");
       return;
     }
-    if (status === 202) {
-      el("pair-status").textContent = "Pending host approval (ID: " + data.requestId + "). Approve on Loopback Admin.";
-      return;
-    }
-    if (data && (data.legacySessionToken || data.credential)) {
-      const tok = data.credential || data.legacySessionToken;
-      localStorage.setItem(TOKEN_KEY, tok);
-      client.setToken(tok);
-      loadInitialState();
-    }
-  });
-}
-
-function loadInitialState(): void {
-  client.requestJSON("GET", "/api/v1/deck", null, (err, _st, d) => {
-    if (err || !d) {
-      showPairScreen();
-      return;
-    }
-    deck = d as DeckDef;
-    activePageId = deck.activePageId || (deck.pages[0] && deck.pages[0].id) || "";
-    showShell();
-    client.start();
-    client.requestJSON("GET", "/api/v1/capabilities", null, (cErr, _cs, cap) => {
-      if (!cErr && cap && cap.providers) capabilities = cap.providers;
-      renderDeck();
-    });
-    client.requestJSON("GET", "/api/v1/telemetry", null, (tErr, _ts, t) => {
-      if (!tErr && t) {
-        telemetry = t;
-        cpuHistory = pushCappedPoint(cpuHistory, t.cpuPercent || 0, MAX_CHART_POINTS);
-        gpuHistory = pushCappedPoint(gpuHistory, t.gpuPercent || 0, MAX_CHART_POINTS);
-        updateLiveMeters();
-      }
-    });
-    client.requestJSON("GET", "/api/v1/telemetry/history?limit=60", null, (hErr, _hs, h) => {
-      if (!hErr && h && Array.isArray(h.points)) {
-        cpuHistory = h.points.slice(-MAX_CHART_POINTS).map((p: any) => Number(p.cpuPercent) || 0);
-        gpuHistory = h.points.slice(-MAX_CHART_POINTS).map((p: any) => Number(p.gpuPercent) || 0);
-        updateLiveMeters();
-      }
-    });
-    client.requestJSON("GET", "/api/v1/notes", null, (nErr, _ns, n) => {
-      if (!nErr && n && Array.isArray(n.notes)) notes = n.notes;
-    });
-    client.requestJSON("GET", "/api/v1/files", null, (fErr, _fs, f) => {
-      if (!fErr && f && Array.isArray(f.files)) files = f.files;
-    });
-    client.sendCommand("state.sync", "", {}, (sErr, s) => {
-      if (!sErr && s && s.agentTiles) agentTiles = s.agentTiles;
-      renderDeck();
-    });
-    client.sendCommand("media.state", "", {}, (mErr, m) => {
-      if (!mErr && m) {
-        mediaState = m;
-        renderDeck();
-      }
-    });
-    client.sendCommand("audio.state", "", {}, (aErr, a) => {
-      if (!aErr && a) {
-        audioState = a;
-        renderDeck();
-      }
-    });
-    client.sendCommand("feeds.fetch", "", {}, (fdErr, fd) => {
-      if (!fdErr && fd) {
-        feedData = fd;
-        renderDeck();
-      }
-    });
-  });
-}
-
-function handleEnvelope(env: WireEnvelope): void {
-  switch (env.type) {
-    case "telemetry.snapshot":
-      if (env.payload) {
-        telemetry = env.payload;
-        cpuHistory = pushCappedPoint(cpuHistory, telemetry.cpuPercent || 0, MAX_CHART_POINTS);
-        gpuHistory = pushCappedPoint(gpuHistory, telemetry.gpuPercent || 0, MAX_CHART_POINTS);
-        updateLiveMeters();
-      }
-      break;
-    case "deck.updated":
-      if (env.payload) {
-        deck = env.payload;
-        activePageId = deck!.activePageId || activePageId;
-        renderDeck();
-      }
-      break;
-    case "agent.status":
-      if (env.payload && env.payload.tileId) {
-        agentTiles[env.payload.tileId] = env.payload;
-        renderDeck();
-      }
-      break;
-    case "feedback.update":
-      if (env.payload && env.payload.feedbacks) {
-        const map: Record<string, string> = {};
-        for (const wid in env.payload.feedbacks) {
-          const list = env.payload.feedbacks[wid];
-          if (Array.isArray(list) && list.length > 0 && list[0].style) {
-            map[wid] = String(list[0].style);
-          }
-        }
-        feedbackStyles = map;
-        renderDeck();
-      }
-      break;
-    case "approval.request":
-      if (env.payload) {
-        pendingApproval = env.payload;
-        renderApproval();
-      }
-      break;
-    case "approval.resolved":
-      if (pendingApproval && env.payload && env.payload.id === pendingApproval.id) {
-        pendingApproval = null;
-        renderApproval();
-      }
-      break;
-    case "note.added":
-      if (env.payload) {
-        notes.unshift(env.payload);
-        renderDeck();
-      }
-      break;
-  }
-}
-
-function renderApproval(): void {
-  const banner = el("approval-banner");
-  if (!pendingApproval || pendingApproval.status !== "pending") {
-    banner.classList.add("hidden");
-    return;
-  }
-  el("approval-title").textContent = pendingApproval.title;
-  el("approval-detail").textContent = pendingApproval.detail || "";
-  banner.classList.remove("hidden");
-}
-
-function respondApproval(approved: boolean): void {
-  if (!pendingApproval) return;
-  client.sendCommand("approval.respond", pendingApproval.id, { approved }, () => {
-    pendingApproval = null;
-    renderApproval();
-  });
-}
-
-function resetArmUI(): void {
-  armToken = "";
-  if (armTimer !== null) {
-    window.clearTimeout(armTimer);
-    armTimer = null;
-  }
-  const btn = el("btn-arm");
-  setBtnContent(btn, "lock", "LOCKED");
-  btn.setAttribute("aria-pressed", "false");
-  btn.classList.remove("armed");
-}
-
-function toggleArm(): void {
-  const btn = el("btn-arm");
-  if (armToken) {
-    client.requestJSON("POST", "/api/v1/interlock/lock", {}, () => {
-      resetArmUI();
-    });
-    return;
-  }
-  const scope = activePageId === "ops" ? "terminal:pty" : "ops:admin";
-  client.requestJSON("POST", "/api/v1/interlock/arm", { scope }, (err, _st, data) => {
-    if (err || !data || !data.armToken) {
-      setBtnContent(btn, "lock", "DENIED");
-      window.setTimeout(() => {
-        if (!armToken) setBtnContent(btn, "lock", "LOCKED");
-      }, 1200);
-      return;
-    }
-    armToken = data.armToken;
-    setBtnContent(btn, "unlock", "ARMED");
-    btn.setAttribute("aria-pressed", "true");
-    btn.classList.add("armed");
-    if (armTimer !== null) window.clearTimeout(armTimer);
-    armTimer = window.setTimeout(() => {
-      resetArmUI();
-    }, 28000);
-  });
-}
-
-function renderDeck(): void {
-  if (!deck) return;
-  const tabs = el("page-tabs");
-  tabs.innerHTML = "";
-  for (const p of deck.pages) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "btn tab-btn" + (p.id === activePageId ? " active" : "");
-    if (p.id === activePageId) b.setAttribute("aria-current", "page");
-    b.textContent = p.title;
-    b.onclick = () => {
-      activePageId = p.id;
-      renderDeck();
-      client.sendCommand("subscribe", p.id, { metrics: ["cpu", "mem", "disk", "gpu"] });
-    };
-    tabs.appendChild(b);
-  }
-
-  const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
-  const grid = el("deck-grid");
-  grid.innerHTML = "";
-  const rawWidgets: any[] = [...(deck.stickyWidgets || []), ...(page.widgets || [])];
-  for (const raw of rawWidgets) {
-    const w = sanitizeWidget(raw);
-    grid.appendChild(buildTile(w));
-  }
-  renderClocks();
-  updateLiveMeters();
-  syncVinylAnimation();
-}
-
-function buildTile(w: MultiSpanWidget): HTMLElement {
-  const card = document.createElement("section");
-  const fb = feedbackStyles[w.id] || "";
-  const isAlert = fb === "alert";
-  card.className = "tile" + (w.sticky ? " sticky" : "") + (isAlert ? " alert" : "");
-  card.dataset.id = w.id;
-  card.dataset.type = w.type;
-  card.style.gridColumn = `${w.col + 1} / span ${w.colSpan}`;
-  card.style.gridRow = `${w.row + 1} / span ${w.rowSpan}`;
-
-  const head = document.createElement("div");
-  head.className = "tile-head";
-  const title = document.createElement("span");
-  title.textContent = w.title;
-  head.appendChild(title);
-
-  const badges = document.createElement("span");
-  badges.className = "tile-head-badges";
-  if (isAlert) {
-    const at = document.createElement("span");
-    at.className = "tile-alert-tag";
-    at.textContent = "ALERT";
-    badges.appendChild(at);
-  }
-  if (w.sticky) {
-    const pin = document.createElement("span");
-    pin.className = "tile-pin";
-    pin.textContent = "PIN";
-    badges.appendChild(pin);
-  }
-  if (badges.childNodes.length) head.appendChild(badges);
-  card.appendChild(head);
-
-  const body = document.createElement("div");
-  body.className = "tile-body";
-
-  switch (w.type) {
-    case "clock": {
-      const c = document.createElement("canvas");
-      c.className = "clock-canvas";
-      c.width = 300;
-      c.height = 76;
-      c.dataset.role = "clock-canvas";
-      const meta = document.createElement("div");
-      meta.className = "clock-meta";
-      const dateSpan = document.createElement("span");
-      dateSpan.dataset.role = "clock-date";
-      dateSpan.textContent = formatShortDate(new Date());
-      const fmtSpan = document.createElement("span");
-      fmtSpan.textContent = "24H // N-DOT";
-      meta.appendChild(dateSpan);
-      meta.appendChild(fmtSpan);
-      body.appendChild(c);
-      body.appendChild(meta);
-      break;
-    }
-    case "sparkline": {
-      const metric = String(w.config?.metric || "cpu");
-      const pts = metric === "gpu" ? gpuHistory : cpuHistory;
-      const cur = metric === "gpu" ? telemetry.gpuPercent || 0 : telemetry.cpuPercent || 0;
-      const peak = pts.length ? Math.round(Math.max(...pts)) : Math.round(cur);
-      const topRow = document.createElement("div");
-      topRow.className = "spark-head-row";
-      const val = document.createElement("div");
-      val.className = "tile-val";
-      val.id = "val-" + w.id;
-      val.textContent = Math.round(cur) + "%";
-      const pk = document.createElement("span");
-      pk.className = "mono tag";
-      pk.id = "peak-" + w.id;
-      pk.textContent = "PEAK " + peak + "%";
-      topRow.appendChild(val);
-      topRow.appendChild(pk);
-      const c = document.createElement("canvas");
-      c.className = "spark-canvas";
-      c.width = 340;
-      c.height = 68;
-      c.id = "spark-" + w.id;
-      body.appendChild(topRow);
-      body.appendChild(c);
-      break;
-    }
-    case "gauge": {
-      const metric = String(w.config?.metric || "mem");
-      const wrap = document.createElement("div");
-      wrap.className = "gauge-wrap";
-      const c = document.createElement("canvas");
-      c.className = "gauge-canvas";
-      c.width = 160;
-      c.height = 144;
-      c.id = "gauge-canvas-" + w.id;
-      c.setAttribute("role", "meter");
-      c.setAttribute("aria-valuemin", "0");
-      c.setAttribute("aria-valuemax", "100");
-      c.setAttribute("aria-label", w.title);
-      const sub = document.createElement("div");
-      sub.className = "gauge-sub";
-      sub.id = "gauge-sub-" + w.id;
-      sub.textContent = metric.toUpperCase() + " NOMINAL";
-      wrap.appendChild(c);
-      wrap.appendChild(sub);
-      body.appendChild(wrap);
-      card.dataset.metric = metric;
-      break;
-    }
-    case "agent_status": {
-      const st = agentTiles[w.id] || {
-        state: String(w.config?.state || "idle"),
-        progress: 0,
-        message: String(w.config?.message || "Ready"),
-        badge: "",
-      };
-      const isHot = st.state === "blocked" || st.state === "error";
-      const isRun = st.state === "running";
-      if (isHot) card.classList.add("alert");
-      const sRow = document.createElement("div");
-      sRow.className = "agent-state-row";
-      const dot = document.createElement("span");
-      dot.className = "live-dot" + (isHot ? " pulse" : isRun ? " pulse" : " idle");
-      dot.setAttribute("aria-hidden", "true");
-      const sLine = document.createElement("div");
-      sLine.className = "tile-val tile-val-sm";
-      sLine.textContent = st.state.toUpperCase();
-      sRow.appendChild(dot);
-      sRow.appendChild(sLine);
-      if (st.badge) {
-        const bg = document.createElement("span");
-        bg.className = "mono tag" + (isHot ? " tag-accent" : "");
-        bg.textContent = st.badge;
-        sRow.appendChild(bg);
-      }
-      const msg = document.createElement("div");
-      msg.className = "mono tiny muted agent-msg";
-      msg.textContent = st.message || "";
-      const bar = document.createElement("canvas");
-      bar.className = "agent-seg-canvas";
-      bar.width = 360;
-      bar.height = 18;
-      bar.dataset.role = "agent-bar";
-      bar.dataset.progress = String(Math.max(0, Math.min(100, st.progress || 0)));
-      bar.dataset.critical = isHot ? "1" : "0";
-      body.appendChild(sRow);
-      body.appendChild(msg);
-      body.appendChild(bar);
-      break;
-    }
-    case "media": {
-      const playing = isMediaPlaying();
-      const top = document.createElement("div");
-      top.className = "media-top";
-      const vinyl = document.createElement("canvas");
-      vinyl.className = "vinyl-canvas";
-      vinyl.width = 84;
-      vinyl.height = 84;
-      vinyl.dataset.role = "vinyl-canvas";
-      const meta = document.createElement("div");
-      meta.className = "media-meta";
-      const t = document.createElement("div");
-      t.className = "media-title";
-      t.textContent = mediaState.title || "No Active Media";
-      const a = document.createElement("div");
-      a.className = "mono tiny muted";
-      a.textContent = mediaState.artist || mediaState.status || "Stopped";
-      meta.appendChild(t);
-      meta.appendChild(a);
-      top.appendChild(vinyl);
-      top.appendChild(meta);
-
-      const row = document.createElement("div");
-      row.className = "media-controls";
-      const ctrls: Array<[string, string, string]> = [
-        ["prev", "Previous", "Previous track"],
-        [playing ? "pause" : "play", "PlayPause", playing ? "Pause" : "Play"],
-        ["next", "Next", "Next track"],
-      ];
-      for (const [icon, cmd, aria] of ctrls) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "btn btn-circle" + (cmd === "PlayPause" ? " btn-crimson" : "");
-        b.setAttribute("aria-label", aria);
-        b.appendChild(createIcon(icon, 18));
-        b.onclick = () => client.sendCommand("media.cmd", cmd, {}, (_e, st) => {
-          if (st) {
-            mediaState = st;
-            renderDeck();
-          }
-        });
-        row.appendChild(b);
-      }
-      body.appendChild(top);
-      body.appendChild(row);
-      break;
-    }
-    case "fader": {
-      const row = document.createElement("div");
-      row.className = "fader-row";
-      const slider = document.createElement("input");
-      slider.type = "range";
-      slider.min = "0";
-      slider.max = "100";
-      slider.setAttribute("aria-label", "Master volume");
-      slider.value = String(Math.round((audioState.masterVolume || 0) * 100));
-      const read = document.createElement("span");
-      read.className = "mono fader-read";
-      read.textContent = slider.value + "%";
-      slider.oninput = () => {
-        read.textContent = slider.value + "%";
-      };
-      slider.onchange = () => {
-        client.sendCommand("audio.set", "master", { volume: Number(slider.value) / 100 });
-      };
-      const muteBtn = document.createElement("button");
-      muteBtn.type = "button";
-      muteBtn.className = "btn btn-pill" + (audioState.masterMuted ? " btn-crimson" : "");
-      muteBtn.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
-      setBtnContent(muteBtn, audioState.masterMuted ? "mute" : "volume", audioState.masterMuted ? "MUTED" : "MUTE");
-      muteBtn.onclick = () => {
-        const next = !audioState.masterMuted;
-        audioState.masterMuted = next;
-        client.sendCommand("audio.set", "master", { muted: next });
-        renderDeck();
-      };
-      row.appendChild(slider);
-      row.appendChild(read);
-      row.appendChild(muteBtn);
-      body.appendChild(row);
-      break;
-    }
-    case "mixer": {
-      const list = document.createElement("div");
-      list.className = "list-tight";
-      const apps: any[] = audioState.apps || [];
-      if (!apps.length) {
-        const empty = document.createElement("span");
-        empty.className = "mono tiny muted";
-        empty.textContent = capabilities.audio?.available ? "No active per-app streams" : "Audio backend offline";
-        list.appendChild(empty);
-      } else {
-        for (const app of apps) {
-          const row = document.createElement("div");
-          row.className = "fader-row";
-          const lbl = document.createElement("span");
-          lbl.className = "mono tiny mixer-label";
-          lbl.textContent = String(app.name || app.id).slice(0, 18);
-          const sl = document.createElement("input");
-          sl.type = "range";
-          sl.min = "0";
-          sl.max = "100";
-          sl.setAttribute("aria-label", String(app.name || app.id) + " volume");
-          sl.value = String(Math.round((app.volume || 0) * 100));
-          const read = document.createElement("span");
-          read.className = "mono fader-read tiny";
-          read.textContent = sl.value + "%";
-          sl.oninput = () => { read.textContent = sl.value + "%"; };
-          sl.onchange = () => client.sendCommand("audio.set", String(app.id), { volume: Number(sl.value) / 100 });
-          row.appendChild(lbl);
-          row.appendChild(sl);
-          row.appendChild(read);
-          list.appendChild(row);
-        }
-      }
-      body.appendChild(list);
-      break;
-    }
-    case "button":
-    case "toggle": {
-      const isMuteToggle = w.type === "toggle";
-      const isActiveDanger = isMuteToggle && Boolean(audioState.masterMuted);
-      const isPlayAction = w.action && w.action.target === "media_play_pause";
-      const iconName = isMuteToggle
-        ? (audioState.masterMuted ? "mute" : "volume")
-        : isPlayAction
-          ? (isMediaPlaying() ? "pause" : "play")
-          : "play";
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "btn qs-btn" + (isActiveDanger ? " qs-danger" : isPlayAction && isMediaPlaying() ? " qs-active" : "");
-      if (isMuteToggle) b.setAttribute("aria-pressed", audioState.masterMuted ? "true" : "false");
-      b.appendChild(createIcon(iconName, 22));
-      const lbl = document.createElement("span");
-      lbl.textContent = isMuteToggle && audioState.masterMuted ? "MUTED" : w.title;
-      b.appendChild(lbl);
-      b.onclick = () => {
-        if (w.action && w.action.kind === "macro") {
-          client.sendCommand("macro.exec", w.action.target);
-        }
-      };
-      body.appendChild(b);
-      break;
-    }
-    case "touchpad": {
-      const pad = document.createElement("div");
-      pad.className = "touchpad-box";
-      const cross = document.createElement("div");
-      cross.className = "crimson-dot";
-      cross.setAttribute("aria-hidden", "true");
-      const hint = document.createElement("span");
-      hint.textContent = capabilities.input?.available ? "DRAG POINTER // TAP CLICK" : "INPUT OFFLINE (SEE --doctor)";
-      pad.appendChild(cross);
-      pad.appendChild(hint);
-      let lx = 0;
-      let ly = 0;
-      let down = false;
-      pad.onpointerdown = (ev) => { down = true; lx = ev.clientX; ly = ev.clientY; };
-      pad.onpointermove = (ev) => {
-        if (!down) return;
-        const dx = Math.round(ev.clientX - lx);
-        const dy = Math.round(ev.clientY - ly);
-        lx = ev.clientX;
-        ly = ev.clientY;
-        if (dx || dy) client.sendCommand("input.pointer", "", { kind: "move", dx, dy });
-      };
-      pad.onpointerup = () => { down = false; };
-      const clicks = document.createElement("div");
-      clicks.className = "media-controls";
-      for (const btn of ["left", "right"]) {
-        const cb = document.createElement("button");
-        cb.type = "button";
-        cb.className = "btn btn-pill btn-rect";
-        cb.textContent = btn.toUpperCase() + " CLICK";
-        cb.onclick = () => client.sendCommand("input.pointer", "", { kind: "click", button: btn });
-        clicks.appendChild(cb);
-      }
-      body.appendChild(pad);
-      body.appendChild(clicks);
-      break;
-    }
-    case "mirror": {
-      const placeholder = document.createElement("div");
-      placeholder.className = "touchpad-box";
-      placeholder.style.minHeight = "128px";
-      placeholder.appendChild(createIcon("mirror", 28));
-      const pTxt = document.createElement("span");
-      pTxt.textContent = "MIRROR STANDBY // PRESS START";
-      placeholder.appendChild(pTxt);
-      const img = document.createElement("img");
-      img.className = "mirror-img hidden";
-      img.alt = "Desktop mirror";
-      const ctrl = document.createElement("button");
-      ctrl.type = "button";
-      ctrl.className = "btn btn-pill";
-      ctrl.textContent = "START MJPEG STREAM";
-      let streaming = false;
-      ctrl.onclick = () => {
-        streaming = !streaming;
-        if (streaming) {
-          placeholder.classList.add("hidden");
-          img.classList.remove("hidden");
-          img.src = "/api/v1/mirror/stream" + client.authQuery() + (client.authQuery() ? "&" : "?") + "w=800&fps=4";
-          ctrl.className = "btn btn-pill btn-crimson";
-          ctrl.textContent = "STOP STREAM";
-        } else {
-          img.removeAttribute("src");
-          img.classList.add("hidden");
-          placeholder.classList.remove("hidden");
-          ctrl.className = "btn btn-pill";
-          ctrl.textContent = "START MJPEG STREAM";
-        }
-      };
-      body.appendChild(placeholder);
-      body.appendChild(img);
-      body.appendChild(ctrl);
-      break;
-    }
-    case "terminal": {
-      const wrap = document.createElement("div");
-      wrap.className = "pty-shell-wrap";
-      const chrome = document.createElement("div");
-      chrome.className = "pty-chrome";
-      const cLeft = document.createElement("span");
-      cLeft.className = "pty-chrome-left";
-      const cDot = document.createElement("span");
-      cDot.className = "live-dot" + (ptyWS ? " pulse" : " idle");
-      cLeft.appendChild(cDot);
-      const cTxt = document.createElement("span");
-      cTxt.textContent = ptyWS ? "PTY // CONNECTED" : "PTY // STANDBY";
-      cLeft.appendChild(cTxt);
-      chrome.appendChild(cLeft);
-      chrome.appendChild(createIcon("terminal", 14));
-      const out = document.createElement("pre");
-      out.className = "pty-out";
-      out.textContent = ptyBuffer || "Switch LOCKED -> ARMED (top bar), then CONNECT PTY.\n";
-      wrap.appendChild(chrome);
-      wrap.appendChild(out);
-
-      const row = document.createElement("div");
-      row.className = "fader-row";
-      const inp = document.createElement("input");
-      inp.className = "input mono";
-      inp.placeholder = "command...";
-      inp.setAttribute("aria-label", "Terminal command");
-      inp.onkeydown = (ev) => {
-        if (ev.key === "Enter" && ptyWS && ptyWS.readyState === 1) {
-          ptyWS.send(JSON.stringify({ type: "pty.data", data: inp.value + "\n" }));
-          inp.value = "";
-        }
-      };
-      const conn = document.createElement("button");
-      conn.type = "button";
-      conn.className = "btn btn-crimson btn-pill";
-      conn.textContent = ptyWS ? "DISCONNECT" : "CONNECT PTY";
-      conn.onclick = () => {
-        if (ptyWS) {
-          ptyWS.close();
-          ptyWS = null;
-          renderDeck();
+    client.sendCommand(
+      "page.select",
+      pageId,
+      {},
+      (err) => {
+        if (err) {
+          showToast("Sync host failed: " + err.message, "error");
           return;
         }
-        if (!armToken) {
-          out.textContent += "[ERROR] Switch LOCKED -> ARMED first.\n";
-          return;
-        }
-        const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
-        const url = proto + window.location.host + "/api/v1/pty/ws?token=" + encodeURIComponent(client.getToken()) + "&armToken=" + encodeURIComponent(armToken);
-        resetArmUI();
-        ptyWS = new WebSocket(url);
-        ptyWS.onmessage = (ev) => {
-          try {
-            const msg = JSON.parse(String(ev.data));
-            if (msg.type === "pty.data") {
-              ptyBuffer = (ptyBuffer + String(msg.payload)).slice(-8000);
-              out.textContent = ptyBuffer;
-              out.scrollTop = out.scrollHeight;
-            }
-          } catch (_e) {}
-        };
-        ptyWS.onclose = () => { ptyWS = null; renderDeck(); };
-        conn.textContent = "DISCONNECT";
-      };
-      row.appendChild(inp);
-      row.appendChild(conn);
-      body.appendChild(wrap);
-      body.appendChild(row);
-      break;
-    }
-    case "feed": {
-      const list = document.createElement("div");
-      list.className = "list-tight";
-      const svcs: any[] = feedData.services || [];
-      for (const s of svcs) {
-        const row = document.createElement("div");
-        row.className = "list-row";
-        const left = document.createElement("span");
-        left.className = "list-row-left";
-        const d = document.createElement("span");
-        d.className = "list-dot" + (s.up ? "" : " down");
-        d.setAttribute("aria-hidden", "true");
-        const nameSpan = document.createElement("span");
-        nameSpan.className = "list-row-name";
-        nameSpan.textContent = String(s.name || "");
-        left.appendChild(d);
-        left.appendChild(nameSpan);
-        const stSpan = document.createElement("span");
-        stSpan.className = "list-row-status";
-        stSpan.style.color = s.up ? "var(--fg)" : "var(--accent)";
-        stSpan.textContent = (s.up ? "UP" : "DOWN") + " " + String(Number(s.latencyMs) || 0) + "ms";
-        row.appendChild(left);
-        row.appendChild(stSpan);
-        list.appendChild(row);
-      }
-      const hn: any[] = feedData.hn || [];
-      for (const item of hn.slice(0, 4)) {
-        const row = document.createElement("div");
-        row.className = "list-row";
-        const left = document.createElement("span");
-        left.className = "list-row-left";
-        const d = document.createElement("span");
-        d.className = "list-dot muted-dot";
-        d.setAttribute("aria-hidden", "true");
-        const t = document.createElement("span");
-        t.className = "list-row-name";
-        t.textContent = String(item.title || "");
-        left.appendChild(d);
-        left.appendChild(t);
-        row.appendChild(left);
-        list.appendChild(row);
-      }
-      if (!svcs.length && !hn.length) {
-        const empty = document.createElement("span");
-        empty.className = "mono tiny muted";
-        empty.textContent = "Awaiting radar & feed sync...";
-        list.appendChild(empty);
-      }
-      body.appendChild(list);
-      break;
-    }
-    case "notes": {
-      const form = document.createElement("div");
-      form.className = "fader-row";
-      const inp = document.createElement("input");
-      inp.className = "input mono";
-      inp.placeholder = "Quick note...";
-      inp.setAttribute("aria-label", "Quick note");
-      const save = document.createElement("button");
-      save.type = "button";
-      save.className = "btn btn-pill";
-      setBtnContent(save, "plus", "ADD");
-      const submitNote = () => {
-        if (!inp.value.trim()) return;
-        client.sendCommand("note.create", "", { text: inp.value.trim() });
-        inp.value = "";
-      };
-      save.onclick = submitNote;
-      inp.onkeydown = (ev) => { if (ev.key === "Enter") submitNote(); };
-      form.appendChild(inp);
-      form.appendChild(save);
-      const list = document.createElement("div");
-      list.className = "list-tight";
-      for (const n of notes.slice(0, 5)) {
-        const r = document.createElement("div");
-        r.className = "list-row";
-        const left = document.createElement("span");
-        left.className = "list-row-left";
-        const d = document.createElement("span");
-        d.className = "list-dot muted-dot";
-        d.setAttribute("aria-hidden", "true");
-        const txt = document.createElement("span");
-        txt.className = "list-row-name";
-        txt.textContent = n.text;
-        left.appendChild(d);
-        left.appendChild(txt);
-        r.appendChild(left);
-        list.appendChild(r);
-      }
-      body.appendChild(form);
-      body.appendChild(list);
-      break;
-    }
-    case "files": {
-      const upLabel = document.createElement("label");
-      upLabel.className = "btn btn-pill";
-      upLabel.appendChild(createIcon("upload", 15));
-      const uTxt = document.createElement("span");
-      uTxt.textContent = "UPLOAD FILE";
-      upLabel.appendChild(uTxt);
-      const up = document.createElement("input");
-      up.type = "file";
-      up.className = "hidden";
-      up.onchange = () => {
-        if (!up.files || !up.files[0]) return;
-        const fd = new FormData();
-        fd.append("file", up.files[0]);
-        fetch("/api/v1/files/upload", {
-          method: "POST",
-          headers: client.getToken() ? { Authorization: "Bearer " + client.getToken() } : {},
-          body: fd,
-        }).then(() => {
-          client.requestJSON("GET", "/api/v1/files", null, (_e, _s, d) => {
-            if (d && Array.isArray(d.files)) {
-              files = d.files;
-              renderDeck();
-            }
-          });
-        });
-      };
-      upLabel.appendChild(up);
-      const list = document.createElement("div");
-      list.className = "list-tight";
-      for (const f of files.slice(0, 4)) {
-        const a = document.createElement("a");
-        a.href = "/api/v1/files/download/" + encodeURIComponent(f.name) + client.authQuery();
-        a.className = "mono tiny list-link";
-        a.appendChild(createIcon("file", 13));
-        const fn = document.createElement("span");
-        fn.className = "list-row-name";
-        fn.textContent = f.name + " (" + Math.ceil(f.size / 1024) + "KB)";
-        a.appendChild(fn);
-        list.appendChild(a);
-      }
-      body.appendChild(upLabel);
-      body.appendChild(list);
-      break;
-    }
-    default: {
-      const fbBox = document.createElement("div");
-      fbBox.className = "mono tiny muted";
-      fbBox.textContent = "Unsupported tile type (" + w.type + ")";
-      body.appendChild(fbBox);
-    }
-  }
-
-  card.appendChild(body);
-  return card;
-}
-
-function updateLiveMeters(): void {
-  if (!deck) return;
-  const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
-  const all = [...(deck.stickyWidgets || []), ...(page.widgets || [])];
-  const pal = getPalette();
-  const shape = getDotShape();
-
-  for (const raw of all) {
-    const w = sanitizeWidget(raw);
-    if (w.type === "sparkline") {
-      const metric = String(w.config?.metric || "cpu");
-      const val = metric === "gpu" ? telemetry.gpuPercent || 0 : telemetry.cpuPercent || 0;
-      const pts = metric === "gpu" ? gpuHistory : cpuHistory;
-      const peak = pts.length ? Math.round(Math.max(...pts)) : Math.round(val);
-      const ve = document.getElementById("val-" + w.id);
-      if (ve) ve.textContent = Math.round(val) + "%";
-      const pe = document.getElementById("peak-" + w.id);
-      if (pe) pe.textContent = "PEAK " + peak + "%";
-      const cv = document.getElementById("spark-" + w.id) as HTMLCanvasElement | null;
-      if (cv) drawSparkline(cv, pts, pal.fg, pal.accent, 80, pal.grid, shape);
-    } else if (w.type === "gauge") {
-      const metric = String(w.config?.metric || "mem");
-      let val = 0;
-      if (metric === "mem") val = telemetry.memPercent || 0;
-      else if (metric === "disk") val = telemetry.diskPercent || 0;
-      else if (metric === "gpu") val = telemetry.gpuPercent || 0;
-      else val = telemetry.cpuPercent || 0;
-      const cv = document.getElementById("gauge-canvas-" + w.id) as HTMLCanvasElement | null;
-      if (cv) {
-        drawRadialGauge(cv, val, pal.fg, pal.dim, pal.accent, 85, shape);
-        cv.setAttribute("aria-valuenow", String(Math.round(val)));
-      }
-      const sub = document.getElementById("gauge-sub-" + w.id);
-      if (sub) {
-        const hot = Math.round(val) >= 85;
-        sub.textContent = hot ? "HIGH // " + Math.round(val) + "%" : "NOMINAL";
-        sub.classList.toggle("hot", hot);
-      }
-    }
-  }
-
-  const bars = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="agent-bar"]');
-  for (let i = 0; i < bars.length; i++) {
-    const b = bars[i];
-    drawSegmentedBar(
-      b,
-      Number(b.dataset.progress) || 0,
-      pal.fg,
-      pal.dim,
-      pal.accent,
-      b.dataset.critical === "1",
-      20,
-      shape
+        showToast("Host synced to page " + pageId.toUpperCase(), "ok");
+      },
+      store.state.armToken
     );
-  }
-}
-
-function renderClocks(): void {
-  const now = new Date();
-  const pal = getPalette();
-  const shape = getDotShape();
-  const timeStr = formatTime(now, false);
-  const dateStr = formatShortDate(now);
-  const colonCol = getTheme() === "eink" ? pal.fg : (now.getSeconds() % 2 === 0 ? pal.accent : pal.fg);
-
-  const canvases = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="clock-canvas"]');
-  for (let i = 0; i < canvases.length; i++) {
-    drawDotClock(canvases[i], timeStr, pal.fg, pal.clockDim, { shape, colonColor: colonCol });
-  }
-  const dates = document.querySelectorAll<HTMLElement>('[data-role="clock-date"]');
-  for (let i = 0; i < dates.length; i++) {
-    dates[i].textContent = dateStr;
-  }
-
-  const oled = document.getElementById("oled-clock") as HTMLCanvasElement | null;
-  if (oled && !el("oled-screen").classList.contains("hidden")) {
-    drawGlyphDialClock(oled, now, "#F4F4F4", "#1F1F1F", "#D71921");
-  }
-}
-
-function renderVinylOnce(): void {
-  const pal = getPalette();
-  const playing = isMediaPlaying();
-  const discs = document.querySelectorAll<HTMLCanvasElement>('canvas[data-role="vinyl-canvas"]');
-  for (let i = 0; i < discs.length; i++) {
-    drawDotVinyl(discs[i], vinylAngle, pal.fg, pal.dim, pal.accent, playing);
-  }
-}
-
-function syncVinylAnimation(): void {
-  renderVinylOnce();
-  const shouldSpin = isMediaPlaying() && getTheme() !== "eink" && !prefersReducedMotion();
-  if (!shouldSpin) {
-    if (vinylRAF !== null) {
-      window.cancelAnimationFrame(vinylRAF);
-      vinylRAF = null;
-    }
-    return;
-  }
-  if (vinylRAF !== null) return;
-  let last = performance.now();
-  const tick = (now: number) => {
-    if (!isMediaPlaying() || getTheme() === "eink" || prefersReducedMotion() || document.hidden) {
-      vinylRAF = null;
-      return;
-    }
-    const dt = (now - last) / 1000;
-    last = now;
-    vinylAngle = (vinylAngle + dt * 0.9) % (Math.PI * 2);
-    renderVinylOnce();
-    vinylRAF = window.requestAnimationFrame(tick);
   };
-  vinylRAF = window.requestAnimationFrame(tick);
+
+  el("btn-edit").onclick = editor.toggleEditor;
+  el("btn-close-editor").onclick = editor.closeEditor;
+  el("btn-add-widget").onclick = editor.addWidget;
+  el("btn-add-probe").onclick = editor.addProbe;
+  el("btn-save-deck").onclick = editor.saveDeck;
+  el("btn-pair-submit").onclick = pairing.submitPairing;
+
+  window.addEventListener("resize", () => {
+    if (store.state.resizeTimer !== null) window.clearTimeout(store.state.resizeTimer);
+    store.state.resizeTimer = window.setTimeout(() => {
+      store.state.resizeTimer = null;
+      const nextProf = getViewportProfile();
+      if (nextProf !== store.state.currentProfile) {
+        store.state.currentProfile = nextProf;
+        transport.syncRenderedDeckFromCanonical();
+      }
+    }, 150);
+  });
+
+  window.setInterval(() => {
+    renderClocks();
+    modals.updateApprovalCountdown();
+    modals.updateQRShareCountdown();
+    const isPomodoro = store.state.focus.mode === "work" || store.state.focus.mode === "break";
+    if (isPomodoro && (store.state.focus.remainingSec || 0) > 0) {
+      store.state.focus.remainingSec = Math.max(0, store.state.focus.remainingSec - 1);
+    }
+    if (isPomodoro || store.state.focus?.nextMeeting) {
+      transport.patchTilesByType("meeting_bar");
+    }
+  }, 1000);
+
+  document.addEventListener("visibilitychange", () => {
+    transport.flushOnVisible();
+  });
+
+  window.addEventListener("pagehide", () => {
+    transport.cleanupMirror();
+  });
+  window.addEventListener("beforeunload", () => {
+    transport.cleanupMirror();
+  });
+
+  notifyAppRuntimeReady({ store, client });
+  transport.loadInitialState();
 }
 
-function renderEditor(): void {
-  if (!deck) return;
-  const page = deck.pages.find((p) => p.id === activePageId) || deck.pages[0];
-  const list = el("editor-list");
-  list.innerHTML = "";
-  for (let i = 0; i < page.widgets.length; i++) {
-    const w = page.widgets[i];
-    const row = document.createElement("div");
-    row.className = "editor-row";
-    const lbl = document.createElement("div");
-    lbl.className = "editor-label mono tiny";
-    const lblTitle = document.createElement("span");
-    lblTitle.className = "editor-label-title";
-    lblTitle.textContent = w.title || w.id;
-    const lblMeta = document.createElement("span");
-    lblMeta.className = "muted";
-    lblMeta.textContent = `${w.id} · ${w.type}`;
-    lbl.appendChild(lblTitle);
-    lbl.appendChild(lblMeta);
-    const coords = document.createElement("div");
-    coords.className = "editor-coords";
-    const makeNum = (val: number, label: string, minVal: number, onChange: (n: number) => void) => {
-      const wrap = document.createElement("label");
-      wrap.className = "editor-field";
-      const cap = document.createElement("span");
-      cap.className = "editor-field-lbl";
-      cap.textContent = label;
-      const n = document.createElement("input");
-      n.type = "number";
-      n.setAttribute("aria-label", `${w.id} ${label}`);
-      n.value = String(val);
-      n.min = String(minVal);
-      n.max = "6";
-      n.onchange = () => { onChange(Number(n.value)); renderDeck(); };
-      wrap.appendChild(cap);
-      wrap.appendChild(n);
-      return wrap;
-    };
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "btn btn-pill";
-    setBtnContent(del, "trash", "DEL");
-    del.setAttribute("aria-label", `Delete ${w.id}`);
-    del.onclick = () => {
-      page.widgets.splice(i, 1);
-      renderDeck();
-      renderEditor();
-    };
-    coords.appendChild(makeNum(w.col, "COL", 0, (v) => (w.col = v)));
-    coords.appendChild(makeNum(w.row, "ROW", 0, (v) => (w.row = v)));
-    coords.appendChild(makeNum(w.colSpan, "W", 1, (v) => (w.colSpan = Math.max(1, v))));
-    coords.appendChild(makeNum(w.rowSpan, "H", 1, (v) => (w.rowSpan = Math.max(1, v))));
-    coords.appendChild(del);
-    row.appendChild(lbl);
-    row.appendChild(coords);
-    list.appendChild(row);
-  }
-  const cols = el("collections-list");
-  cols.innerHTML = "";
-  for (const col of deck.collections || []) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "btn btn-pill" + (col.enabled ? " btn-crimson" : "");
-    b.textContent = `TRIGGER: ${col.name} (${col.enabled ? "ON" : "OFF"})`;
-    b.onclick = () => {
-      col.enabled = !col.enabled;
-      client.sendCommand("trigger.toggle", col.id, { enabled: col.enabled });
-      renderEditor();
-    };
-    cols.appendChild(b);
-  }
-}
-
-function saveDeck(): void {
-  if (!deck) return;
-  const msg = el("editor-msg");
-  const headers: Record<string, string> = {};
-  const hadArm = Boolean(armToken);
-  if (armToken) headers["X-Cyberdeck-Arm-Token"] = armToken;
-  client.requestJSON("PUT", "/api/v1/deck", deck, (err) => {
-    if (hadArm) resetArmUI();
-    msg.textContent = err ? "Save failed: " + err.message : "Deck saved atomically. Interlock reset to LOCKED.";
-  }, headers);
-}
-
-window.setInterval(renderClocks, 1000);
-document.addEventListener("visibilitychange", syncVinylAnimation);
 bootstrap();

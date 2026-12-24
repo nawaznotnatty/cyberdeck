@@ -1,0 +1,1 @@
+v1.2.0: Back-button escape & beacon UX polish, fail-closed release APK signing, hardened TOFU pinning and UDP discovery, satellite edge-node federation, Stitch design critique accessibility fixes, and Nothing OS V2 modern HUD upgrades.

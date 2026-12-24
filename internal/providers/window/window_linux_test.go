@@ -33,3 +33,18 @@ func TestFocusWindowRejectsInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchWorkspaceRejectsInjection(t *testing.T) {
+	t.Parallel()
+	p := &Provider{backend: "sway-ipc"}
+	for _, bad := range []string{"1; exec id", "-1", "1 2", "ws$(id)", "a\nb", ""} {
+		if err := p.SwitchWorkspace(context.Background(), bad); err == nil {
+			t.Errorf("expected SwitchWorkspace(%q) to reject invalid target", bad)
+		}
+	}
+	for _, ok := range []string{"1", "next", "prev", "special:scratch", "dev+ops"} {
+		if !isSafeWorkspaceTarget(ok) {
+			t.Errorf("expected workspace target %q to be allowed", ok)
+		}
+	}
+}

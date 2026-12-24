@@ -1,0 +1,39 @@
+name: Feature Request
+description: Propose a new widget, OS provider capability, integration, or workflow improvement.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is missing or painful today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the feature, UX behavior, or API surface you have in mind.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected areas
+      multiple: true
+      options:
+        - Core engine / widgets / triggers
+        - OS providers (telemetry / audio / media / input / mirror / PTY / window)
+        - Modern Web UI (/app/)
+        - Legacy ES5 Web UI (/legacy/)
+        - Android Kiosk APK
+        - E-Ink / TRMNL
+        - MCP / AI-agent hooks
+        - Plugins (/plugin/v1)
+        - Documentation / CI / packaging
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Invariant & compatibility considerations
+      description: Any impact on CGO_ENABLED=0, security scopes, legacy ES5, or Android minSdk 19?

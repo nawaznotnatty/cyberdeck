@@ -27,15 +27,19 @@ if [[ ${#AUDIT_PATHS[@]} -gt 0 ]]; then
   fi
 fi
 
-for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.yml; do
-  if [[ -f "$cfg" ]]; then
-    if grep -niE "\\b${BAD_PACK}\\b" "$cfg"; then
+for cfg in .goreleaser.yml .github/workflows/release.yml .github/workflows/ci.yml scripts clients; do
+  if [[ -e "$cfg" ]]; then
+    if grep -rniE --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=build --exclude='*.apk' --exclude='*.idsig' --exclude='*.png' "\\b${BAD_PACK}\\b" "$cfg"; then
       echo "FAIL: banned compressor $BAD_PACK detected in $cfg"
       exit 1
     fi
   fi
 done
 echo "PASS: invariant audit clean"
+
+if [[ -f scripts/check-version.sh ]]; then
+  bash scripts/check-version.sh
+fi
 
 echo "==> [2/6] Web Type-Check, Build & ES5 Gate"
 if [[ -f web/package.json && -d web/node_modules ]]; then
@@ -51,6 +55,7 @@ echo "==> [3/6] Go Vet"
 go vet ./cmd/... ./internal/...
 
 echo "==> [4/6] Go Test (with -race)"
+export CYBERDECK_REQUIRE_EMBEDDED_WEB=1
 go test -race -count=1 ./cmd/... ./internal/...
 
 echo "==> [5/6] CGO_ENABLED=0 Cross-Compilation Matrix"
@@ -94,6 +99,21 @@ if [[ -x scripts/smoke_e2e.sh ]]; then
   ./scripts/smoke_e2e.sh "$BUILD_TMP/cyberdeck-linux-amd64"
 else
   echo "SKIP: scripts/smoke_e2e.sh not added yet"
+fi
+
+if command -v javac >/dev/null 2>&1 && command -v java >/dev/null 2>&1; then
+  echo "==> [Android Helper Unit Tests]"
+  JAVA_TMP="$(mktemp -d)"
+  javac -d "$JAVA_TMP" \
+    clients/android/src/io/cyberdeck/kiosk/OriginPin.java \
+    clients/android/src/io/cyberdeck/kiosk/DiscoveredHost.java \
+    clients/android/src/io/cyberdeck/kiosk/KioskGesture.java \
+    clients/android/src/io/cyberdeck/kiosk/ProfileList.java \
+    clients/android/tests/OriginPinTest.java \
+    clients/android/tests/KioskHelpersTest.java
+  java -cp "$JAVA_TMP" io.cyberdeck.kiosk.OriginPinTest
+  java -cp "$JAVA_TMP" io.cyberdeck.kiosk.KioskHelpersTest
+  rm -rf "$JAVA_TMP"
 fi
 
 echo "=== ALL CYBERDECK VERIFICATION GATES PASSED ==="

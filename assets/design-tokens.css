@@ -1,0 +1,112 @@
+/* Generated Cyberdeck design tokens (primitive -> semantic -> component).
+   Source of truth: docs/BRAND.md + assets/design-tokens.json.
+   Zero gradients, zero glassmorphism, zero backdrop-filter. */
+
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --color-obsidian-950: #050505;
+  --color-obsidian-900: #0A0A0A;
+  --color-charcoal-850: #141414;
+  --color-charcoal-800: #1E1E1E;
+  --color-graphite-700: #2A2A2A;
+  --color-graphite-500: #4A4A4A;
+  --color-neutral-400: #9A9A9A;
+  --color-alabaster-50: #F4F4F4;
+  --color-crimson-600: #D71921;
+  --color-crimson-700: #B01219;
+
+  --bg: var(--color-obsidian-900);
+  --bg-inset: var(--color-obsidian-950);
+  --surface: var(--color-charcoal-850);
+  --surface-2: var(--color-charcoal-800);
+  --border: var(--color-graphite-700);
+  --border-strong: var(--color-graphite-500);
+  --fg: var(--color-alabaster-50);
+  --muted: var(--color-neutral-400);
+  --accent: var(--color-crimson-600);
+  --accent-hover: #B8141B;
+  --dim-dot: #262626;
+  --divider-style: dashed;
+  --radius-card: 20px;
+  --radius-ctrl: 14px;
+  --radius-pill: 999px;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #EFEFEC;
+  --bg-inset: #E5E5E0;
+  --surface: #FFFFFF;
+  --surface-2: #EAEAE5;
+  --border: #CFCFC9;
+  --border-strong: #8F8F88;
+  --fg: #0A0A0A;
+  --muted: #525252;
+  --accent: #D71921;
+  --accent-hover: #B01219;
+  --dim-dot: #C8C8C0;
+  --divider-style: dashed;
+  --radius-card: 20px;
+  --radius-ctrl: 14px;
+  --radius-pill: 999px;
+}
+
+html[data-theme="braun"] {
+  color-scheme: light;
+  --bg: #E3E4DF;
+  --bg-inset: #D5D6D0;
+  --surface: #F4F4F1;
+  --surface-2: #EAEBE6;
+  --border: #B8B9B2;
+  --border-strong: #6F706A;
+  --fg: #111110;
+  --muted: #4E4F4A;
+  --accent: #D71921;
+  --accent-hover: #B01219;
+  --dim-dot: #CFCFC8;
+  --divider-style: solid;
+  --radius-card: 2px;
+  --radius-ctrl: 2px;
+  --radius-pill: 2px;
+}
+
+html[data-theme="field"] {
+  color-scheme: dark;
+  --bg: #161614;
+  --bg-inset: #0E0E0D;
+  --surface: #22221F;
+  --surface-2: #2E2E2A;
+  --border: #3D3D37;
+  --border-strong: #6E6E64;
+  --fg: #F4F3EE;
+  --muted: #A5A49B;
+  --accent: #D71921;
+  --accent-hover: #B01219;
+  --dim-dot: #34342E;
+  --divider-style: solid;
+  --radius-card: 6px;
+  --radius-ctrl: 4px;
+  --radius-pill: 4px;
+}
+
+html[data-theme="eink"] {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --bg-inset: #FFFFFF;
+  --surface: #FFFFFF;
+  --surface-2: #F0F0F0;
+  --border: #000000;
+  --border-strong: #000000;
+  --fg: #000000;
+  --muted: #000000;
+  --accent: #D71921;
+  --accent-hover: #B01219;
+  --dim-dot: #CFCFCF;
+  --divider-style: solid;
+  --radius-card: 12px;
+  --radius-ctrl: 8px;
+  --radius-pill: 999px;
+}

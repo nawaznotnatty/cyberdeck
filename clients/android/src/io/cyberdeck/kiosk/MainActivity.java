@@ -1,10 +1,17 @@
 package io.cyberdeck.kiosk;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslCertificate;
 import android.net.http.SslError;
@@ -16,14 +23,25 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.webkit.JavascriptInterface;
 import android.webkit.SslErrorHandler;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -36,12 +54,17 @@ import java.io.ByteArrayInputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
-import java.security.MessageDigest;
+import java.net.SocketTimeoutException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -55,13 +78,21 @@ public class MainActivity extends Activity {
     private static final String PREFS = "cyberdeck_kiosk";
     private static final String KEY_HOST = "active_host";
     private static final String KEY_PINNED_FP = "pinned_cert_fp";
+    private static final String KEY_PINNED_FPS = "pinned_cert_fps";
     private static final String KEY_PROFILES = "saved_profiles";
     private static final String SERVICE_TYPE = "_cyberdeck._tcp.";
     private static final int REQ_LOCAL_NETWORK = 401;
+    private static final int BEACON_PORT = 9445;
+    private static final long SCAN_WINDOW_MS = 8000L;
+    private static final int MAX_DISCOVERED_HOSTS = 32;
+    private static final int MAX_PENDING_RESOLVES = 32;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private WebView webView;
+    private ScrollView setupScroll;
     private LinearLayout setupContainer;
+    private LinearLayout discoveredHostsContainer;
+    private LinearLayout savedProfilesContainer;
     private TextView discoveryLog;
     private EditText hostInput;
     private EditText fpInput;
@@ -71,25 +102,61 @@ public class MainActivity extends Activity {
     private NsdManager.DiscoveryListener discoveryListener;
     private WifiManager.MulticastLock multicastLock;
     private volatile boolean scanning = false;
+    private final AtomicInteger scanGen = new AtomicInteger(0);
+    private final Object beaconLock = new Object();
+    private DatagramSocket activeBeaconSocket;
+    private Runnable pendingStopRunnable;
 
-    private String pinnedScheme = "";
-    private String pinnedHost = "";
-    private int pinnedPort = -1;
-    private String pinnedCertFp = "";
-    private long lastCornerTapMs = 0L;
+    private final Object resolveLock = new Object();
+    private final List<NsdServiceInfo> pendingResolves = new ArrayList<NsdServiceInfo>();
+    private boolean resolvingService = false;
+
+    // UI-thread only map keyed by full URL (scheme://host:port).
+    private final Map<String, DiscoveredHost> discoveredHosts = new LinkedHashMap<String, DiscoveredHost>();
+
+    private volatile String pinnedScheme = "";
+    private volatile String pinnedHost = "";
+    private volatile int pinnedPort = -1;
+    private volatile String pinnedCertFp = "";
+    private volatile String lastKnownWebUrl = "";
     private boolean volDownHeld = false;
+
+    private Vibrator vibrator;
+    private boolean hasVibrator = false;
+    private final KioskGesture.HapticThrottle hapticThrottle = new KioskGesture.HapticThrottle();
+    private KioskGesture.CornerDoubleTapDetector cornerDetector;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         nsdManager = (NsdManager) getSystemService(Context.NSD_SERVICE);
+        vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+        hasVibrator = vibrator != null && vibrator.hasVibrator();
+        cornerDetector = new KioskGesture.CornerDoubleTapDetector(
+                dpToPx(64),
+                dpToPx(24),
+                KioskGesture.CornerDoubleTapDetector.DEFAULT_WINDOW_MS);
 
         buildUI();
         applyImmersive(true);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    new OnBackInvokedCallback() {
+                        @Override
+                        public void onBackInvoked() {
+                            if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+                                webView.goBack();
+                            } else {
+                                finish();
+                            }
+                        }
+                    });
+        }
 
-        pinnedCertFp = prefs.getString(KEY_PINNED_FP, "").trim().toLowerCase();
         String savedHost = prefs.getString(KEY_HOST, "");
+        pinnedCertFp = getPinnedFpForUrl(savedHost);
         if (!savedHost.isEmpty()) {
             openHost(savedHost);
         } else {
@@ -97,64 +164,136 @@ public class MainActivity extends Activity {
         }
     }
 
+    private int dpToPx(int dp) {
+        return (int) Math.ceil(TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dp, getResources().getDisplayMetrics()));
+    }
+
+    private GradientDrawable makeSurfaceDrawable(int bgColor, int borderColor) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(bgColor);
+        d.setStroke(Math.max(1, dpToPx(1)), borderColor);
+        d.setCornerRadius(0f);
+        return d;
+    }
+
     private void buildUI() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(0xFF0A0A0A);
 
-        // Setup / multi-host connection screen.
+        // Setup / multi-host connection screen inside a ScrollView so small kiosks never clip.
+        setupScroll = new ScrollView(this);
+        setupScroll.setBackgroundColor(0xFF0A0A0A);
+
         setupContainer = new LinearLayout(this);
         setupContainer.setOrientation(LinearLayout.VERTICAL);
-        setupContainer.setPadding(32, 32, 32, 32);
+        int pad = dpToPx(16);
+        setupContainer.setPadding(pad, pad, pad, pad);
         setupContainer.setBackgroundColor(0xFF0A0A0A);
 
         TextView title = new TextView(this);
         title.setText("CYBERDECK // KIOSK");
         title.setTextColor(0xFFF4F4F4);
+        title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         title.setTextSize(20f);
         setupContainer.addView(title);
 
         TextView sub = new TextView(this);
         sub.setText("LAN, Tailscale, or USB Wired (127.0.0.1:9443)");
         sub.setTextColor(0xFF8E8E8E);
-        sub.setPadding(0, 8, 0, 20);
+        sub.setTypeface(Typeface.MONOSPACE);
+        sub.setPadding(0, dpToPx(4), 0, dpToPx(12));
         setupContainer.addView(sub);
+
+        int minTouchPx = dpToPx(48);
+        int inputPadH = dpToPx(12);
+        int inputPadV = dpToPx(10);
 
         hostInput = new EditText(this);
         hostInput.setHint("http://127.0.0.1:9443 or https://192.168.1.10:9443");
         hostInput.setTextColor(0xFFF4F4F4);
         hostInput.setHintTextColor(0xFF666666);
-        hostInput.setBackgroundColor(0xFF141414);
-        hostInput.setPadding(20, 24, 20, 24);
-        hostInput.setText(prefs.getString(KEY_HOST, "http://127.0.0.1:9443"));
+        hostInput.setTypeface(Typeface.MONOSPACE);
+        hostInput.setBackground(makeSurfaceDrawable(0xFF141414, 0xFF2A2A2A));
+        hostInput.setMinHeight(minTouchPx);
+        hostInput.setMinimumHeight(minTouchPx);
+        hostInput.setPadding(inputPadH, inputPadV, inputPadH, inputPadV);
+        hostInput.setSingleLine(true);
+        String initialHost = prefs.getString(KEY_HOST, "http://127.0.0.1:9443");
+        hostInput.setText(initialHost);
+        hostInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                if (discoveryLog == null) {
+                    return;
+                }
+                String text = s != null ? s.toString() : "";
+                String warn = getCleartextWarningIfBlocked(text);
+                if (warn != null) {
+                    discoveryLog.setText(warn);
+                } else {
+                    CharSequence cur = discoveryLog.getText();
+                    if (cur != null && cur.toString().startsWith("WARNING (Android 9+")) {
+                        discoveryLog.setText("Ready.");
+                    }
+                }
+            }
+        });
         setupContainer.addView(hostInput);
 
         fpInput = new EditText(this);
         fpInput.setHint("Optional TOFU TLS SHA-256 cert fingerprint (64 hex)");
         fpInput.setTextColor(0xFFF4F4F4);
         fpInput.setHintTextColor(0xFF666666);
-        fpInput.setBackgroundColor(0xFF141414);
-        fpInput.setPadding(20, 24, 20, 24);
+        fpInput.setTypeface(Typeface.MONOSPACE);
+        fpInput.setBackground(makeSurfaceDrawable(0xFF141414, 0xFF2A2A2A));
+        fpInput.setMinHeight(minTouchPx);
+        fpInput.setMinimumHeight(minTouchPx);
+        fpInput.setPadding(inputPadH, inputPadV, inputPadH, inputPadV);
+        fpInput.setSingleLine(true);
         LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        fpLp.topMargin = 12;
+        fpLp.topMargin = dpToPx(8);
         fpInput.setLayoutParams(fpLp);
-        fpInput.setText(prefs.getString(KEY_PINNED_FP, ""));
+        fpInput.setText(getPinnedFpForUrl(initialHost));
         setupContainer.addView(fpInput);
 
         Button connectBtn = makeButton("CONNECT HOST", 0xFFD71921);
         connectBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 String target = hostInput.getText().toString().trim();
-                String fp = fpInput.getText().toString().trim().toLowerCase();
-                prefs.edit().putString(KEY_PINNED_FP, fp).apply();
-                pinnedCertFp = fp;
-                if (!target.isEmpty()) {
-                    saveProfile(target);
-                    openHost(target);
+                String fp = fpInput.getText().toString().trim().toLowerCase(Locale.US);
+                if (target.isEmpty()) {
+                    discoveryLog.setText("Enter a host URL.");
+                    return;
                 }
+                if (!fp.isEmpty() && !isValidSha256Hex(fp)) {
+                    discoveryLog.setText("Invalid TLS SHA-256 fingerprint: expected 64 hex characters.");
+                    return;
+                }
+                String warn = getCleartextWarningIfBlocked(target);
+                if (warn != null) {
+                    discoveryLog.setText(warn);
+                    return;
+                }
+                String normalized = OriginPin.normalizeHostUrl(target);
+                if (originKeyForUrl(normalized).isEmpty()) {
+                    discoveryLog.setText("Invalid host URL: " + target);
+                    return;
+                }
+                setPinnedFpForUrl(normalized, fp);
+                pinnedCertFp = fp;
+                openHost(normalized);
             }
         });
         setupContainer.addView(connectBtn);
@@ -163,9 +302,13 @@ public class MainActivity extends Activity {
         usbBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                hostInput.setText("http://127.0.0.1:9443");
-                saveProfile("http://127.0.0.1:9443");
-                openHost("http://127.0.0.1:9443");
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                String usbUrl = "http://127.0.0.1:9443";
+                hostInput.setText(usbUrl);
+                String usbFp = getPinnedFpForUrl(usbUrl);
+                fpInput.setText(usbFp);
+                pinnedCertFp = usbFp;
+                openHost(usbUrl);
             }
         });
         setupContainer.addView(usbBtn);
@@ -174,20 +317,49 @@ public class MainActivity extends Activity {
         scanBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 startBoundedDiscovery();
             }
         });
         setupContainer.addView(scanBtn);
 
+        TextView discoveredHeader = new TextView(this);
+        discoveredHeader.setText("DISCOVERED HOSTS");
+        discoveredHeader.setTextColor(0xFF8E8E8E);
+        discoveredHeader.setTypeface(Typeface.MONOSPACE);
+        discoveredHeader.setPadding(0, dpToPx(14), 0, dpToPx(4));
+        setupContainer.addView(discoveredHeader);
+
+        discoveredHostsContainer = new LinearLayout(this);
+        discoveredHostsContainer.setOrientation(LinearLayout.VERTICAL);
+        setupContainer.addView(discoveredHostsContainer);
+        renderDiscoveredHosts();
+
+        TextView profilesHeader = new TextView(this);
+        profilesHeader.setText("SAVED PROFILES");
+        profilesHeader.setTextColor(0xFF8E8E8E);
+        profilesHeader.setTypeface(Typeface.MONOSPACE);
+        profilesHeader.setPadding(0, dpToPx(14), 0, dpToPx(4));
+        setupContainer.addView(profilesHeader);
+
+        savedProfilesContainer = new LinearLayout(this);
+        savedProfilesContainer.setOrientation(LinearLayout.VERTICAL);
+        setupContainer.addView(savedProfilesContainer);
+        renderSavedProfiles();
+
         discoveryLog = new TextView(this);
         discoveryLog.setTextColor(0xFFAAAAAA);
-        discoveryLog.setPadding(0, 16, 0, 16);
-        discoveryLog.setText("Saved profiles:\n" + prefs.getString(KEY_PROFILES, "(none)"));
-        ScrollView sv = new ScrollView(this);
-        sv.addView(discoveryLog);
-        setupContainer.addView(sv);
+        discoveryLog.setTypeface(Typeface.MONOSPACE);
+        discoveryLog.setPadding(0, dpToPx(12), 0, dpToPx(10));
+        String initialWarn = getCleartextWarningIfBlocked(initialHost);
+        discoveryLog.setText(initialWarn != null ? initialWarn : "Ready.");
+        setupContainer.addView(discoveryLog);
 
-        root.addView(setupContainer, new LinearLayout.LayoutParams(
+        setupScroll.addView(setupContainer, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        root.addView(setupScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT));
 
@@ -212,12 +384,37 @@ public class MainActivity extends Activity {
         }
         webView.addJavascriptInterface(new CyberdeckNativeBridge(), "CyberdeckNative");
         webView.setWebViewClient(new WebViewClient() {
+            @SuppressWarnings("deprecation")
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (isPinnedOrigin(url)) {
+                if (!isPinnedOrigin(url)) {
+                    lastKnownWebUrl = "";
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (Build.VERSION.SDK_INT >= 21 && request != null && request.getUrl() != null) {
+                    if (!isPinnedOrigin(request.getUrl().toString())) {
+                        lastKnownWebUrl = "";
+                        return true;
+                    }
                     return false;
                 }
+                lastKnownWebUrl = "";
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                lastKnownWebUrl = url != null ? url : "";
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                lastKnownWebUrl = url != null ? url : "";
             }
 
             @Override
@@ -230,28 +427,63 @@ public class MainActivity extends Activity {
                     return;
                 }
                 handler.cancel();
-                uiHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        showSetup();
-                        discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
-                    }
-                });
+                String errUrl = error != null ? error.getUrl() : null;
+                boolean isMainFrame = lastKnownWebUrl.isEmpty() || (errUrl != null && errUrl.equals(lastKnownWebUrl));
+                if (isMainFrame) {
+                    lastKnownWebUrl = "";
+                    uiHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            showSetup();
+                            if (discoveryLog != null) {
+                                discoveryLog.setText("TLS certificate rejected: missing or mismatched TOFU SHA-256 pin.");
+                            }
+                        }
+                    });
+                }
+            }
+
+            @SuppressWarnings("deprecation")
+            @Override
+            public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+                if (failingUrl != null && failingUrl.equals(lastKnownWebUrl)) {
+                    lastKnownWebUrl = "";
+                }
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (Build.VERSION.SDK_INT >= 23 && request != null && request.isForMainFrame()) {
+                    lastKnownWebUrl = "";
+                }
             }
         });
         webView.setOnTouchListener(new View.OnTouchListener() {
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
-                if (ev.getAction() == MotionEvent.ACTION_DOWN) {
-                    // Escape hatch: double-tap top-left 64x64 corner to reopen setup.
-                    if (ev.getX() < 64f && ev.getY() < 64f) {
-                        long now = System.currentTimeMillis();
-                        if (now - lastCornerTapMs < 450L) {
+                if (cornerDetector == null) {
+                    return false;
+                }
+                long now = SystemClock.elapsedRealtime();
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        cornerDetector.onDown(ev.getX(), ev.getY(), now);
+                        break;
+                    case MotionEvent.ACTION_MOVE:
+                        cornerDetector.onMove(ev.getX(), ev.getY());
+                        break;
+                    case MotionEvent.ACTION_UP:
+                        if (cornerDetector.onUp(ev.getX(), ev.getY(), now)) {
                             showSetup();
                             return true;
                         }
-                        lastCornerTapMs = now;
-                    }
+                        break;
+                    case MotionEvent.ACTION_CANCEL:
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        cornerDetector.onCancel();
+                        break;
+                    default:
+                        break;
                 }
                 return false;
             }
@@ -268,71 +500,189 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(0xFFF4F4F4);
-        b.setBackgroundColor(bgColor);
-        b.setMinHeight(120);
+        b.setTypeface(Typeface.MONOSPACE);
+        int borderColor = (bgColor == 0xFFD71921) ? 0xFFD71921 : 0xFF2A2A2A;
+        b.setBackground(makeSurfaceDrawable(bgColor, borderColor));
+        int minPx = dpToPx(48);
+        b.setMinHeight(minPx);
+        b.setMinimumHeight(minPx);
+        int hPad = dpToPx(14);
+        int vPad = dpToPx(10);
+        b.setPadding(hPad, vPad, hPad, vPad);
+        b.setAllCaps(false);
+        b.setHapticFeedbackEnabled(true);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = 14;
+        lp.topMargin = dpToPx(8);
         b.setLayoutParams(lp);
         return b;
     }
 
     private void showSetup() {
-        setupContainer.setVisibility(View.VISIBLE);
-        webView.setVisibility(View.GONE);
+        lastKnownWebUrl = "";
+        if (cornerDetector != null) {
+            cornerDetector.reset();
+        }
+        if (webView != null) {
+            webView.stopLoading();
+            webView.onPause();
+            webView.setVisibility(View.GONE);
+        }
+        if (setupScroll != null) {
+            setupScroll.setVisibility(View.VISIBLE);
+        }
+        renderSavedProfiles();
+        String cur = hostInput != null ? hostInput.getText().toString().trim() : "";
+        String warn = getCleartextWarningIfBlocked(cur);
+        if (warn != null && discoveryLog != null) {
+            discoveryLog.setText(warn);
+        }
     }
 
     private static int effectivePort(String scheme, int port) {
-        if (port > 0) return port;
-        if ("https".equals(scheme)) return 443;
-        if ("http".equals(scheme)) return 80;
-        return -1;
+        return OriginPin.effectivePort(scheme, port);
+    }
+
+    private String getCleartextWarningIfBlocked(String rawUrl) {
+        return OriginPin.cleartextWarningIfBlocked(Build.VERSION.SDK_INT, rawUrl);
+    }
+
+    private String originKeyForUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            return "";
+        }
+        String normalized = OriginPin.normalizeHostUrl(rawUrl);
+        Uri uri = Uri.parse(normalized);
+        if (uri == null) {
+            return "";
+        }
+        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+        String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+        if ((!"http".equals(scheme) && !"https".equals(scheme)) || host.isEmpty() || uri.getUserInfo() != null) {
+            return "";
+        }
+        int port = effectivePort(scheme, uri.getPort());
+        if (port < 1 || port > 65535) {
+            return "";
+        }
+        String hostPart = (host.indexOf(':') >= 0 && !host.startsWith("["))
+                ? ("[" + host + "]")
+                : host;
+        return scheme + "://" + hostPart + ":" + port;
+    }
+
+    private JSONObject loadOriginPinsObject() {
+        String raw = prefs.getString(KEY_PINNED_FPS, "");
+        if (raw != null && !raw.isEmpty()) {
+            try {
+                return new JSONObject(raw);
+            } catch (Throwable ignored) {}
+        }
+        JSONObject map = new JSONObject();
+        // One-time migration of legacy single pin only for the previously saved host origin.
+        String legacyFp = prefs.getString(KEY_PINNED_FP, "").trim().toLowerCase(Locale.US);
+        String savedHost = prefs.getString(KEY_HOST, "");
+        if (!legacyFp.isEmpty() && !savedHost.isEmpty() && isValidSha256Hex(legacyFp)) {
+            String key = originKeyForUrl(savedHost);
+            if (!key.isEmpty()) {
+                try {
+                    map.put(key, legacyFp);
+                    prefs.edit()
+                            .putString(KEY_PINNED_FPS, map.toString())
+                            .remove(KEY_PINNED_FP)
+                            .apply();
+                } catch (Throwable ignored) {}
+            }
+        }
+        return map;
+    }
+
+    private String getPinnedFpForUrl(String rawUrl) {
+        String key = originKeyForUrl(rawUrl);
+        if (key.isEmpty()) {
+            return "";
+        }
+        String fp = loadOriginPinsObject().optString(key, "").trim().toLowerCase(Locale.US);
+        return isValidSha256Hex(fp) ? fp : "";
+    }
+
+    private void setPinnedFpForUrl(String rawUrl, String fp) {
+        String key = originKeyForUrl(rawUrl);
+        if (key.isEmpty()) {
+            return;
+        }
+        JSONObject map = loadOriginPinsObject();
+        String clean = fp != null ? fp.trim().toLowerCase(Locale.US) : "";
+        try {
+            if (clean.isEmpty()) {
+                map.remove(key);
+            } else if (isValidSha256Hex(clean)) {
+                map.put(key, clean);
+            } else {
+                return;
+            }
+            prefs.edit()
+                    .putString(KEY_PINNED_FPS, map.toString())
+                    .remove(KEY_PINNED_FP)
+                    .apply();
+        } catch (Throwable ignored) {}
     }
 
     private void openHost(String rawUrl) {
-        String normalized = rawUrl.trim();
-        if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
-            normalized = "https://" + normalized;
-        }
+        String normalized = OriginPin.normalizeHostUrl(rawUrl);
         Uri uri = Uri.parse(normalized);
-        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
-        String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-        if ((!"http".equals(scheme) && !"https".equals(scheme)) || host.isEmpty() || uri.getUserInfo() != null) {
+        String scheme = uri != null && uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.US) : "";
+        String host = uri != null && uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+        int port = effectivePort(scheme, uri != null ? uri.getPort() : -1);
+        if ((!"http".equals(scheme) && !"https".equals(scheme))
+                || host.isEmpty()
+                || (uri != null && uri.getUserInfo() != null)
+                || port < 1
+                || port > 65535) {
+            showSetup();
             discoveryLog.setText("Invalid host URL: " + rawUrl);
             return;
         }
+        String cleartextWarn = getCleartextWarningIfBlocked(normalized);
+        if (cleartextWarn != null) {
+            showSetup();
+            discoveryLog.setText(cleartextWarn);
+            return;
+        }
+
+        if (webView != null) {
+            webView.stopLoading();
+        }
         pinnedScheme = scheme;
         pinnedHost = host;
-        pinnedPort = effectivePort(scheme, uri.getPort());
+        pinnedPort = port;
+        pinnedCertFp = getPinnedFpForUrl(normalized);
         prefs.edit().putString(KEY_HOST, normalized).apply();
+        saveProfile(normalized);
 
-        setupContainer.setVisibility(View.GONE);
+        setupScroll.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
+        webView.onResume();
+        webView.resumeTimers();
+        lastKnownWebUrl = "";
         webView.loadUrl(normalized);
         applyImmersive(true);
     }
 
     private boolean isPinnedOrigin(String url) {
-        if (pinnedHost.isEmpty() || pinnedScheme.isEmpty() || url == null) {
+        if (url == null || url.isEmpty()) {
             return false;
         }
         Uri uri = Uri.parse(url);
-        if (uri == null || uri.getUserInfo() != null) {
+        if (uri == null) {
             return false;
         }
-        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
-        String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
-        int port = effectivePort(scheme, uri.getPort());
-        return pinnedScheme.equals(scheme) && pinnedHost.equals(host) && pinnedPort == port;
+        return OriginPin.isSameOrigin(pinnedScheme, pinnedHost, pinnedPort, uri.getScheme(), uri.getHost(), uri.getPort(), uri.getUserInfo());
     }
 
     private boolean matchesPinnedCert(SslCertificate sslCert) {
-        if (sslCert == null || pinnedCertFp == null || pinnedCertFp.length() != 64) {
-            return false;
-        }
-        byte[] expected = hexToBytes(pinnedCertFp);
-        if (expected == null || expected.length != 32) {
+        if (sslCert == null || !OriginPin.isValidSha256Hex(pinnedCertFp)) {
             return false;
         }
         try {
@@ -354,39 +704,166 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-            if (der == null) {
-                return false;
-            }
-            byte[] actual = MessageDigest.getInstance("SHA-256").digest(der);
-            return MessageDigest.isEqual(expected, actual);
+            return OriginPin.matchesDerSha256(pinnedCertFp, der);
         } catch (Throwable ignored) {
             return false;
         }
     }
 
-    private static byte[] hexToBytes(String hex) {
-        if (hex == null || hex.length() % 2 != 0) {
-            return null;
-        }
-        int len = hex.length();
-        byte[] out = new byte[len / 2];
-        for (int i = 0; i < len; i += 2) {
-            int hi = Character.digit(hex.charAt(i), 16);
-            int lo = Character.digit(hex.charAt(i + 1), 16);
-            if (hi < 0 || lo < 0) {
-                return null;
-            }
-            out[i / 2] = (byte) ((hi << 4) + lo);
-        }
-        return out;
+    private static boolean isValidSha256Hex(String hex) {
+        return OriginPin.isValidSha256Hex(hex);
+    }
+
+    private List<String> loadSavedProfiles() {
+        return ProfileList.parse(prefs.getString(KEY_PROFILES, ""));
     }
 
     private void saveProfile(String target) {
-        String existing = prefs.getString(KEY_PROFILES, "");
-        if (!existing.contains(target)) {
-            String next = existing.isEmpty() ? target : existing + "\n" + target;
-            prefs.edit().putString(KEY_PROFILES, next).apply();
+        List<String> updated = ProfileList.add(loadSavedProfiles(), target);
+        prefs.edit().putString(KEY_PROFILES, ProfileList.serialize(updated)).apply();
+        renderSavedProfiles();
+    }
+
+    private void removeProfile(String target) {
+        List<String> updated = ProfileList.remove(loadSavedProfiles(), target);
+        prefs.edit().putString(KEY_PROFILES, ProfileList.serialize(updated)).apply();
+        renderSavedProfiles();
+    }
+
+    private void renderSavedProfiles() {
+        if (savedProfilesContainer == null) {
+            return;
         }
+        savedProfilesContainer.removeAllViews();
+        List<String> profiles = loadSavedProfiles();
+        if (profiles.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("(none)");
+            empty.setTextColor(0xFF666666);
+            empty.setTypeface(Typeface.MONOSPACE);
+            empty.setPadding(0, dpToPx(4), 0, dpToPx(4));
+            savedProfilesContainer.addView(empty);
+            return;
+        }
+        for (int i = 0; i < profiles.size(); i++) {
+            final String profileUrl = profiles.get(i);
+            Button btn = makeButton("CONNECT: " + profileUrl, 0xFF141414);
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    hostInput.setText(profileUrl);
+                    String warn = getCleartextWarningIfBlocked(profileUrl);
+                    if (warn != null) {
+                        discoveryLog.setText(warn);
+                        return;
+                    }
+                    String profFp = getPinnedFpForUrl(profileUrl);
+                    fpInput.setText(profFp);
+                    pinnedCertFp = profFp;
+                    openHost(profileUrl);
+                }
+            });
+            btn.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                    removeProfile(profileUrl);
+                    if (discoveryLog != null) {
+                        discoveryLog.setText("Removed profile: " + profileUrl);
+                    }
+                    return true;
+                }
+            });
+            savedProfilesContainer.addView(btn);
+        }
+    }
+
+    private void addDiscoveredHost(DiscoveredHost host) {
+        if (host == null || host.url == null || host.url.isEmpty()) {
+            return;
+        }
+        DiscoveredHost existing = discoveredHosts.get(host.url);
+        if (existing != null) {
+            DiscoveredHost merged = existing.mergeWith(host);
+            if (merged == null) {
+                return;
+            }
+            discoveredHosts.put(host.url, merged);
+        } else {
+            if (discoveredHosts.size() >= MAX_DISCOVERED_HOSTS) {
+                return;
+            }
+            discoveredHosts.put(host.url, host);
+        }
+        renderDiscoveredHosts();
+    }
+
+    private void renderDiscoveredHosts() {
+        if (discoveredHostsContainer == null) {
+            return;
+        }
+        discoveredHostsContainer.removeAllViews();
+        if (discoveredHosts.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(scanning ? "(scanning...)" : "(none discovered yet)");
+            empty.setTextColor(0xFF666666);
+            empty.setTypeface(Typeface.MONOSPACE);
+            empty.setPadding(0, dpToPx(4), 0, dpToPx(4));
+            discoveredHostsContainer.addView(empty);
+            return;
+        }
+        for (final DiscoveredHost item : discoveredHosts.values()) {
+            Button btn = makeButton(item.label, 0xFF141414);
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    selectDiscoveredHost(item);
+                }
+            });
+            discoveredHostsContainer.addView(btn);
+        }
+    }
+
+    private void selectDiscoveredHost(DiscoveredHost host) {
+        String prevOrigin = originKeyForUrl(hostInput.getText().toString());
+        String nextOrigin = originKeyForUrl(host.url);
+        hostInput.setText(host.url);
+        // Never silently auto-fill fpInput from unauthenticated UDP beacons; reset to the
+        // origin's previously saved pin when switching origins.
+        if (!nextOrigin.equals(prevOrigin)) {
+            fpInput.setText(getPinnedFpForUrl(host.url));
+        }
+        StringBuilder msg = new StringBuilder();
+        String warn = getCleartextWarningIfBlocked(host.url);
+        if (warn != null) {
+            msg.append(warn).append('\n');
+        }
+        msg.append("Selected: ").append(host.url);
+        if ("BEACON".equals(host.source) && host.certFp != null && OriginPin.isValidSha256Hex(host.certFp)) {
+            final String candidateFp = host.certFp.trim().toLowerCase(Locale.US);
+            final String currentFp = fpInput.getText().toString().trim().toLowerCase(Locale.US);
+            if (!candidateFp.equals(currentFp)) {
+                msg.append("\nWARNING: UDP beacons are unauthenticated; confirm fingerprint adoption only after verifying against the host admin UI or QR scan.");
+                new AlertDialog.Builder(this)
+                        .setTitle("Pin Unauthenticated Beacon Fingerprint?")
+                        .setMessage("Host: " + host.url + "\n\nSHA-256:\n" + candidateFp + "\n\nVerify this matches the desktop host before pinning.")
+                        .setPositiveButton("Adopt Fingerprint", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface dialog, int which) {
+                                fpInput.setText(candidateFp);
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        } else if ("BEACON".equals(host.source) || (host.certFp != null && !host.certFp.isEmpty())) {
+            msg.append("\nWARNING: UDP beacons are unauthenticated; verify the 64-hex SHA-256 fingerprint from the host admin UI or QR scan before pinning.");
+        } else if (host.tls && fpInput.getText().toString().trim().isEmpty()) {
+            msg.append("\nTip: Enter 64-hex SHA-256 fingerprint if host uses a self-signed certificate.");
+        }
+        discoveryLog.setText(msg.toString());
     }
 
     private void startBoundedDiscovery() {
@@ -395,110 +872,445 @@ public class MainActivity extends Activity {
         }
         // API 36+ runtime consent awareness for ACCESS_LOCAL_NETWORK.
         if (Build.VERSION.SDK_INT >= 36) {
-            if (checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != 0) {
+            if (checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{"android.permission.ACCESS_LOCAL_NETWORK"}, REQ_LOCAL_NETWORK);
                 discoveryLog.setText("Requesting ACCESS_LOCAL_NETWORK permission...");
                 return;
             }
         }
+        final int gen = scanGen.incrementAndGet();
         scanning = true;
+        discoveredHosts.clear();
+        renderDiscoveredHosts();
         discoveryLog.setText("Scanning LAN (8s bounded window)...");
         acquireMulticastLock();
 
-        final List<String> found = new ArrayList<String>();
-        try {
-            discoveryListener = new NsdManager.DiscoveryListener() {
-                @Override
-                public void onDiscoveryStarted(String regType) {}
-                @Override
-                public void onServiceFound(NsdServiceInfo service) {
-                    if (nsdManager != null) {
-                        nsdManager.resolveService(service, new NsdManager.ResolveListener() {
+        if (nsdManager != null) {
+            try {
+                discoveryListener = new NsdManager.DiscoveryListener() {
+                    @Override
+                    public void onDiscoveryStarted(String regType) {}
+
+                    @Override
+                    public void onServiceFound(NsdServiceInfo service) {
+                        enqueueResolve(service, gen);
+                    }
+
+                    @Override
+                    public void onServiceLost(NsdServiceInfo service) {}
+
+                    @Override
+                    public void onDiscoveryStopped(String serviceType) {}
+
+                    @Override
+                    public void onStartDiscoveryFailed(String serviceType, int errorCode) {
+                        uiHandler.post(new Runnable() {
                             @Override
-                            public void onResolveFailed(NsdServiceInfo info, int code) {}
-                            @Override
-                            public void onServiceResolved(final NsdServiceInfo info) {
-                                final String addr = info.getHost().getHostAddress() + ":" + info.getPort();
-                                uiHandler.post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (!found.contains(addr)) {
-                                            found.add(addr);
-                                            hostInput.setText("https://" + addr);
-                                            discoveryLog.setText("Found: " + found.toString());
-                                        }
-                                    }
-                                });
+                            public void run() {
+                                if (gen == scanGen.get()) {
+                                    stopDiscovery();
+                                }
                             }
                         });
                     }
-                }
-                @Override
-                public void onServiceLost(NsdServiceInfo service) {}
-                @Override
-                public void onDiscoveryStopped(String serviceType) {}
-                @Override
-                public void onStartDiscoveryFailed(String serviceType, int errorCode) { stopDiscovery(); }
-                @Override
-                public void onStopDiscoveryFailed(String serviceType, int errorCode) { stopDiscovery(); }
-            };
-            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener);
-        } catch (Throwable t) {
-            discoveryLog.setText("mDNS error: " + t.getMessage());
+
+                    @Override
+                    public void onStopDiscoveryFailed(String serviceType, int errorCode) {
+                        uiHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (gen == scanGen.get()) {
+                                    stopDiscovery();
+                                }
+                            }
+                        });
+                    }
+                };
+                nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener);
+            } catch (Throwable t) {
+                discoveryLog.setText("mDNS error: " + t.getMessage());
+                stopDiscovery();
+                return;
+            }
         }
 
-        // Companion UDP broadcast beacon probe.
+        // Companion UDP broadcast beacon probe: receive loop until SocketTimeoutException or scan end.
         new Thread(new Runnable() {
             @Override
             public void run() {
                 DatagramSocket sock = null;
                 try {
-                    sock = new DatagramSocket();
+                    DatagramSocket created = new DatagramSocket();
+                    synchronized (beaconLock) {
+                        if (!scanning || gen != scanGen.get()) {
+                            try {
+                                created.close();
+                            } catch (Throwable ignored) {}
+                            return;
+                        }
+                        activeBeaconSocket = created;
+                        sock = created;
+                    }
                     sock.setBroadcast(true);
-                    sock.setSoTimeout(2000);
+                    sock.setSoTimeout(2500);
                     byte[] msg = "CYBERDECK_DISCOVER".getBytes("UTF-8");
                     DatagramPacket pkt = new DatagramPacket(msg, msg.length,
-                            InetAddress.getByName("255.255.255.255"), 9445);
+                            InetAddress.getByName("255.255.255.255"), BEACON_PORT);
                     sock.send(pkt);
-                    byte[] buf = new byte[1024];
-                    DatagramPacket resp = new DatagramPacket(buf, buf.length);
-                    sock.receive(resp);
-                    final String body = new String(resp.getData(), 0, resp.getLength(), "UTF-8");
-                    uiHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            discoveryLog.setText("Beacon: " + body);
+
+                    byte[] buf = new byte[4096];
+                    long deadlineMs = System.currentTimeMillis() + (SCAN_WINDOW_MS - 500L);
+                    while (scanning && gen == scanGen.get() && System.currentTimeMillis() < deadlineMs) {
+                        DatagramPacket resp = new DatagramPacket(buf, buf.length);
+                        try {
+                            sock.receive(resp);
+                        } catch (SocketTimeoutException timeout) {
+                            break;
                         }
-                    });
+                        String body = new String(resp.getData(), 0, resp.getLength(), "UTF-8").trim();
+                        if (!body.isEmpty()) {
+                            parseBeaconResponse(body, resp.getAddress(), gen);
+                        }
+                    }
                 } catch (Throwable ignored) {
                 } finally {
-                    if (sock != null) sock.close();
+                    synchronized (beaconLock) {
+                        if (sock != null && activeBeaconSocket == sock) {
+                            activeBeaconSocket = null;
+                        }
+                    }
+                    if (sock != null) {
+                        try {
+                            sock.close();
+                        } catch (Throwable ignored) {}
+                    }
                 }
             }
-        }).start();
+        }, "cyberdeck-beacon-scan").start();
 
         // Strictly release MulticastLock after bounded 8s scan.
-        uiHandler.postDelayed(new Runnable() {
+        if (pendingStopRunnable != null) {
+            uiHandler.removeCallbacks(pendingStopRunnable);
+        }
+        pendingStopRunnable = new Runnable() {
             @Override
             public void run() {
+                if (gen != scanGen.get()) {
+                    return;
+                }
                 stopDiscovery();
+                if (discoveryLog != null) {
+                    int count = discoveredHosts.size();
+                    String current = discoveryLog.getText() != null ? discoveryLog.getText().toString() : "";
+                    if (current.startsWith("Scanning LAN")) {
+                        discoveryLog.setText("Scan complete: " + count + " host(s) discovered.");
+                    }
+                }
             }
-        }, 8000L);
+        };
+        uiHandler.postDelayed(pendingStopRunnable, SCAN_WINDOW_MS);
+    }
+
+    private void enqueueResolve(NsdServiceInfo service, int gen) {
+        if (service == null || !scanning || gen != scanGen.get()) {
+            return;
+        }
+        NsdServiceInfo next = null;
+        synchronized (resolveLock) {
+            if (!resolvingService) {
+                resolvingService = true;
+                next = service;
+            } else if (pendingResolves.size() < MAX_PENDING_RESOLVES) {
+                pendingResolves.add(service);
+            }
+        }
+        if (next != null) {
+            startResolve(next, gen);
+        }
+    }
+
+    private void resolveNextService(int gen) {
+        NsdServiceInfo next = null;
+        synchronized (resolveLock) {
+            if (scanning && gen == scanGen.get() && !pendingResolves.isEmpty()) {
+                next = pendingResolves.remove(0);
+            } else {
+                resolvingService = false;
+            }
+        }
+        if (next != null) {
+            startResolve(next, gen);
+        }
+    }
+
+    private void startResolve(NsdServiceInfo service, final int gen) {
+        if (nsdManager == null || !scanning || gen != scanGen.get()) {
+            synchronized (resolveLock) {
+                resolvingService = false;
+                pendingResolves.clear();
+            }
+            return;
+        }
+        try {
+            nsdManager.resolveService(service, new NsdManager.ResolveListener() {
+                @Override
+                public void onResolveFailed(NsdServiceInfo info, int code) {
+                    resolveNextService(gen);
+                }
+
+                @Override
+                public void onServiceResolved(NsdServiceInfo info) {
+                    try {
+                        InetAddress hostAddr = info != null ? info.getHost() : null;
+                        int port = info != null ? info.getPort() : 0;
+                        if (hostAddr != null && port >= 1 && port <= 65535) {
+                            String ip = hostAddr.getHostAddress();
+                            if (ip != null && !ip.isEmpty()) {
+                                String hostPart = (ip.indexOf(':') >= 0 && !ip.startsWith("["))
+                                        ? ("[" + ip + "]")
+                                        : ip;
+                                boolean tls = true;
+                                if (Build.VERSION.SDK_INT >= 21) {
+                                    Map<String, byte[]> attrs = info.getAttributes();
+                                    if (attrs != null) {
+                                        byte[] tlsBytes = attrs.get("tls");
+                                        if (tlsBytes != null) {
+                                            String tlsStr = new String(tlsBytes, "UTF-8").trim();
+                                            tls = "1".equals(tlsStr) || "true".equalsIgnoreCase(tlsStr);
+                                        }
+                                        // Never copy truncated mDNS TXT fp= (16 hex chars) into certFp.
+                                    }
+                                }
+                                String scheme = tls ? "https://" : "http://";
+                                final String fullUrl = scheme + hostPart + ":" + port;
+                                String svcName = info.getServiceName() != null ? info.getServiceName().trim() : "";
+                                if (svcName.isEmpty()) {
+                                    svcName = "Cyberdeck";
+                                }
+                                final String label = svcName + " (" + fullUrl + ") [mDNS]";
+                                final boolean finalTls = tls;
+                                uiHandler.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (!scanning || gen != scanGen.get()) {
+                                            return;
+                                        }
+                                        addDiscoveredHost(new DiscoveredHost(fullUrl, label, "", finalTls, "mDNS"));
+                                    }
+                                });
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        resolveNextService(gen);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            resolveNextService(gen);
+        }
+    }
+
+    private static int parseStrictPort(String rawPort) {
+        if (rawPort == null || rawPort.isEmpty() || rawPort.length() > 5) {
+            return -1;
+        }
+        int val = 0;
+        for (int i = 0; i < rawPort.length(); i++) {
+            char c = rawPort.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            val = val * 10 + (c - '0');
+        }
+        return (val >= 1 && val <= 65535) ? val : -1;
+    }
+
+    private static String sanitizeBeaconHostPort(String raw, int defaultPort) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String lower = trimmed.toLowerCase(Locale.US);
+        String addr;
+        if (lower.startsWith("http://")) {
+            addr = trimmed.substring(7);
+        } else if (lower.startsWith("https://")) {
+            addr = trimmed.substring(8);
+        } else {
+            addr = trimmed;
+        }
+        if (addr.isEmpty()) {
+            return "";
+        }
+        for (int i = 0; i < addr.length(); i++) {
+            char c = addr.charAt(i);
+            if (c <= 0x20 || c == 0x7f || c == '@' || c == '/' || c == '?' || c == '#' || c == '\\') {
+                return "";
+            }
+        }
+        String host;
+        int port;
+        if (addr.charAt(0) == '[') {
+            int close = addr.indexOf(']');
+            if (close <= 1) {
+                return "";
+            }
+            String inner = addr.substring(1, close);
+            if (inner.indexOf('[') >= 0 || inner.indexOf(']') >= 0) {
+                return "";
+            }
+            host = "[" + inner + "]";
+            String rest = addr.substring(close + 1);
+            if (rest.isEmpty()) {
+                port = defaultPort;
+            } else if (rest.charAt(0) == ':' && rest.length() > 1) {
+                port = parseStrictPort(rest.substring(1));
+            } else {
+                return "";
+            }
+        } else {
+            if (addr.indexOf('[') >= 0 || addr.indexOf(']') >= 0) {
+                return "";
+            }
+            int colon = addr.indexOf(':');
+            if (colon < 0) {
+                host = addr;
+                port = defaultPort;
+            } else if (addr.indexOf(':', colon + 1) >= 0) {
+                return "";
+            } else {
+                host = addr.substring(0, colon);
+                port = parseStrictPort(addr.substring(colon + 1));
+            }
+        }
+        if (host.isEmpty() || port < 1 || port > 65535) {
+            return "";
+        }
+        return host + ":" + port;
+    }
+
+    private void parseBeaconResponse(String body, InetAddress senderAddr, final int gen) {
+        try {
+            JSONObject obj = new JSONObject(body);
+            String hostId = obj.optString("hostId", "").trim();
+            String hostname = obj.optString("hostname", "").trim();
+            int port = obj.optInt("port", 0);
+            if (port < 0 || port > 65535) {
+                return;
+            }
+            boolean tls = obj.optBoolean("tls", false);
+            String rawFp = obj.optString("certFp", "").trim().toLowerCase(Locale.US);
+            final String validFp = isValidSha256Hex(rawFp) ? rawFp : "";
+            String scheme = tls ? "https://" : "http://";
+
+            List<String> targets = new ArrayList<String>();
+            JSONArray hostsArr = obj.optJSONArray("hosts");
+            if (hostsArr != null) {
+                int limit = Math.min(hostsArr.length(), MAX_DISCOVERED_HOSTS);
+                for (int i = 0; i < limit; i++) {
+                    String entry = hostsArr.optString(i, "").trim();
+                    if (!entry.isEmpty()) {
+                        targets.add(entry);
+                    }
+                }
+            }
+            if (targets.isEmpty() && senderAddr != null && port >= 1 && port <= 65535) {
+                String senderIp = senderAddr.getHostAddress();
+                if (senderIp != null && !senderIp.isEmpty()) {
+                    String hostPart = (senderIp.indexOf(':') >= 0 && !senderIp.startsWith("["))
+                            ? ("[" + senderIp + "]")
+                            : senderIp;
+                    targets.add(hostPart + ":" + port);
+                }
+            }
+
+            String displayName = !hostname.isEmpty() ? hostname : (!hostId.isEmpty() ? hostId : "Cyberdeck");
+            final List<DiscoveredHost> parsed = new ArrayList<DiscoveredHost>();
+            for (int i = 0; i < targets.size() && parsed.size() < MAX_DISCOVERED_HOSTS; i++) {
+                String hostPort = sanitizeBeaconHostPort(targets.get(i), port);
+                if (hostPort.isEmpty()) {
+                    continue;
+                }
+                String fullUrl = scheme + hostPort;
+                StringBuilder label = new StringBuilder();
+                label.append(displayName).append(" (").append(fullUrl).append(") [BEACON]");
+                if (!validFp.isEmpty()) {
+                    label.append(" [UNVERIFIED FP]");
+                }
+                parsed.add(new DiscoveredHost(fullUrl, label.toString(), validFp, tls, "BEACON"));
+            }
+
+            if (!parsed.isEmpty()) {
+                uiHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!scanning || gen != scanGen.get()) {
+                            return;
+                        }
+                        for (int i = 0; i < parsed.size(); i++) {
+                            addDiscoveredHost(parsed.get(i));
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_LOCAL_NETWORK) {
+            if (grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startBoundedDiscovery();
+            } else if (discoveryLog != null) {
+                discoveryLog.setText("ACCESS_LOCAL_NETWORK permission denied; LAN scan unavailable.");
+            }
+        }
     }
 
     private void acquireMulticastLock() {
         try {
+            if (multicastLock != null && multicastLock.isHeld()) {
+                return;
+            }
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
-                multicastLock = wm.createMulticastLock("cyberdeck_mdns");
-                multicastLock.setReferenceCounted(false);
-                multicastLock.acquire();
+                if (multicastLock == null) {
+                    multicastLock = wm.createMulticastLock("cyberdeck_mdns");
+                    multicastLock.setReferenceCounted(false);
+                }
+                if (!multicastLock.isHeld()) {
+                    multicastLock.acquire();
+                }
             }
         } catch (Throwable ignored) {}
     }
 
     private void stopDiscovery() {
+        scanGen.incrementAndGet();
         scanning = false;
+        if (pendingStopRunnable != null) {
+            uiHandler.removeCallbacks(pendingStopRunnable);
+            pendingStopRunnable = null;
+        }
+        synchronized (resolveLock) {
+            resolvingService = false;
+            pendingResolves.clear();
+        }
+        DatagramSocket sock;
+        synchronized (beaconLock) {
+            sock = activeBeaconSocket;
+            activeBeaconSocket = null;
+        }
+        if (sock != null) {
+            try {
+                sock.close();
+            } catch (Throwable ignored) {}
+        }
         if (nsdManager != null && discoveryListener != null) {
             try {
                 nsdManager.stopServiceDiscovery(discoveryListener);
@@ -549,10 +1361,67 @@ public class MainActivity extends Activity {
         return super.onKeyUp(keyCode, event);
     }
 
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+            webView.goBack();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersive(true);
+        } else {
+            volDownHeld = false;
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (webView != null && webView.getVisibility() == View.VISIBLE) {
+            webView.onResume();
+            webView.resumeTimers();
+        }
+    }
+
     @Override
     protected void onPause() {
-        super.onPause();
         stopDiscovery();
+        volDownHeld = false;
+        if (cornerDetector != null) {
+            cornerDetector.reset();
+        }
+        if (webView != null) {
+            webView.onPause();
+            webView.pauseTimers();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopDiscovery();
+        uiHandler.removeCallbacksAndMessages(null);
+        lastKnownWebUrl = "";
+        if (webView != null) {
+            ViewParent parent = webView.getParent();
+            if (parent instanceof ViewGroup) {
+                ((ViewGroup) parent).removeView(webView);
+            }
+            webView.stopLoading();
+            webView.removeJavascriptInterface("CyberdeckNative");
+            webView.loadUrl("about:blank");
+            webView.clearHistory();
+            webView.destroy();
+            webView = null;
+        }
+        super.onDestroy();
     }
 
     /**
@@ -560,23 +1429,7 @@ public class MainActivity extends Activity {
      */
     private final class CyberdeckNativeBridge {
         private boolean checkOrigin() {
-            final String[] urlBox = new String[1];
-            final Object lock = new Object();
-            uiHandler.post(new Runnable() {
-                @Override
-                public void run() {
-                    synchronized (lock) {
-                        urlBox[0] = webView.getUrl();
-                        lock.notifyAll();
-                    }
-                }
-            });
-            synchronized (lock) {
-                try {
-                    lock.wait(250L);
-                } catch (InterruptedException ignored) {}
-            }
-            return isPinnedOrigin(urlBox[0]);
+            return isPinnedOrigin(lastKnownWebUrl);
         }
 
         @JavascriptInterface
@@ -598,6 +1451,32 @@ public class MainActivity extends Activity {
                 o.put("tempC", tempTenths / 10.0);
                 o.put("model", Build.MANUFACTURER + " " + Build.MODEL);
                 o.put("sdk", Build.VERSION.SDK_INT);
+                return o.toString();
+            } catch (Throwable t) {
+                return "{\"error\":\"unavailable\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String getAppVersion() {
+            if (!checkOrigin()) {
+                return "{\"error\":\"origin_denied\"}";
+            }
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                String versionName = (pi != null && pi.versionName != null) ? pi.versionName : "0.0.0";
+                long versionCode = 0L;
+                if (pi != null) {
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        versionCode = pi.getLongVersionCode();
+                    } else {
+                        versionCode = pi.versionCode;
+                    }
+                }
+                JSONObject o = new JSONObject();
+                o.put("versionName", versionName);
+                o.put("versionCode", versionCode);
+                o.put("packageName", getPackageName());
                 return o.toString();
             } catch (Throwable t) {
                 return "{\"error\":\"unavailable\"}";
@@ -647,17 +1526,18 @@ public class MainActivity extends Activity {
             return true;
         }
 
+        @SuppressWarnings("deprecation")
         @JavascriptInterface
         public boolean vibrate(int ms) {
             if (!checkOrigin()) return false;
-            int dur = Math.max(10, Math.min(500, ms));
+            if (!hasVibrator || vibrator == null) return false;
+            int dur = hapticThrottle.tryAcquire(SystemClock.elapsedRealtime(), ms);
+            if (dur < 0) return false;
             try {
-                Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-                if (v == null) return false;
                 if (Build.VERSION.SDK_INT >= 26) {
-                    v.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE));
+                    vibrator.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE));
                 } else {
-                    v.vibrate(dur);
+                    vibrator.vibrate(dur);
                 }
                 return true;
             } catch (Throwable t) {

@@ -60,10 +60,10 @@ type TelemetryData struct {
 
 // ProcessStat captures top resource-consuming processes.
 type ProcessStat struct {
-	PID     int     `json:"pid"`
-	Name    string  `json:"name"`
-	CPUPct  float64 `json:"cpuPct"`
-	MemMB   float64 `json:"memMb"`
+	PID    int     `json:"pid"`
+	Name   string  `json:"name"`
+	CPUPct float64 `json:"cpuPct"`
+	MemMB  float64 `json:"memMb"`
 }
 
 // TelemetryProvider reads host hardware and system metrics.
@@ -96,6 +96,20 @@ type AudioProvider interface {
 	SetMasterMute(ctx context.Context, muted bool) error
 	SetAppVolume(ctx context.Context, appID string, vol float64) error
 	SetAppMute(ctx context.Context, appID string, muted bool) error
+}
+
+// AudioPeak reports real-time output audio peak and RMS levels in [0.0..1.0].
+type AudioPeak struct {
+	Peak      float64   `json:"peak"`
+	RMS       float64   `json:"rms"`
+	Available bool      `json:"available"`
+	Source    string    `json:"source"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+// AudioPeakProvider is optionally implemented by AudioProviders that support output-only VU peak telemetry.
+type AudioPeakProvider interface {
+	OutputPeak(ctx context.Context) (AudioPeak, error)
 }
 
 // MediaState represents currently playing media metadata.
@@ -181,12 +195,12 @@ type WindowProvider interface {
 
 // FeedSnapshot holds fetched external/local informational feeds.
 type FeedSnapshot struct {
-	UpdatedAt time.Time        `json:"updatedAt"`
-	Weather   map[string]any   `json:"weather,omitempty"`
-	HN        []FeedItem       `json:"hn,omitempty"`
-	Markets   []MarketQuote    `json:"markets,omitempty"`
-	Services  []ServiceStatus  `json:"services,omitempty"`
-	Printer   map[string]any   `json:"printer,omitempty"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+	Weather   map[string]any  `json:"weather,omitempty"`
+	HN        []FeedItem      `json:"hn,omitempty"`
+	Markets   []MarketQuote   `json:"markets,omitempty"`
+	Services  []ServiceStatus `json:"services,omitempty"`
+	Printer   map[string]any  `json:"printer,omitempty"`
 }
 
 // FeedItem represents a headline entry.
@@ -214,11 +228,11 @@ type ServiceStatus struct {
 
 // MacroAction defines a safe user-configured macro.
 type MacroAction struct {
-	ID      string   `json:"id"`
-	Label   string   `json:"label"`
-	Command string   `json:"command"`
-	Args    []string `json:"args,omitempty"`
-	HighRisk bool    `json:"highRisk,omitempty"`
+	ID       string   `json:"id"`
+	Label    string   `json:"label"`
+	Command  string   `json:"command"`
+	Args     []string `json:"args,omitempty"`
+	HighRisk bool     `json:"highRisk,omitempty"`
 }
 
 // FileEntry describes a file in the sandboxed LAN drop directory.
@@ -226,6 +240,22 @@ type FileEntry struct {
 	Name    string    `json:"name"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"modTime"`
+}
+
+// ServiceProbe configures a Service Radar TCP/HTTP health probe.
+type ServiceProbe struct {
+	Name   string `json:"name"`
+	Target string `json:"target"` // http(s)://... or tcp://host:port
+}
+
+// FeedCacheReader is optionally implemented by FeedsProviders exposing a non-blocking cached snapshot.
+type FeedCacheReader interface {
+	Cached() FeedSnapshot
+}
+
+// ServiceProbeSetter is optionally implemented by FeedsProviders supporting live Service Radar probe updates.
+type ServiceProbeSetter interface {
+	SetServiceProbes(probes []ServiceProbe)
 }
 
 // FeedsProvider manages external feeds, probes, notes, clipboard, file drop, and macros.
@@ -242,10 +272,10 @@ type FeedsProvider interface {
 
 // TrayCallbacks defines actions invoked from the system tray menu.
 type TrayCallbacks struct {
-	OnOpenAdmin func()
-	OnCopyPIN   func()
+	OnOpenAdmin   func()
+	OnCopyPIN     func()
 	OnTogglePause func()
-	OnQuit      func()
+	OnQuit        func()
 }
 
 // Tray manages an optional desktop system tray icon with headless fallback.

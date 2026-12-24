@@ -18,38 +18,95 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Verify tag matches version metadata and changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./scripts/check-version.sh --tag "$TAG"
 
       - name: Verify and audit before release
         run: |
           npm --prefix web ci
           npm --prefix web audit --audit-level=high
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck ./cmd/... ./internal/...
           ./scripts/verify.sh
+          ./scripts/verify_features.sh
+
+      - name: Run pure-Java Android kiosk helper unit tests
+        run: |
+          TMP_JAVA="$(mktemp -d)"
+          trap 'rm -rf "$TMP_JAVA"' EXIT
+          javac -d "$TMP_JAVA" \
+            clients/android/src/io/cyberdeck/kiosk/OriginPin.java \
+            clients/android/src/io/cyberdeck/kiosk/DiscoveredHost.java \
+            clients/android/src/io/cyberdeck/kiosk/KioskGesture.java \
+            clients/android/src/io/cyberdeck/kiosk/ProfileList.java \
+            clients/android/tests/OriginPinTest.java \
+            clients/android/tests/KioskHelpersTest.java
+          java -cp "$TMP_JAVA" io.cyberdeck.kiosk.OriginPinTest
+          java -cp "$TMP_JAVA" io.cyberdeck.kiosk.KioskHelpersTest
 
       - name: Build Android Kiosk APK and checksum
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           docker build -t cyberdeck-android-builder clients/android
-          docker run --rm -v "$PWD/clients/android:/src" cyberdeck-android-builder
+          KS_TMP=""
+          cleanup_ks() {
+            if [ -n "$KS_TMP" ] && [ -f "$KS_TMP" ]; then
+              rm -f "$KS_TMP"
+            fi
+          }
+          trap cleanup_ks EXIT
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            KS_TMP="$(mktemp)"
+            chmod 600 "$KS_TMP"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_TMP"
+            KEYSTORE_PASS="$ANDROID_KEYSTORE_PASS" \
+            KEY_ALIAS="$ANDROID_KEY_ALIAS" \
+            KEY_PASS="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}" \
+            docker run --rm \
+              -v "$PWD/clients/android:/src" \
+              -v "$KS_TMP:/tmp/release.keystore:ro" \
+              -e KEYSTORE_PATH=/tmp/release.keystore \
+              -e KEYSTORE_PASS \
+              -e KEY_ALIAS \
+              -e KEY_PASS \
+              cyberdeck-android-builder sh -c './build.sh && /opt/android-sdk/build-tools/35.0.0/apksigner verify --verbose /src/cyberdeck-kiosk.apk && rm -rf /src/build && chown -R '"$(id -u):$(id -g)"' /src/cyberdeck-kiosk.apk /src/cyberdeck-kiosk.apk.idsig /src/res/mipmap-xxhdpi'
+          else
+            echo "::error::ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASS, and ANDROID_KEY_ALIAS must be set for release APK builds (ephemeral debug keystore is restricted to local dev)."
+            exit 1
+          fi
           test -s clients/android/cyberdeck-kiosk.apk
           (cd clients/android && sha256sum cyberdeck-kiosk.apk > cyberdeck-kiosk.apk.sha256)
+          if command -v cosign >/dev/null 2>&1; then
+            cosign sign-blob --yes \
+              --bundle clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json \
+              clients/android/cyberdeck-kiosk.apk.sha256
+          fi
 
       - name: Run GoReleaser (no binary packing, SHA-256 checksums)
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
           args: release --clean
@@ -61,10 +118,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release upload "$TAG" \
-            clients/android/cyberdeck-kiosk.apk \
-            clients/android/cyberdeck-kiosk.apk.sha256 \
-            --clobber
+          UPLOAD_FILES=(
+            clients/android/cyberdeck-kiosk.apk
+            clients/android/cyberdeck-kiosk.apk.sha256
+          )
+          if [ -f clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json ]; then
+            UPLOAD_FILES+=(clients/android/cyberdeck-kiosk.apk.sha256.sigstore.json)
+          fi
+          gh release upload "$TAG" "${UPLOAD_FILES[@]}" --clobber
           {
             echo "### Release Artifacts (${TAG})"
             echo '```text'

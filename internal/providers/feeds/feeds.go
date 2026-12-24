@@ -3,48 +3,69 @@ package feeds
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nawaznotnatty/cyberdeck/internal/providers"
 )
 
 const MaxDropFileBytes = 50 << 20 // 50 MB hard cap per LAN file drop
 
-// ServiceProbe configures a Service Radar TCP/HTTP health probe.
-type ServiceProbe struct {
-	Name   string `json:"name"`
-	Target string `json:"target"` // http(s)://... or tcp://host:port
+const (
+	defaultOpenMeteoBaseURL = "https://api.open-meteo.com"
+	defaultHNBaseURL        = "https://hacker-news.firebaseio.com"
+	maxMacroOutputBytes     = 4096
+	feedDialTimeout         = 1500 * time.Millisecond
+	feedHTTPTimeout         = 4 * time.Second
+	feedWorkerLimit         = 4
+)
+
+type ipAddrResolver interface {
+	LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error)
 }
+
+type fetchCall struct {
+	done chan struct{}
+	gen  uint64
+	snap providers.FeedSnapshot
+	err  error
+}
+
+// ServiceProbe aliases providers.ServiceProbe for backwards compatibility.
+type ServiceProbe = providers.ServiceProbe
 
 // Config configures optional feed integrations.
 type Config struct {
-	DropDir      string
-	Latitude     float64
-	Longitude    float64
-	MoonrakerURL string
-	Services     []ServiceProbe
+	DropDir          string
+	Latitude         float64
+	Longitude        float64
+	MoonrakerURL     string
+	OpenMeteoBaseURL string
+	HNBaseURL        string
+	HTTPClient       *http.Client
+	Services         []ServiceProbe
 }
 
 // Provider implements FeedsProvider (weather, HN, markets, Service Radar, Moonraker, clipboard, sandboxed file drop, macros).
 type Provider struct {
-	mu      sync.Mutex
-	cfg     Config
-	client  *http.Client
-	cached  providers.FeedSnapshot
-	fetched time.Time
+	mu          sync.Mutex
+	cfg         Config
+	client      *http.Client
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
+	cached      providers.FeedSnapshot
+	fetched     time.Time
+	probeGen    uint64
+	inFlight    *fetchCall
 }
 
 // New creates a Feeds provider with a strict sandboxed drop directory.
@@ -60,198 +81,355 @@ func New(cfg Config) (*Provider, error) {
 		return nil, fmt.Errorf("create drop dir: %w", err)
 	}
 	cfg.DropDir = abs
-	if len(cfg.Services) == 0 {
-		cfg.Services = []ServiceProbe{
-			{Name: "Local DNS", Target: "tcp://127.0.0.1:53"},
+	if cfg.OpenMeteoBaseURL == "" {
+		cfg.OpenMeteoBaseURL = defaultOpenMeteoBaseURL
+	}
+	if cfg.HNBaseURL == "" {
+		cfg.HNBaseURL = defaultHNBaseURL
+	}
+	if len(cfg.Services) > 0 {
+		cp := make([]ServiceProbe, len(cfg.Services))
+		copy(cp, cfg.Services)
+		cfg.Services = cp
+	}
+	safeDial := newSafeDialContext(net.DefaultResolver, feedDialTimeout)
+	client := cfg.HTTPClient
+	if client == nil {
+		client = &http.Client{
+			Timeout:       feedHTTPTimeout,
+			CheckRedirect: safeRedirectPolicy,
+			Transport:     newSafeTransport(net.DefaultResolver),
 		}
 	}
 	return &Provider{
-		cfg:    cfg,
-		client: &http.Client{Timeout: 4 * time.Second},
+		cfg:         cfg,
+		client:      client,
+		dialContext: safeDial,
 	}, nil
+}
+
+func newSafeTransport(resolver ipAddrResolver) *http.Transport {
+	return &http.Transport{
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: feedHTTPTimeout,
+		DialContext:         newSafeDialContext(resolver, feedHTTPTimeout),
+	}
+}
+
+// newSafeDialContext resolves host once, validates every returned IP against SSRF rules,
+// and dials the validated IP directly to prevent DNS rebinding while keeping TLS ServerName intact.
+func newSafeDialContext(resolver ipAddrResolver, timeout time.Duration) func(context.Context, string, string) (net.Conn, error) {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	return func(dctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid dial addr %q: %w", addr, err)
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			if err := validateFeedIP(ip); err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(dctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		}
+		if err := validateFeedHost(host); err != nil {
+			return nil, err
+		}
+		ips, err := resolver.LookupIPAddr(dctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve host %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("resolve host %q: no addresses returned", host)
+		}
+		validated := make([]netip.Addr, 0, len(ips))
+		for _, ipAddr := range ips {
+			ip, ok := netip.AddrFromSlice(ipAddr.IP)
+			if !ok {
+				return nil, fmt.Errorf("host %q resolved invalid address", host)
+			}
+			ip = ip.Unmap()
+			if err := validateFeedIP(ip); err != nil {
+				return nil, fmt.Errorf("host %q resolved disallowed IP %s: %w", host, ip.String(), err)
+			}
+			validated = append(validated, ip)
+		}
+		ordered := make([]netip.Addr, 0, len(validated))
+		for _, ip := range validated {
+			if ip.Is4() {
+				ordered = append(ordered, ip)
+			}
+		}
+		for _, ip := range validated {
+			if !ip.Is4() {
+				ordered = append(ordered, ip)
+			}
+		}
+		var lastErr error
+		for _, ip := range ordered {
+			conn, err := dialer.DialContext(dctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+			if dctx.Err() != nil {
+				break
+			}
+		}
+		return nil, lastErr
+	}
+}
+
+func validateFeedHost(host string) error {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if h == "" {
+		return errors.New("empty host rejected")
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return errors.New("loopback host blocked")
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return validateFeedIP(ip)
+	}
+	if isNonCanonicalNumericIP(h) {
+		return fmt.Errorf("non-canonical numeric host %q blocked", host)
+	}
+	return nil
+}
+
+func validateFeedIP(addr netip.Addr) error {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return errors.New("invalid IP address")
+	}
+	if addr.IsLoopback() || addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		return fmt.Errorf("restricted IP %s blocked", addr.String())
+	}
+	return nil
+}
+
+func isNonCanonicalNumericIP(host string) bool {
+	h := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if h == "" {
+		return false
+	}
+	for _, label := range strings.Split(h, ".") {
+		if label == "" {
+			return false
+		}
+		if strings.HasPrefix(label, "0x") || strings.HasPrefix(label, "0X") {
+			hexPart := label[2:]
+			if hexPart == "" {
+				return false
+			}
+			for i := 0; i < len(hexPart); i++ {
+				c := hexPart[i]
+				if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+					return false
+				}
+			}
+			continue
+		}
+		for i := 0; i < len(label); i++ {
+			if label[i] < '0' || label[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// safeRedirectPolicy blocks SSRF redirect hops to non-HTTP(S) schemes, loopback,
+// link-local/metadata ranges (e.g. 169.254.169.254), non-canonical numeric hosts,
+// multicast/unspecified IPs, and chains deeper than 5 hops.
+func safeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	scheme := strings.ToLower(req.URL.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("redirect to disallowed scheme %q", req.URL.Scheme)
+	}
+	if err := validateFeedHost(req.URL.Hostname()); err != nil {
+		return fmt.Errorf("redirect blocked: %w", err)
+	}
+	return nil
 }
 
 func (p *Provider) Capability() providers.CapabilityInfo {
 	return providers.CapabilityInfo{Available: true, Backend: "pure-go-http+sandbox", Detail: p.cfg.DropDir}
 }
 
+// SetServiceProbes atomically replaces configured Service Radar probes and invalidates the feed cache.
+func (p *Provider) SetServiceProbes(probes []ServiceProbe) {
+	p.mu.Lock()
+	if len(probes) == 0 {
+		p.cfg.Services = nil
+	} else {
+		cp := make([]ServiceProbe, len(probes))
+		copy(cp, probes)
+		p.cfg.Services = cp
+	}
+	p.fetched = time.Time{}
+	p.probeGen++
+	p.mu.Unlock()
+}
+
+// Cached returns the latest cached FeedSnapshot without blocking on network I/O.
+func (p *Provider) Cached() providers.FeedSnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return cloneFeedSnapshot(p.cached)
+}
+
+func cloneFeedSnapshot(in providers.FeedSnapshot) providers.FeedSnapshot {
+	out := in
+	if in.HN != nil {
+		out.HN = append([]providers.FeedItem(nil), in.HN...)
+	}
+	if in.Markets != nil {
+		out.Markets = append([]providers.MarketQuote(nil), in.Markets...)
+	}
+	if in.Services != nil {
+		out.Services = append([]providers.ServiceStatus(nil), in.Services...)
+	}
+	return out
+}
+
 func (p *Provider) Fetch(ctx context.Context) (providers.FeedSnapshot, error) {
-	p.mu.Lock()
-	if !p.fetched.IsZero() && time.Since(p.fetched) < 30*time.Second {
-		snap := p.cached
-		p.mu.Unlock()
-		return snap, nil
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	p.mu.Unlock()
-
-	snap := providers.FeedSnapshot{UpdatedAt: time.Now().UTC()}
-
-	// Service Radar TCP/HTTP probes (local/fast).
-	for _, sp := range p.cfg.Services {
-		snap.Services = append(snap.Services, p.probeService(ctx, sp))
-	}
-
-	// Optional Moonraker 3D printer status.
-	if p.cfg.MoonrakerURL != "" {
-		if pr, err := p.fetchJSON(ctx, strings.TrimRight(p.cfg.MoonrakerURL, "/")+"/printer/objects/query?print_stats&extruder&heater_bed"); err == nil {
-			snap.Printer = pr
+	for {
+		p.mu.Lock()
+		if !p.fetched.IsZero() && time.Since(p.fetched) < 30*time.Second {
+			snap := cloneFeedSnapshot(p.cached)
+			p.mu.Unlock()
+			return snap, nil
 		}
-	}
-
-	// Open-Meteo weather (when coordinates provided).
-	if p.cfg.Latitude != 0 || p.cfg.Longitude != 0 {
-		u := fmt.Sprintf("https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current_weather=true", p.cfg.Latitude, p.cfg.Longitude)
-		if w, err := p.fetchJSON(ctx, u); err == nil {
-			snap.Weather = w
-		}
-	}
-
-	// Hacker News top stories (best-effort, strictly capped at 5 items).
-	if items, err := p.fetchHN(ctx, 5); err == nil {
-		snap.HN = items
-	}
-
-	p.mu.Lock()
-	p.cached = snap
-	p.fetched = time.Now()
-	p.mu.Unlock()
-	return snap, nil
-}
-
-func (p *Provider) probeService(ctx context.Context, sp ServiceProbe) providers.ServiceStatus {
-	start := time.Now()
-	res := providers.ServiceStatus{Name: sp.Name, Target: sp.Target}
-	if strings.HasPrefix(sp.Target, "http://") || strings.HasPrefix(sp.Target, "https://") {
-		req, err := http.NewRequestWithContext(ctx, "GET", sp.Target, nil)
-		if err != nil {
-			res.Detail = err.Error()
-			return res
-		}
-		resp, err := p.client.Do(req)
-		res.LatencyMs = time.Since(start).Milliseconds()
-		if err != nil {
-			res.Detail = err.Error()
-			return res
-		}
-		_ = resp.Body.Close()
-		res.Up = resp.StatusCode < 500
-		res.Detail = resp.Status
-		return res
-	}
-	addr := strings.TrimPrefix(sp.Target, "tcp://")
-	d := net.Dialer{Timeout: 1500 * time.Millisecond}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	res.LatencyMs = time.Since(start).Milliseconds()
-	if err != nil {
-		res.Detail = err.Error()
-		return res
-	}
-	_ = conn.Close()
-	res.Up = true
-	res.Detail = "open"
-	return res
-}
-
-func (p *Provider) fetchJSON(ctx context.Context, url string) (map[string]any, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var out map[string]any
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (p *Provider) fetchHN(ctx context.Context, max int) ([]providers.FeedItem, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://hacker-news.firebaseio.com/v0/topstories.json", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("hn status %d", resp.StatusCode)
-	}
-	var ids []int
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 128*1024)).Decode(&ids); err != nil {
-		return nil, err
-	}
-	if len(ids) > max {
-		ids = ids[:max]
-	}
-	out := make([]providers.FeedItem, 0, len(ids))
-	for _, id := range ids {
-		m, err := p.fetchJSON(ctx, fmt.Sprintf("https://hacker-news.firebaseio.com/v0/item/%d.json", id))
-		if err != nil {
-			continue
-		}
-		title, _ := m["title"].(string)
-		u, _ := m["url"].(string)
-		score, _ := m["score"].(float64)
-		if title != "" {
-			out = append(out, providers.FeedItem{Title: title, URL: u, Score: int(score)})
-		}
-	}
-	return out, nil
-}
-
-func (p *Provider) ReadClipboard(ctx context.Context) (string, error) {
-	switch runtime.GOOS {
-	case "linux":
-		for _, tool := range [][]string{{"wl-paste", "--no-newline"}, {"xclip", "-o", "-selection", "clipboard"}} {
-			if path, err := exec.LookPath(tool[0]); err == nil {
-				out, err := exec.CommandContext(ctx, path, tool[1:]...).Output()
-				if err == nil {
-					return string(out), nil
-				}
+		if call := p.inFlight; call != nil && call.gen == p.probeGen {
+			p.mu.Unlock()
+			select {
+			case <-call.done:
+				return cloneFeedSnapshot(call.snap), call.err
+			case <-ctx.Done():
+				return providers.FeedSnapshot{}, ctx.Err()
 			}
 		}
-	case "darwin":
-		out, err := exec.CommandContext(ctx, "pbpaste").Output()
-		return string(out), err
-	case "windows":
-		out, err := exec.CommandContext(ctx, "powershell", "-NoProfile", "-Command", "Get-Clipboard").Output()
-		return strings.TrimRight(string(out), "\r\n"), err
-	}
-	return "", errors.New("clipboard utility unavailable")
-}
+		services := append([]ServiceProbe(nil), p.cfg.Services...)
+		moonrakerURL := p.cfg.MoonrakerURL
+		openMeteoBase := p.cfg.OpenMeteoBaseURL
+		hnBase := p.cfg.HNBaseURL
+		lat := p.cfg.Latitude
+		lon := p.cfg.Longitude
+		gen := p.probeGen
+		call := &fetchCall{done: make(chan struct{}), gen: gen}
+		p.inFlight = call
+		p.mu.Unlock()
 
-func (p *Provider) WriteClipboard(ctx context.Context, text string) error {
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "linux":
-		if path, err := exec.LookPath("wl-copy"); err == nil {
-			cmd = exec.CommandContext(ctx, path)
-		} else if path, err := exec.LookPath("xclip"); err == nil {
-			cmd = exec.CommandContext(ctx, path, "-selection", "clipboard")
-		} else {
-			return errors.New("wl-copy/xclip not found")
+		snap := providers.FeedSnapshot{UpdatedAt: time.Now().UTC()}
+		sem := make(chan struct{}, feedWorkerLimit)
+		var wg sync.WaitGroup
+		var resMu sync.Mutex
+
+		if len(services) > 0 {
+			snap.Services = make([]providers.ServiceStatus, len(services))
+			for i, sp := range services {
+				i, sp := i, sp
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						snap.Services[i] = providers.ServiceStatus{Name: sp.Name, Target: sp.Target, Detail: ctx.Err().Error()}
+						return
+					}
+					st := p.probeService(ctx, sp)
+					resMu.Lock()
+					snap.Services[i] = st
+					resMu.Unlock()
+				}()
+			}
 		}
-	case "darwin":
-		cmd = exec.CommandContext(ctx, "pbcopy")
-	case "windows":
-		cmd = exec.CommandContext(ctx, "clip")
-	default:
-		return errors.New("clipboard unsupported")
+		if moonrakerURL != "" {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				if pr, err := p.fetchJSON(ctx, strings.TrimRight(moonrakerURL, "/")+"/printer/objects/query?print_stats&extruder&heater_bed"); err == nil {
+					resMu.Lock()
+					snap.Printer = pr
+					resMu.Unlock()
+				}
+			}()
+		}
+		if lat != 0 || lon != 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				u := fmt.Sprintf("%s/v1/forecast?latitude=%.4f&longitude=%.4f&current_weather=true", strings.TrimRight(openMeteoBase, "/"), lat, lon)
+				if w, err := p.fetchJSON(ctx, u); err == nil {
+					resMu.Lock()
+					snap.Weather = w
+					resMu.Unlock()
+				}
+			}()
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if items, err := p.fetchHN(ctx, hnBase, 5); err == nil {
+				resMu.Lock()
+				snap.HN = items
+				resMu.Unlock()
+			}
+		}()
+
+		wg.Wait()
+
+		err := ctx.Err()
+		call.snap = cloneFeedSnapshot(snap)
+		call.err = err
+
+		p.mu.Lock()
+		if p.inFlight == call {
+			p.inFlight = nil
+		}
+		if err == nil && p.probeGen == gen {
+			p.cached = cloneFeedSnapshot(snap)
+			p.fetched = time.Now()
+		}
+		p.mu.Unlock()
+		close(call.done)
+		return snap, err
 	}
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
 }
 
 func (p *Provider) RunMacro(ctx context.Context, macro providers.MacroAction) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(macro.Command) == "" {
 		return "", errors.New("macro command is empty")
 	}
@@ -259,124 +437,62 @@ func (p *Provider) RunMacro(ctx context.Context, macro providers.MacroAction) (s
 	execCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(execCtx, macro.Command, macro.Args...)
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	cmd.Stderr = &buf
+	configureMacroCmd(cmd)
+	buf := newLimitedBuffer(maxMacroOutputBytes)
+	cmd.Stdout = buf
+	cmd.Stderr = buf
 	err := cmd.Run()
-	out := buf.String()
-	if len(out) > 4096 {
-		out = out[:4096]
-	}
-	return strings.TrimSpace(out), err
+	return strings.TrimSpace(buf.String()), err
 }
 
-func (p *Provider) ListFiles() ([]providers.FileEntry, error) {
-	entries, err := os.ReadDir(p.cfg.DropDir)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]providers.FileEntry, 0, len(entries))
-	for _, e := range entries {
-		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		out = append(out, providers.FileEntry{Name: e.Name(), Size: info.Size(), ModTime: info.ModTime().UTC()})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ModTime.After(out[j].ModTime) })
-	return out, nil
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
 }
 
-// SanitizeDropName rejects traversal (..), absolute paths, separators, and control characters.
-func SanitizeDropName(name string) (string, error) {
-	if name == "" || len(name) > 180 {
-		return "", errors.New("invalid filename length")
-	}
-	if strings.ContainsAny(name, `/\:`+"\x00") || name == "." || name == ".." || strings.Contains(name, "..") || strings.HasPrefix(name, ".") {
-		return "", errors.New("path traversal or dotfile rejected")
-	}
-	base := filepath.Base(name)
-	if base != name {
-		return "", errors.New("invalid filename")
-	}
-	return base, nil
+func newLimitedBuffer(limit int) *limitedBuffer {
+	return &limitedBuffer{limit: limit}
 }
 
-func (p *Provider) SaveFile(name string, data []byte) (providers.FileEntry, error) {
-	clean, err := SanitizeDropName(name)
-	if err != nil {
-		return providers.FileEntry{}, err
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.limit - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return len(p), nil
 	}
-	if len(data) > MaxDropFileBytes {
-		return providers.FileEntry{}, fmt.Errorf("file exceeds %d byte cap", MaxDropFileBytes)
+	if len(p) > rem {
+		_, _ = b.buf.Write(p[:rem])
+		b.truncated = true
+		return len(p), nil
 	}
-	target := filepath.Join(p.cfg.DropDir, clean)
-	if !strings.HasPrefix(target, p.cfg.DropDir+string(os.PathSeparator)) {
-		return providers.FileEntry{}, errors.New("sandbox root escape rejected")
-	}
-	// Reject existing symlinks inside sandbox.
-	if fi, err := os.Lstat(target); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return providers.FileEntry{}, errors.New("symlink target rejected")
-	}
-	tmp, err := os.CreateTemp(p.cfg.DropDir, ".drop-*")
-	if err != nil {
-		return providers.FileEntry{}, err
-	}
-	tmpName := tmp.Name()
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return providers.FileEntry{}, err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return providers.FileEntry{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return providers.FileEntry{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return providers.FileEntry{}, err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		return providers.FileEntry{}, err
-	}
-	keep = true
-	info, err := os.Stat(target)
-	if err != nil {
-		return providers.FileEntry{}, err
-	}
-	return providers.FileEntry{Name: clean, Size: info.Size(), ModTime: info.ModTime().UTC()}, nil
+	_, _ = b.buf.Write(p)
+	return len(p), nil
 }
 
-func (p *Provider) OpenFilePath(name string) (string, error) {
-	clean, err := SanitizeDropName(name)
-	if err != nil {
-		return "", err
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	raw := b.buf.Bytes()
+	if b.truncated {
+		raw = truncateUTF8(raw, b.limit)
 	}
-	target := filepath.Join(p.cfg.DropDir, clean)
-	fi, err := os.Lstat(target)
-	if err != nil {
-		return "", err
+	return string(raw)
+}
+
+func truncateUTF8(b []byte, limit int) []byte {
+	if len(b) > limit {
+		b = b[:limit]
 	}
-	if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
-		return "", errors.New("disallowed file type")
+	start := len(b)
+	for start > 0 && len(b)-start < utf8.UTFMax && !utf8.RuneStart(b[start-1]) {
+		start--
 	}
-	resolved, err := filepath.EvalSymlinks(target)
-	if err != nil {
-		return "", err
+	if start > 0 && utf8.RuneStart(b[start-1]) && !utf8.FullRune(b[start-1:]) {
+		return b[:start-1]
 	}
-	if !strings.HasPrefix(resolved, p.cfg.DropDir+string(os.PathSeparator)) {
-		return "", errors.New("symlink escaped sandbox root")
-	}
-	return resolved, nil
+	return b
 }

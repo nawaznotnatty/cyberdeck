@@ -1,0 +1,57 @@
+# Default line-ending normalization
+* text=auto eol=lf
+
+# Source & config files
+*.go text eol=lf
+*.mod text eol=lf
+*.sum text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.xml text eol=lf
+*.svg text eol=lf
+*.sh text eol=lf
+*.java text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+.githooks/* text eol=lf
+
+# Windows batch scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.woff2 binary
+*.apk binary
+*.idsig binary
+*.zip binary
+*.gz binary
+*.tar binary
+
+# Generated / lock files (collapse in diffs & exclude from language stats)
+go.sum linguist-generated=true
+web/package-lock.json linguist-generated=true
+
+# Exclude repo-management files from release source archives
+.agents/ export-ignore
+.planning/ export-ignore
+.githooks/ export-ignore
+.github/ export-ignore
+.editorconfig export-ignore
+.gitattributes export-ignore
+.gitignore export-ignore

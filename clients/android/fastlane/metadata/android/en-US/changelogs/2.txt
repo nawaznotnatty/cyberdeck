@@ -1,0 +1,1 @@
+v1.1.0: Multi-packet UDP beacon discovery with strict 64-hex TOFU fingerprint autofill, API 28+ cleartext warnings, >=48dp saved profile buttons, N-Dot C-arc launcher icon, and origin-pinned CyberdeckNative.getAppVersion().

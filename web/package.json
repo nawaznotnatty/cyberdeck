@@ -1,6 +1,6 @@
 {
   "name": "cyberdeck-web",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,8 @@
     "build": "node scripts/build.mjs",
     "check:es5": "es-check es5 dist/legacy/*.js",
     "check:css": "node scripts/check-legacy-css.mjs",
-    "verify": "npm run typecheck && npm run build && npm run check:es5 && npm run check:css"
+    "test": "node scripts/test-runtime.mjs",
+    "verify": "npm run typecheck && npm run build && npm run check:es5 && npm run check:css && npm run test"
   },
   "devDependencies": {
     "@babel/core": "^7.28.0",

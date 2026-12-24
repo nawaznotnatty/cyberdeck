@@ -66,4 +66,15 @@ func TestStreamMJPEG(t *testing.T) {
 			t.Fatalf("stream output missing JPEG frame bytes")
 		}
 	})
+
+	t.Run("rejects viewer beyond max concurrent cap", func(t *testing.T) {
+		activeMJPEGViewers.Store(maxMJPEGViewers)
+		defer activeMJPEGViewers.Store(0)
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/api/v1/mirror/stream", nil)
+		StreamMJPEG(fakeMirror{data: []byte{0xFF, 0xD8}}, rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("got %d, want 503 when viewer cap full", rec.Code)
+		}
+	})
 }

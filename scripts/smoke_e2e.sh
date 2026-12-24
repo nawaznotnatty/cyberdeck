@@ -57,20 +57,30 @@ fi
 SECRET="$(cat "$TMP_DIR/launch.secret")"
 
 # Check file permissions on launch.secret (0600).
-PERM="$(stat -c '%a' "$TMP_DIR/launch.secret")"
+PERM="$(stat -c '%a' "$TMP_DIR/launch.secret" 2>/dev/null || stat -f '%Lp' "$TMP_DIR/launch.secret")"
 if [[ "$PERM" != "600" ]]; then
   echo "FAIL: launch.secret mode is $PERM, expected 600"
   exit 1
 fi
 
-# 1. Admin rejects missing secret (401) and accepts valid secret (200), including /admin/v1/ui.
-CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}/admin/v1/status")"
-[[ "$CODE" == "401" ]] || { echo "FAIL: expected admin 401 without secret, got $CODE"; exit 1; }
-CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}/admin/v1/ui")"
-[[ "$CODE" == "401" ]] || { echo "FAIL: expected admin UI 401 without secret, got $CODE"; exit 1; }
-CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}/admin/v1/status")"
-[[ "$CODE" == "200" ]] || { echo "FAIL: expected admin 200 with secret, got $CODE"; exit 1; }
-curl -sf -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}/admin/v1/ui" | grep -q 'btn-dt-rotate' || { echo "FAIL: admin UI missing display token controls"; exit 1; }
+# 1. Admin serves secret-free static /admin/v1/ui shell (200) while enforcing 401 on POST /admin/v1/ui and all /admin/v1/* APIs.
+UI_HTML="$(curl -sf "${ADMIN_URL}/admin/v1/ui?bootstrap=fake-probe")"
+[[ "$UI_HTML" == *'id="sec"'* ]] || { echo "FAIL: admin UI missing #sec input"; exit 1; }
+[[ "$UI_HTML" == *'btn-dt-rotate'* ]] || { echo "FAIL: admin UI missing display token controls"; exit 1; }
+if [[ "$UI_HTML" == *"$SECRET"* ]]; then
+  echo "FAIL: /admin/v1/ui leaked launch.secret!"
+  exit 1
+fi
+CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${ADMIN_URL}/admin/v1/ui")"
+[[ "$CODE" == "401" ]] || { echo "FAIL: expected POST /admin/v1/ui 401 without secret, got $CODE"; exit 1; }
+for ep in "/admin/v1/status" "/admin/v1/status?bootstrap=fake-probe" "/admin/v1/doctor" "/admin/v1/logs"; do
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_URL}${ep}")"
+  [[ "$CODE" == "401" ]] || { echo "FAIL: expected admin ${ep} 401 without secret, got $CODE"; exit 1; }
+done
+for ep in "/admin/v1/status" "/admin/v1/doctor" "/admin/v1/logs"; do
+  CODE="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cyberdeck-Launch-Secret: $SECRET" "${ADMIN_URL}${ep}")"
+  [[ "$CODE" == "200" ]] || { echo "FAIL: expected admin ${ep} 200 with secret, got $CODE"; exit 1; }
+done
 
 # 2. Public listener blocks unpaired requests (401) and never exposes admin/mcp (404).
 for p in /admin/v1/status /admin/v1/ui /mcp; do
@@ -146,12 +156,13 @@ CODE="$(curl -s -o /dev/null -w '%{http_code}' "${PUB_URL}/api/v1/render/frame.p
 DISPLAY_TOK="$(curl -sf -X POST "${ADMIN_URL}/admin/v1/display-token/rotate" \
   -H "X-Cyberdeck-Launch-Secret: $SECRET" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).displayToken)')"
 curl -sf -D "$TMP_DIR/frame.hdr" -o "$TMP_DIR/frame.png" "${PUB_URL}/api/v1/render/frame.png?w=800&h=480&displayToken=${DISPLAY_TOK}"
-PNG_SIZE="$(stat -c '%s' "$TMP_DIR/frame.png")"
+PNG_SIZE="$(stat -c '%s' "$TMP_DIR/frame.png" 2>/dev/null || stat -f '%z' "$TMP_DIR/frame.png")"
 PNG_MAGIC="$(od -An -tx1 -N8 "$TMP_DIR/frame.png" | tr -d ' \n')"
 [[ "$PNG_MAGIC" == "89504e470d0a1a0a" ]] || { echo "FAIL: invalid PNG magic $PNG_MAGIC"; exit 1; }
 (( PNG_SIZE <= 92160 )) || { echo "FAIL: frame.png size ${PNG_SIZE} > 90 KB"; exit 1; }
 grep -qi '^X-Content-Type-Options: nosniff' "$TMP_DIR/frame.hdr" || { echo "FAIL: missing nosniff header"; exit 1; }
-curl -sf -H "X-Cyberdeck-Display-Token: ${DISPLAY_TOK}" "${PUB_URL}/api/v1/display" | grep -q '"refresh_rate"' || { echo "FAIL: /api/v1/display missing refresh_rate"; exit 1; }
+DISPLAY_JSON="$(curl -sf -H "X-Cyberdeck-Display-Token: ${DISPLAY_TOK}" "${PUB_URL}/api/v1/display")"
+[[ "$DISPLAY_JSON" == *'"refresh_rate"'* ]] || { echo "FAIL: /api/v1/display missing refresh_rate"; exit 1; }
 
 # 5. Loopback MCP tile status propagation + live WS, SSE, and XHR poll verification.
 node -e '
