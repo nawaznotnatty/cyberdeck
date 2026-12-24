@@ -74,6 +74,9 @@ func BuildTXTRecord(a Announcement) ([]byte, error) {
 
 // BuildMDNSPacket builds an MTU-safe mDNS response packet (< 1,200 bytes total) containing PTR, SRV, TXT, and A records.
 func BuildMDNSPacket(a Announcement) ([]byte, error) {
+	if a.Port < 0 || a.Port > 65535 {
+		return nil, fmt.Errorf("mDNS port %d out of uint16 range", a.Port)
+	}
 	txt, err := BuildTXTRecord(a)
 	if err != nil {
 		return nil, err

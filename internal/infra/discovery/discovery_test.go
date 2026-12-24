@@ -71,6 +71,13 @@ func TestMDNSPacketBounds(t *testing.T) {
 	if len(pkt) >= 1200 {
 		t.Fatalf("mDNS packet %d bytes >= 1200", len(pkt))
 	}
+	for _, badPort := range []int{-1, 65536, 70000} {
+		bad := ann
+		bad.Port = badPort
+		if _, err := BuildMDNSPacket(bad); err == nil {
+			t.Errorf("BuildMDNSPacket(port=%d) expected error, got nil", badPort)
+		}
+	}
 }
 
 func TestQRRendering(t *testing.T) {
