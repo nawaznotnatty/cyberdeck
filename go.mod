@@ -8,7 +8,7 @@ require (
 	github.com/creack/pty v1.1.24
 	github.com/go-ole/go-ole v1.3.0
 	github.com/godbus/dbus/v5 v5.2.4
-	github.com/gogpu/systray v0.4.2
+	github.com/gogpu/systray v0.4.3
 	github.com/jfreymuth/pulse v0.1.3
 	github.com/moutend/go-wca v0.3.0
 	github.com/pion/webrtc/v4 v4.2.30
